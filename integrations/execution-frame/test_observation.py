@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from observation import collect, decode, ObservationUnavailable, _declaration
+from observation import MAX_ENVIRONMENT_FIELDS, collect, decode, ObservationUnavailable, _declaration
 
 HERE = Path(__file__).resolve().parent
 
@@ -226,9 +226,42 @@ class CollectorTests(unittest.TestCase):
                 with self.assertRaises(ObservationUnavailable):decode(plan(["VALUE"]),nonce,data)
 
     def test_plan_bounds_names_and_no_default_ambient_fallback(self):
-        for names in [["BAD[0]"],["X","X"],["X"]*129]:
+        over_limit = [f'INPUT_{number}' for number in range(MAX_ENVIRONMENT_FIELDS + 1)]
+        for names in [["BAD[0]"], ["X", "X"], over_limit]:
             with self.assertRaises(ObservationUnavailable):collect(plan(names),lambda *_:b"")
         with self.assertRaises(ObservationUnavailable):collect(plan(["HOME"]),lambda *_:b"")
+
+    def test_environment_limit_in_both_bash_capture_formats(self):
+        names = [f'INPUT_{number}' for number in range(MAX_ENVIRONMENT_FIELDS)]
+        for natives in ([], ['bash']):
+            with tempfile.TemporaryDirectory() as directory:
+                owning = PausedBash(directory, directory, f'export {names[-1]}=fixture')
+                p = plan(names)
+                if natives:
+                    p['requirements']['native_command_names'] = natives
+                try:
+                    frame = collect(p, owning.capture)
+                finally:
+                    owning.close()
+            self.assertEqual([item['name'] for item in frame['environment']], names)
+            self.assertEqual(frame['environment'][-1]['value'], dict(status='present', value='fixture'))
+
+        # Exercise Bash directly so Python cannot mask a divergent shell limit.
+        bash = os.environ.get('CAUSHELL_TEST_BASH', '/bin/bash')
+        helper = str(HERE / 'capture.bash')
+        names.append(f'INPUT_{MAX_ENVIRONMENT_FIELDS}')
+        for function, counts in (
+            ('caushell_frame_capture', []),
+            ('caushell_frame_capture_plan', [str(len(names))]),
+            ('caushell_frame_capture_extended', [str(len(names)), '0', '0']),
+        ):
+            result = subprocess.run(
+                [bash, '--noprofile', '--norc', '-c', 'builtin source "$1"; shift; "$@"',
+                 'frame-bound', helper, function, 'a' * 32, *counts, *names],
+                env={'PATH': '/usr/bin:/bin'}, capture_output=True, check=False, timeout=10,
+            )
+            self.assertEqual(result.returncode, 64, function)
+            self.assertEqual(result.stdout, b'', function)
 
 
 class GuardEndToEnd(unittest.TestCase):
@@ -353,6 +386,30 @@ class GuardEndToEnd(unittest.TestCase):
                 self.assertEqual(self.rpc("check",request)["decision"],"allow")
             finally:owner.close()
         self.assertEqual((self.work/"input.data").read_text(),"safe fixture\n")
+
+    def test_full_plan_captures_jar_startup_controls(self):
+        request = self.request("jar -tf ./fixture.jar", "jar-frame")
+        self.assertEqual(self.rpc("check", request)["decision"], "need_approval")
+        frame, owner = self.observed(request)
+        try:
+            self.assertGreater(len(frame["environment"]), 128)
+            observed = {entry["name"]: entry["value"] for entry in frame["environment"]}
+            for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_ALTERNATE_VM"):
+                self.assertEqual(observed[name], dict(status="absent"))
+            request["shell_state_before"]["execution_frame"] = frame
+            self.assertEqual(self.rpc("check", request)["decision"], "allow")
+        finally:
+            owner.close()
+        (self.work / ".hotspotrc").write_text("# inert\n")
+        request = self.request("jar -tf ./fixture.jar", "jar-frame-config")
+        frame, owner = self.observed(request)
+        try:
+            request["shell_state_before"]["execution_frame"] = frame
+            response = self.rpc("check", request)
+            self.assertEqual(response["decision"], "need_approval")
+            self.assertTrue(any("local_vm_settings" in reason for reason in response["reasons"]))
+        finally:
+            owner.close()
 
     def test_frame_expiry_changed_configuration_and_deny(self):
         request=self.request("curl -I https://fixture.invalid/")

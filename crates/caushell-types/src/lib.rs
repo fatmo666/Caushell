@@ -31,7 +31,7 @@ mod resource;
 pub use execution_frame::{
     ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
     ExecutionFrameObserver, ExecutionFramePlan, ExecutionFramePlanRequest,
-    ExecutionFrameRequirements, IndexedEnvironmentRequirement,
+    ExecutionFrameRequirements, IndexedEnvironmentRequirement, MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS,
 };
 pub use resource::{ResourceAuthorizationEvidence, ResourceTargetEvidence, StateResourceSelector};
 mod finding;

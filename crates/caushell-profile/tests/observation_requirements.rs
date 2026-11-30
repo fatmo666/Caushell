@@ -133,5 +133,5 @@ forms:
     for name in ["CURL_HOME", "XDG_CONFIG_HOME", "HOME", "PIP_TARGET"] {
         assert!(r.environment_names.contains(name), "{name}");
     }
-    assert!(r.environment_names.len() <= 128);
+    assert!(r.environment_names.len() <= MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS);
 }

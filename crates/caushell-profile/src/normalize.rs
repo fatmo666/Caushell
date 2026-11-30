@@ -747,7 +747,8 @@ fn validate_implicit_configs(
                     }
                     suffix
                 }
-                crate::ImplicitConfigSource::AccountHome { suffix } => suffix,
+                crate::ImplicitConfigSource::AccountHome { suffix }
+                | crate::ImplicitConfigSource::WorkingDirectory { suffix } => suffix,
             };
             if suffix.is_empty()
                 || suffix.starts_with('/')

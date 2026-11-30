@@ -2638,6 +2638,10 @@ pub enum ImplicitConfigSource {
     AccountHome {
         suffix: String,
     },
+    /// Startup input relative to the directory inherited by the process.
+    WorkingDirectory {
+        suffix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

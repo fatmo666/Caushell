@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+/// Maximum named exports in one execution frame, including indexed entries.
+pub const MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS: usize = 512;
+
 /// Supplied by the owning executor, never inferred from the hook process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +119,7 @@ impl ExecutionFrameObservation {
         requirements: &ExecutionFrameRequirements,
         observer: &impl ExecutionFrameObserver,
     ) -> Result<Self, String> {
-        if requirements.environment_names.len() > 128
+        if requirements.environment_names.len() > MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS
             || requirements.variable_names.len() > 128
             || requirements
                 .environment_names
@@ -153,7 +156,7 @@ impl ExecutionFrameObservation {
                     for prefix in &series.prefixes {
                         let name = format!("{prefix}{i}");
                         if !environment.contains_key(&name) {
-                            if environment.len() >= 128 {
+                            if environment.len() >= MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS {
                                 return Err("indexed environment exceeds frame budget".into());
                             }
                             environment.insert(name.clone(), observer.environment(&name));
@@ -340,7 +343,7 @@ impl ExecutionFrameObservation {
             || b.cwd.contains('\0')
             || b.command_sha256.len() != 64
             || !b.command_sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            || self.environment.len() > 128
+            || self.environment.len() > MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS
             || self.variables.len() > 128
             || self.integer_variables.len() > 128
             || self.native_variants.len() > 128
@@ -542,7 +545,7 @@ mod tests {
             assert!(invalid.validate(&request, None).is_err());
         }
         let mut too_many = frame;
-        too_many.environment = (0..129)
+        too_many.environment = (0..=MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS)
             .map(|n| ShellEnvironmentSnapshot {
                 name: format!("INPUT_{n}"),
                 value: ShellEnvironmentValue::Absent,
@@ -575,9 +578,19 @@ mod tests {
             ExecutionFrameObservation::collect(binding.clone(), &requirements, &observer).is_err()
         );
         assert_eq!(observer.0.get(), 0);
-        requirements.environment_names = (0..129).map(|n| format!("INPUT_{n}")).collect();
-        assert!(ExecutionFrameObservation::collect(binding, &requirements, &observer).is_err());
+        requirements.environment_names = (0..=MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS)
+            .map(|n| format!("INPUT_{n}"))
+            .collect();
+        assert!(
+            ExecutionFrameObservation::collect(binding.clone(), &requirements, &observer).is_err()
+        );
         assert_eq!(observer.0.get(), 0);
+        requirements
+            .environment_names
+            .remove(&format!("INPUT_{MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS}"));
+        let frame = ExecutionFrameObservation::collect(binding, &requirements, &observer).unwrap();
+        assert_eq!(frame.environment.len(), MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS);
+        assert_eq!(observer.0.get(), MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS);
     }
     #[test]
     fn scalar_channel_is_partial_bounded_and_conflict_checked() {

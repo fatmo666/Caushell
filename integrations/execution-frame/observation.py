@@ -4,6 +4,7 @@ import re
 import secrets
 
 MAX_BYTES = 65536
+MAX_ENVIRONMENT_FIELDS = 512
 FLAGS = ("noglob", "nullglob", "failglob", "dotglob", "nocaseglob",
          "globstar", "extglob", "globskipdots")
 SHELL_VALUES = ("globignore", "lc_all", "lc_collate", "lc_ctype", "lang")
@@ -174,7 +175,7 @@ def planned_names(plan):
     if not isinstance(req, dict):
         raise ObservationUnavailable("invalid observation requirements")
     names = req.get("environment_names")
-    if (not isinstance(names, list) or len(names) > 128
+    if (not isinstance(names, list) or len(names) > MAX_ENVIRONMENT_FIELDS
             or any(not isinstance(n, str) or len(n) > 256
                    or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", n) for n in names)
             or len(set(names)) != len(names)

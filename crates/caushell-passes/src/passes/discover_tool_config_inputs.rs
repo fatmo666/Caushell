@@ -6,7 +6,9 @@ use caushell_profile::{
     PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults,
     ResolveInvocationArtifactResult, SessionValue, argument_structure, materialize_command_name,
 };
-use caushell_runner::{ExecutionAccountHome, RunnerContext, SessionTransformPass, SessionView};
+use caushell_runner::{
+    CwdPathContext, ExecutionAccountHome, RunnerContext, SessionTransformPass, SessionView,
+};
 use caushell_types::{
     Evidence, EvidenceKind, FilesystemEntry, PathTargetAccess, RuleId, SemanticResolution,
     ToolConfigInputEvidence, ToolConfigInputStatus,
@@ -122,7 +124,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                                 });
                             (
                                 origin,
-                                scalar_environment(environment.value(name)),
+                                scalar_environment(environment.value(name)).map(Some),
                                 suffix,
                                 suppressed,
                             )
@@ -133,16 +135,19 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                                 ExecutionAccountHome::Present(home)
                                     if home.starts_with('/') && !home.contains('\0') =>
                                 {
-                                    Ok(home.clone())
+                                    Ok(Some(home.clone()))
                                 }
-                                ExecutionAccountHome::Absent => Ok(String::new()),
+                                ExecutionAccountHome::Absent => Ok(Some(String::new())),
                                 _ => Err("account home is not observed"),
                             },
                             suffix,
                             false,
                         ),
+                        ImplicitConfigSource::WorkingDirectory { suffix } => {
+                            ("working_directory".into(), Ok(None), suffix, false)
+                        }
                     };
-                    if suppressed || matches!(&directory, Ok(directory) if directory.is_empty()) {
+                    if suppressed || matches!(&directory, Ok(Some(directory)) if directory.is_empty()) {
                         discovered.push(evidence(
                             record,
                             input,
@@ -171,12 +176,31 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                             continue;
                         }
                     };
-                    let spelling = format!("{}/{}", directory.trim_end_matches('/'), suffix);
+                    let spelling = directory.as_ref().map_or_else(
+                        || suffix.clone(),
+                        |directory| format!("{}/{}", directory.trim_end_matches('/'), suffix),
+                    );
+                    let request_cwd = &ctx.request().shell_state_before.cwd;
                     let paths = if spelling.starts_with('/') {
                         vec![Some(spelling)]
+                    } else if directory.is_none() {
+                        if record.static_input_cwd_unproven() {
+                            vec![None]
+                        } else {
+                            record
+                                .entry_cwd_cases(request_cwd)
+                                .into_iter()
+                                .map(|cwd| match cwd {
+                                    CwdPathContext::Exact(path) => {
+                                        Some(format!("{}/{spelling}", path.trim_end_matches('/')))
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        }
                     } else {
                         record
-                            .cwd_options(&ctx.request().shell_state_before.cwd)
+                            .cwd_options(request_cwd)
                             .into_iter()
                             .map(|cwd| {
                                 cwd.map(|cwd| format!("{}/{spelling}", cwd.trim_end_matches('/')))
