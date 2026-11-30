@@ -239,21 +239,17 @@ pub(crate) fn substitution_shapes(
                 && !token.quoted
                 && token.text == substitution.text
                 && command.tokens.first() == Some(token)
-                && attested_pipeline_tool(registry, command, bindings, aliases, "mv", "gnu_coreutils_9_1")
+                && literal_builtin_stream_tool(registry, command, bindings, aliases, "mv")
                 && let Ok(body) = parse_command(&substitution.body_text, shell_kind)
-                && let Some(last) = body.commands.len().checked_sub(1)
-                && let Some(stdout) = grep_stdin_label_stdout(registry, &body, last, bindings, aliases)
+                && let Some(record) = projected_grep_stdin_record(registry, &body, bindings, aliases)
             {
                 use caushell_profile::{ShellFieldFragment, materialize_bash_field_fragments};
-                let [empty, record] = stdout;
-                let split = |stream: &str| {
-                    materialize_bash_field_fragments(
-                        &[ShellFieldFragment::UnquotedExpansion(stream.trim_end_matches('\n').into())],
-                        bindings,
+                // All bytes come from the known record. Retain Bash pathname
+                // expansion as unresolved if a future producer includes glob syntax.
+                if !record.contains(['*', '?', '[', '\\'])
+                    && let Some(fields) = materialize_bash_field_fragments(
+                        &[ShellFieldFragment::UnquotedExpansion(record)], bindings,
                     )
-                };
-                if split(empty).is_some_and(|fields| fields.is_empty())
-                    && let Some(fields) = split(record)
                     && !fields.is_empty()
                 {
                     return Some((token.span.clone(), SubstitutionOutputProof::OptionalMoveSourceFields(fields)));
@@ -432,58 +428,56 @@ pub(crate) fn attested_pipeline_tool(
     name: &str,
     variant: &str,
 ) -> bool {
+    literal_builtin_stream_tool(registry, command, bindings, aliases, name)
+        && bindings.native_variant(name) == Some(variant)
+}
+
+pub(crate) fn literal_builtin_stream_tool(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    bindings: &SessionBindings,
+    aliases: &BTreeMap<String, SessionAliasBinding>,
+    name: &str,
+) -> bool {
     command.command_name.as_deref() == Some(name)
         && !command.command_name_runtime_data
         && command.prefix_assignments.is_empty()
         && !aliases.contains_key(name)
         && !bindings.profile_has_alias_shadow(name)
         && bindings.function_binding(name).is_none()
-        && bindings.native_variant(name) == Some(variant)
         && registry.lookup(name).profile.is_some_and(|profile| {
             profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
         })
 }
 
-/// GNU grep's filename for standard input is independent of its input bytes.
-/// The stream may be empty, including on a read or regex error. Preserve that
-/// alternative through the supported first-field projection.
-fn grep_stdin_label_stdout(
+/// Compose the optional stdin filename with record-preserving filters. Only
+/// the nonempty-stream alternative needs projecting. Each supported filter
+/// has no output on an empty stream.
+fn projected_grep_stdin_record(
     registry: &ProfileRegistry,
     parsed: &ParsedCommandArtifact,
-    output: usize,
     bindings: &SessionBindings,
     aliases: &BTreeMap<String, SessionAliasBinding>,
-) -> Option<[&'static str; 2]> {
-    let [grep, projection @ ..] = parsed.commands.get(..=output)? else {
-        return None;
-    };
-    if !plain_stream_chain(parsed)
-        || !attested_pipeline_tool(registry, grep, bindings, aliases, "grep", "gnu_grep_3_8_c_locales")
-        || !ascii_locale_bound(bindings)
-        || !environment_allows(bindings, "LANGUAGE", &["", "C", "POSIX"])
-        || !environment_allows(bindings, "NLSPATH", &[""])
-    {
+) -> Option<String> {
+    if !plain_stream_chain(parsed) {
         return None;
     }
-    let words = literal_arguments(grep)?;
-    if !matches!(words.as_slice(), [option, pattern] if
-        matches!(option.as_str(), "-l" | "--files-with-matches") && !pattern.starts_with('-'))
-    {
-        return None;
-    }
-    let alternatives = ["", "(standard input)\n"];
-    match projection {
-        [] => Some(alternatives),
-        [awk]
-            if attested_pipeline_tool(registry, awk, bindings, aliases, "awk", "mawk_1_3_4")
-                && matches!(literal_arguments(awk)?.as_slice(), [flag, separator, program]
-                    if flag == "-F" && separator == ":" && program == "{print $1}")
-                && alternatives.iter().all(|stdout| !stdout.contains(':')) =>
-        {
-            Some(alternatives)
+    let (grep, filters) = parsed.commands.split_first()?;
+    let resolve = |command, name| {
+        if !literal_builtin_stream_tool(registry, command, bindings, aliases, name) {
+            return None;
         }
-        _ => None,
-    }
+        let runtime = InvocationRuntimeContext::new().with_shell_kind(parsed.shell_kind);
+        match resolve_invocation_artifact_with_bindings(registry, command, runtime, bindings) {
+            ResolveInvocationArtifactResult::Resolved(invocation) => Some(invocation),
+            _ => None,
+        }
+    };
+    let record = resolve(grep, "grep")?
+        .proven_grep_stdin_filename(registry.lookup("grep").profile?, bindings)?;
+    filters.iter().try_fold(record.to_owned(), |record, filter| {
+        resolve(filter, "awk")?.project_awk_record(&record)
+    })
 }
 
 fn literal_arguments(command: &CommandFact) -> Option<Vec<String>> {
@@ -506,13 +500,6 @@ fn environment_allows(bindings: &SessionBindings, name: &str, permitted: &[&str]
         }
         _ => false,
     }
-}
-
-fn ascii_locale_bound(bindings: &SessionBindings) -> bool {
-    environment_allows(bindings, "LOCPATH", &[""])
-        && ["LC_ALL", "LC_MESSAGES", "LC_COLLATE", "LC_CTYPE", "LANG"].into_iter().all(|name| {
-            environment_allows(bindings, name, &["", "C", "C.UTF-8", "C.utf8", "POSIX"])
-        })
 }
 
 pub(crate) fn plain_stream_chain(parsed: &ParsedCommandArtifact) -> bool {

@@ -8403,19 +8403,10 @@ fn grep_label_replacement_items(
     if !crate::support::plain_stream_chain(parsed) {
         return None;
     }
-    for (command, name) in [(producer, "grep"), (launcher, "xargs")] {
-        if command.command_name.as_deref() != Some(name)
-            || command.command_name_runtime_data
-            || !command.prefix_assignments.is_empty()
-            || aliases.contains_key(name)
-            || entry.bindings.profile_has_alias_shadow(name)
-            || entry.bindings.function_binding(name).is_some()
-            || !registry.lookup(name).profile.is_some_and(|profile| {
-                profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
-            })
-        {
-            return None;
-        }
+    if !crate::support::literal_builtin_stream_tool(registry, producer, &entry.bindings, &aliases, "grep")
+        || !crate::support::literal_builtin_stream_tool(registry, launcher, &entry.bindings, &aliases, "xargs")
+    {
+        return None;
     }
     let runtime = runtime_context_for_parsed_command(parsed, 0, producer);
     let ResolveInvocationArtifactResult::Resolved(producer) =

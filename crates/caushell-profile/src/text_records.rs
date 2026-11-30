@@ -120,6 +120,43 @@ impl ResolvedInvocationArtifact {
         stdin_only.then_some(label)
     }
 
+    /// Project one already-proved newline-delimited record through a pure
+    /// AWK field print. An empty input stream is handled by the caller.
+    pub fn project_awk_record(&self, record: &str) -> Option<String> {
+        if self.normalized_command_name != "awk"
+            || self.bound.form_id.as_str() != "positional_program_transform"
+            || !matches!(self.bound.applied_modifiers.as_slice(), [flag]
+                if flag.as_str() == "field_separator")
+            || ["stdin_markers", "input_paths", "input_assignments"].iter().any(|slot| {
+                self.slot_values(slot).is_some_and(|values| !values.is_empty())
+            })
+            || !record.is_ascii()
+            || record.contains(['\0', '\n', '\r'])
+        {
+            return None;
+        }
+        self.proven_stream_contract()?;
+        let separator = self.single_option_value("field_separator", &["-F", "--field-separator"])?;
+        let [separator] = separator.as_bytes() else {
+            return None;
+        };
+        // AWK treats a single nonblank FS character literally. Backslash
+        // escape processing is separate from field splitting.
+        if !separator.is_ascii_punctuation() || *separator == b'\\' {
+            return None;
+        }
+        let [program] = self.slot_values("program")? else {
+            return None;
+        };
+        let Some(SemanticValueResolution::Known(program)) =
+            project_value(&ValueProjection::Identity, program)
+        else {
+            return None;
+        };
+        let field = crate::awk_payload::printed_field(&program)?;
+        Some(record.split(char::from(*separator)).nth(field).unwrap_or_default().to_owned())
+    }
+
     fn grep_line_records(&self, bindings: &SessionBindings) -> Option<TextRecordStream> {
         if !matches!(
             self.bound.form_id.as_str(),
