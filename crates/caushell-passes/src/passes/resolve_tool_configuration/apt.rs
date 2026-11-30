@@ -3,7 +3,7 @@
 use super::*;
 use caushell_profile::{
     AptConfiguration, ArgumentBindingSource, BoundValue, EnvironmentValueRef, SessionValue,
-    materialize_prefix_environment,
+    ExecutionEnvironment,
 };
 use caushell_types::{
     DirectoryEntryKind, DirectoryReadLimits, DirectoryReadStatus, FilesystemEntry,
@@ -148,14 +148,8 @@ pub(super) fn resolve(
         return result;
     }
     let mut config = AptConfiguration::default();
-    let prefix = materialize_prefix_environment(command, record.bindings());
-    let environment = prefix
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "APT_CONFIG")
-        .map(|(_, v)| EnvironmentValueRef::Present(v))
-        .unwrap_or_else(|| record.bindings().environment_value("APT_CONFIG"));
-    match environment {
+    let environment = ExecutionEnvironment::for_command(record.bindings(), command);
+    match environment.value("APT_CONFIG") {
         EnvironmentValueRef::Absent => (),
         EnvironmentValueRef::Present(
             SessionValue::ExactScalar(p) | SessionValue::RuntimeProduced { value: p, .. },

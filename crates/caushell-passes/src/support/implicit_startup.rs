@@ -109,7 +109,7 @@ fn collect_candidates_from_records(
             continue;
         };
 
-        let environment = super::ExecutionEnvironment::for_command(
+        let environment = super::execution_environment(
             &record.bindings,
             &record.parsed_scope,
             &record.command_ref,

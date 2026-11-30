@@ -101,7 +101,7 @@ pub(crate) struct GitConfigSource {
 /// The ordered native config search uses only this process's effective exports.
 /// Unknown selection stays unresolved instead of selecting an entry-time file.
 pub(crate) fn git_nonlocal_config_sources(
-    environment: &ExecutionEnvironment,
+    environment: &ExecutionEnvironment<'_>,
     cwd: &str,
     system_config: Option<&str>,
 ) -> Vec<GitConfigSource> {

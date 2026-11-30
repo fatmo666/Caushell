@@ -724,8 +724,9 @@ fn resolve_invocation_with_proofs<'a>(
         crate::materialize::materialize_projected_invocation_with_argument_fields(
             &projection, bindings, fields, supports_region_alternatives,
         );
+    let environment = crate::ExecutionEnvironment::for_command(bindings, command);
     if let Err(reason) =
-        crate::option_environment::prepend(profile, command, bindings, &mut materialized_projection)
+        crate::option_environment::prepend(profile, command, &environment, &mut materialized_projection)
     {
         return ResolveInvocationResult::SelectionError {
             normalized_command_name: normalized_command_name.clone(),
@@ -829,10 +830,7 @@ fn resolve_invocation_with_proofs<'a>(
                 return None;
             }
             let variant = bindings.native_variant(command_name)?;
-            let mut child = bindings.clone();
-            for (name, value) in crate::materialize_prefix_environment(command, bindings) {
-                child.set_child_environment_value(&name, value);
-            }
+            let child = environment.projected_bindings();
             crate::select_gnu_sed_directory_operands(profile, original_projection, &child, variant)
         })
         .flatten();
@@ -860,16 +858,9 @@ fn resolve_invocation_with_proofs<'a>(
         });
     }
     if info_zip_variant.is_some() && !candidate_argv_only {
-        let prefix = crate::materialize_prefix_environment(command, bindings);
         let environment_may_supply_args = ["ZIPINFO", "ZIPINFOOPT"].iter().any(|name| {
             use crate::{EnvironmentValueRef, SessionValue};
-            let value = prefix
-                .iter()
-                .rev()
-                .find(|(key, _)| key == name)
-                .map_or_else(|| bindings.environment_value(name), |(_, value)| {
-                    EnvironmentValueRef::Present(value)
-                });
+            let value = environment.value(name);
             !matches!(value, EnvironmentValueRef::Absent)
                 && !matches!(value, EnvironmentValueRef::Present(SessionValue::ExactScalar(text)) if text.is_empty())
         });
@@ -921,6 +912,7 @@ fn resolve_invocation_with_proofs<'a>(
                 bound,
                 command,
                 bindings,
+                &environment,
                 selected_native_variant,
             );
             let mut bound = attach_argument_file_effects(profile, &materialized_projection, bound);
@@ -1139,6 +1131,7 @@ fn resolve_invocation_with_proofs<'a>(
                             ),
                             command,
                             bindings,
+                            &environment,
                             None,
                         ),
                     )
@@ -1146,7 +1139,7 @@ fn resolve_invocation_with_proofs<'a>(
                     attach_argument_file_effects(
                         profile,
                         &materialized_projection,
-                        crate::environment_inputs::attach(profile, bound, command, bindings, None),
+                        crate::environment_inputs::attach(profile, bound, command, bindings, &environment, None),
                     )
                 }
             }),

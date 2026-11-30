@@ -268,7 +268,7 @@ impl Inputs<'_> {
 
 fn cli_pairs(
     bound: &caushell_profile::BoundInvocation,
-    environment: &crate::support::ExecutionEnvironment,
+    environment: &crate::support::ExecutionEnvironment<'_>,
 ) -> Result<Vec<(String, Option<String>)>, String> {
     let mut items = Vec::new();
     for parameter in &bound.bound_parameters {
@@ -316,7 +316,7 @@ fn cli_pairs(
 }
 fn environment_pairs(
     state: &mut GitConfiguration,
-    environment: &crate::support::ExecutionEnvironment,
+    environment: &crate::support::ExecutionEnvironment<'_>,
     inputs: &mut Inputs<'_>,
 ) {
     match environment.scalar("GIT_CONFIG_COUNT") {
@@ -670,7 +670,7 @@ pub(super) fn refresh(
     } else {
         cwd = None;
     }
-    let environment = crate::support::ExecutionEnvironment::for_command(
+    let environment = crate::support::execution_environment(
         &entry.bindings,
         parsed,
         &entry.command_ref,
@@ -1383,13 +1383,12 @@ pub(super) fn frontier_entries(
     }
     let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let environment = crate::support::ExecutionEnvironment::for_command(
+    let environment = crate::support::execution_environment(
         &entry.bindings,
         parsed,
         &entry.command_ref,
     );
-    let mut base_bindings =
-        crate::support::command_environment_bindings(&entry.bindings, parsed, &entry.command_ref);
+    let mut base_bindings = environment.projected_bindings();
     base_bindings.enter_child_shell_environment();
     // Native helpers receive Git's own protocol/hook arguments, never the
     // caller shell's positional frame. Unmodeled protocol values stay data.

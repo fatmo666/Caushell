@@ -42,22 +42,11 @@ fn variable_default(
     };
     // Prefix assignments are exported for this invocation regardless of the
     // variable's previous export attribute. Last assignment wins.
-    let prefix = record.command().and_then(|command| {
-        command
-            .prefix_assignments
-            .iter()
-            .rev()
-            .find(|a| a.name == name)
-    });
-    let value = if let Some(assignment) = prefix {
-        record.command().and_then(|command| {
-            caushell_profile::materialize_prefix_environment(command, record.bindings())
-                .into_iter()
-                .rev()
-                .find(|(key, _)| key == &assignment.name)
-                .map(|(_, value)| value)
-        })?
-    } else if shell_scope {
+    let environment = record.command().map_or_else(
+        || super::ExecutionEnvironment::inherited(record.bindings()),
+        |command| super::ExecutionEnvironment::for_command(record.bindings(), command),
+    );
+    let value = if shell_scope && environment.prefix_value(name).is_none() {
         match record.bindings().variable_presence(name) {
             VariablePresence::Absent => return None,
             VariablePresence::Unknown => return unknown(),
@@ -67,7 +56,7 @@ fn variable_default(
             },
         }
     } else {
-        match record.bindings().environment_value(name) {
+        match environment.value(name) {
             EnvironmentValueRef::Absent => return None,
             EnvironmentValueRef::Unknown => return unknown(),
             EnvironmentValueRef::Present(value) => value.clone(),

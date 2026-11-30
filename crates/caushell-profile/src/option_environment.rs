@@ -1,5 +1,5 @@
 use crate::{
-    CommandProfile, EnvironmentValueRef, MaterializedProjectedInvocation, ProjectedArg,
+    CommandProfile, EnvironmentValueRef, ExecutionEnvironment, MaterializedProjectedInvocation, ProjectedArg,
     OptionEnvironmentSyntax, ProjectedArgKind, SessionBindings, SessionValue, ValueMaterialization,
     argument_structure,
 };
@@ -10,8 +10,8 @@ pub fn option_environment_observation(
     bindings: &SessionBindings,
 ) -> Option<(caushell_types::ShellEnvironmentSnapshot, bool)> {
     let input = profile.option_environment.as_ref()?;
-    let prefix = crate::materialize_prefix_environment(command, bindings);
-    Some(observe(&input.name, &prefix, bindings))
+    let environment = ExecutionEnvironment::for_command(bindings, command);
+    Some((environment.observation(&input.name), environment.prefix_value(&input.name).is_some()))
 }
 
 pub fn option_environment_observations(
@@ -22,58 +22,29 @@ pub fn option_environment_observations(
     let Some(input) = &profile.option_environment else {
         return Vec::new();
     };
-    let prefix = crate::materialize_prefix_environment(command, bindings);
-    input.names().map(|name| observe(name, &prefix, bindings)).collect()
-}
-
-fn observe(
-    name: &str,
-    prefix: &[(String, SessionValue)],
-    bindings: &SessionBindings,
-) -> (caushell_types::ShellEnvironmentSnapshot, bool) {
-    let from_prefix = prefix.iter().rev().find(|(key, _)| key == name);
-    let value = from_prefix
-        .map(|(_, v)| EnvironmentValueRef::Present(v))
-        .unwrap_or_else(|| bindings.environment_value(name));
-    let value = match value {
-        EnvironmentValueRef::Absent => caushell_types::ShellEnvironmentValue::Absent,
-        EnvironmentValueRef::Present(SessionValue::ExactScalar(value))
-        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value, .. }) => {
-            caushell_types::ShellEnvironmentValue::Present {
-                value: value.clone(),
-            }
-        }
-        _ => caushell_types::ShellEnvironmentValue::Unknown,
-    };
-    (
-        caushell_types::ShellEnvironmentSnapshot {
-            name: name.into(),
-            value,
-        },
-        from_prefix.is_some(),
-    )
+    let environment = ExecutionEnvironment::for_command(bindings, command);
+    input.names().map(|name| {
+        (environment.observation(name), environment.prefix_value(name).is_some())
+    }).collect()
 }
 
 pub(crate) fn prepend(
     profile: &CommandProfile,
     command: &caushell_parse::CommandFact,
-    bindings: &SessionBindings,
+    environment: &ExecutionEnvironment<'_>,
     projection: &mut MaterializedProjectedInvocation,
 ) -> Result<(), String> {
     let Some(input) = &profile.option_environment else {
         return Ok(());
     };
-    let prefix = crate::materialize_prefix_environment(command, bindings);
     if input.syntax == OptionEnvironmentSyntax::Bzip2 {
         let mut args = Vec::new();
         for name in input.names() {
-            let (observation, _) = observe(name, &prefix, bindings);
+            let observation = environment.observation(name);
             match observation.value {
                 caushell_types::ShellEnvironmentValue::Absent => continue,
                 caushell_types::ShellEnvironmentValue::Unknown => {
-                    if prefix.iter().any(|(key, _)| key == name)
-                        || bindings.environment_names().contains(name)
-                    {
+                    if environment.names().any(|key| key == name) {
                         return Err(format!("{name} option bytes are unresolved"));
                     }
                 }
@@ -122,12 +93,7 @@ pub(crate) fn prepend(
         projection.arg_resolutions = resolutions;
         return Ok(());
     }
-    let value = prefix
-        .iter()
-        .rev()
-        .find(|(name, _)| name == &input.name)
-        .map(|(_, value)| EnvironmentValueRef::Present(value))
-        .unwrap_or_else(|| bindings.environment_value(&input.name));
+    let value = environment.value(&input.name);
     let text = match value {
         EnvironmentValueRef::Absent | EnvironmentValueRef::Unknown => return Ok(()),
         EnvironmentValueRef::Present(SessionValue::ExactScalar(text))

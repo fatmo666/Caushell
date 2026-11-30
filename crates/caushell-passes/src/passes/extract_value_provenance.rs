@@ -106,16 +106,10 @@ fn collect_auxiliary_environment_inputs(
             .iter()
             .filter(|e| e.kind == EffectKind::ConsumeAuxiliaryEnvironment)
         {
-            let environment = record.command().map(|command| {
-                crate::support::command_environment_bindings(
-                    record.bindings(),
-                    record.parsed_scope(),
-                    &caushell_runner::ParsedCommandRef::new(
-                        record.command_index(),
-                        command.span.clone(),
-                    ),
-                )
-            });
+            let environment = record.command().map_or_else(
+                || crate::support::ExecutionEnvironment::inherited(record.bindings()),
+                |command| crate::support::ExecutionEnvironment::for_command(record.bindings(), command),
+            );
             let EffectTarget::Slot(slot) = &effect.target else {
                 continue;
             };
@@ -137,11 +131,7 @@ fn collect_auxiliary_environment_inputs(
                     }) => text,
                     _ => continue,
                 };
-                let state = match environment
-                    .as_ref()
-                    .unwrap_or(record.bindings())
-                    .environment_value(name)
-                {
+                let state = match environment.value(name) {
                     EnvironmentValueRef::Present(value) => {
                         variable_value_state(&value.to_session_variable_value())
                     }

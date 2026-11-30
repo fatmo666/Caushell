@@ -17,6 +17,8 @@ mod dispatch;
 mod dispatch_string;
 mod environment_inputs;
 mod environment_snapshot;
+mod execution_environment;
+pub use execution_environment::ExecutionEnvironment;
 mod effect_annotations;
 mod filesystem_impact;
 pub use filesystem_impact::FilesystemNamespaceImpact;
