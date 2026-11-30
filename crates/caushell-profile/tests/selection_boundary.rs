@@ -10,7 +10,9 @@ fn resolve(command: &str) -> ResolvedInvocationArtifact {
         &registry,
         &parsed.commands[0],
         InvocationRuntimeContext::new(),
-        &SessionBindings::new(),
+        &SessionBindings::new()
+            .with_inherited_exact_scalar("ZIP", "")
+            .with_inherited_exact_scalar("ZIPOPT", ""),
     ) {
         ResolveInvocationResult::Resolved(r) => r.into_artifact(),
         other => panic!("{command}: {other:#?}"),

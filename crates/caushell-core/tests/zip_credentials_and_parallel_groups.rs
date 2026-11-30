@@ -9,7 +9,9 @@ fn request(command: &str, sequence: u64) -> CheckRequest {
         sequence_no: CommandSequenceNo::new(sequence),
         command: command.into(),
         shell_kind: ShellKind::Bash,
-        shell_state_before: ShellStateSnapshot::new("/tmp/project"),
+        shell_state_before: ShellStateSnapshot::new("/tmp/project")
+            .with_environment_observation("ZIP", ShellEnvironmentValue::Absent)
+            .with_environment_observation("ZIPOPT", ShellEnvironmentValue::Absent),
         home: Some("/home/alice".into()),
         workspace_root: Some("/tmp/project".into()),
         runtime: RuntimeMetadata {

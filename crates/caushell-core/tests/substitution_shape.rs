@@ -273,7 +273,9 @@ impl SubstitutionWorkspace {
     fn check(&self, command: &str, ifs: Option<&str>) -> CheckResponse {
         let cwd = self.0.to_str().unwrap();
         let mut input = request(command);
-        input.shell_state_before = ShellStateSnapshot::new(cwd);
+        input.shell_state_before = ShellStateSnapshot::new(cwd)
+            .with_environment_observation("ZIP", ShellEnvironmentValue::Absent)
+            .with_environment_observation("ZIPOPT", ShellEnvironmentValue::Absent);
         input.workspace_root = Some(cwd.into());
         if let Some(value) = ifs {
             input.shell_state_before.observability.variables = ShellStateKnowledge::Complete;
