@@ -1,5 +1,6 @@
 mod git;
 mod argument_fields;
+mod bash_debug_trap;
 mod bash_job_targets;
 mod configuration;
 mod pipeline_operand_proofs;
@@ -139,7 +140,7 @@ impl ResolveInvocationPass {
         binding_request.shell_state_before.observability.aliases =
             caushell_types::ShellStateKnowledge::Complete;
 
-        let (records, alias_derived_commands, function_derived_commands, function_scopes) =
+        let (mut records, alias_derived_commands, function_derived_commands, function_scopes) =
             collect_top_level_command_resolve_records(
                 &self.registry,
                 staged_view,
@@ -166,6 +167,9 @@ impl ResolveInvocationPass {
             &dispatch_derived_commands,
         );
 
+        let debug_trap = bash_debug_trap::project_handler(
+            &self.registry, ctx, session.summary(), &parsed, &mut records,
+        );
         let (mut nested_payload_records, payload_source_contexts) = collect_nested_payload_records(
             &self.registry,
             staged_view,
@@ -284,6 +288,11 @@ impl ResolveInvocationPass {
             }
         }
         nested_payload_records.extend(derived_payloads);
+        if debug_trap {
+            bash_debug_trap::resolve_registration(
+                &self.registry, ctx, &mut execution_unit_resolve_records, &nested_payload_records,
+            );
+        }
         super::callback_completeness::validate(
             &mut execution_unit_resolve_records,
             &nested_payload_records,
