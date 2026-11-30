@@ -11,12 +11,15 @@ opaque_on_unresolved: true
 # Native options precede the archive; only -d/-x are recognized in its tail.
 # A standalone -- before the archive leaves leading options unchanged.
 # Negated options remain unresolved.
+# Nonempty defaults stay opaque until their native argv semantics are modeled.
 environment_inputs:
   - name: startup_options
     environment: {name: UNZIP, empty_is_unset: true}
+    require_observation: true
     semantic: &native_options {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
   - name: alternate_startup_options
     environment: {name: UNZIPOPT, empty_is_unset: true}
+    require_observation: true
     semantic: *native_options
 
 forms:
