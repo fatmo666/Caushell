@@ -468,30 +468,25 @@ pub fn select_gnu_sed_directory_operands<'a>(
         .ok()
 }
 
-pub fn is_attested_info_zip_listing(profile: &CommandProfile, variant: Option<&str>) -> bool {
-    profile.primary_name() == "zipinfo"
-        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
-        && variant == Some("info_zip_3_0_debian")
+pub fn is_info_zip_listing_profile(profile: &CommandProfile) -> bool {
+    profile.primary_name() == "zipinfo" && profile.trust.source == crate::ProfileSourceKind::BuiltIn
 }
 
 pub(crate) fn bind_info_zip_listing<'a>(
     profile: &'a CommandProfile,
     materialized: &crate::MaterializedProjectedInvocation,
-    variant: Option<&str>,
     environment_may_supply_args: bool,
 ) -> Option<(crate::InvocationSelection<'a>, crate::BoundInvocation)> {
     use crate::*;
-    // Only the protected listing persona fixes the complete native effect
-    // class. Startup words are parsed after persona selection by this build.
-    if !is_attested_info_zip_listing(profile, variant)
-        || materialized.shell_expansion_unresolved
-    {
+    // Startup words are parsed after selection of the documented ZipInfo
+    // listing persona. Preserve their possible read and input effects.
+    if !is_info_zip_listing_profile(profile) || materialized.shell_expansion_unresolved {
         return None;
     }
     let argv = &materialized.invocation;
     let mut usage = argv.clone();
     usage.args.clear();
-    let selection = crate::bind::select_invocation_for_native_variant(profile, &usage, variant).ok()?;
+    let selection = crate::select_invocation(profile, &usage).ok()?;
     let mut bound = bind_invocation(profile, &usage, &selection);
     let archive = SlotName::new("possible_archive_inputs");
     let mut paths = BoundParameter::new(

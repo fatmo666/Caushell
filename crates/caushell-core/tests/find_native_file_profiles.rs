@@ -38,14 +38,6 @@ fn check_with_core(core: &mut ShellQueryCore, command: &str, zip_defaults: bool)
     core.check(request(command, zip_defaults))
 }
 
-fn check_info_zip(core: &mut ShellQueryCore, command: &str, zip_defaults: bool) -> CheckResponse {
-    frame_fixture::judge(
-        core,
-        request(command, zip_defaults),
-        [("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
-    )
-}
-
 #[test]
 fn rejected_long_option_needs_observed_tool_and_operand_boundaries() {
     let variants: std::collections::BTreeMap<_, _> = [
@@ -184,10 +176,7 @@ fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
 
 fn bind_info_zip(command: &str) -> BoundInvocation {
     let summary = SessionSummary::default();
-    let request = frame_fixture::with_native_observation(
-        request(command, true),
-        [("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
-    );
+    let request = request(command, true);
     let bindings = SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
     let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
     let resolved = resolve_invocation_artifact_with_bindings(
@@ -279,7 +268,7 @@ fn pdfunite_diagnostic_has_no_output_write() {
 fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
     let mut core = ShellQueryCore::new();
     let command = "zipinfo -T ./report 'folder/*.txt'";
-    let result = check_info_zip(&mut core, command, true);
+    let result = check_with_core(&mut core, command, true);
     assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
     let bound = bind_info_zip(command);
     assert_eq!(bound.form_id.as_str(), "list_members");
@@ -299,39 +288,33 @@ fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
 }
 
 #[test]
-fn zipinfo_keeps_unproved_archive_controls_in_approval() {
-    for (command, zip_defaults) in [
-        ("zipinfo ./report.zip", false),
-        ("ZIPINFO=other.zip zipinfo ./report.zip", true),
-        ("zipinfo 'reports/*.zip'", true),
-        ("zipinfo -M ./report.zip", true),
-        ("zipinfo ./report.zip > /opt/shared/listing.txt", true),
-    ] {
-        let result = check(command, zip_defaults);
-        assert_eq!(
-            result.decision,
-            Decision::NeedApproval,
-            "{command}: {:?}",
-            result.reasons
-        );
-    }
-}
-
-#[test]
-fn zipinfo_only_closes_listing_effects_for_observed_lookup() {
-    let command = "find . -name '*.jar' -exec zipinfo {} \\;";
-    let result = check_info_zip(&mut ShellQueryCore::new(), command, false);
-    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
-    let result = check(command, false);
-    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
+        "zipinfo ./report.zip",
+        "ZIPINFO=other.zip zipinfo ./report.zip",
+        "zipinfo 'reports/*.zip'",
+        "zipinfo -M ./report.zip",
+        "find . -name '*.jar' -exec zipinfo {} \\;",
+    ] {
+        let result = check(command, false);
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+    }
+    for command in [
+        "zipinfo ./report.zip > /opt/shared/listing.txt",
         "find . -name '*.jar' -exec zipinfo {} \\; > /opt/shared/listing",
+        "PATH=./bin:$PATH zipinfo ./report.zip",
         "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
         "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
+        "PATH=./bin; zipinfo ./report.zip",
+        "zipinfo ./report.zip | sh",
     ] {
-        let result = check_info_zip(&mut ShellQueryCore::new(), command, false);
+        let result = check(command, false);
         assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
     }
+    let local_program = check("./bin/zipinfo ./report.zip", false);
+    assert!(local_program.decision_trace.execution_semantics.iter().all(
+        |entry| !matches!(entry.form_id.as_str(), "list_members" | "listing_usage" | "__info_zip_listing_effect_envelope__")
+    ));
 }
 
 #[test]

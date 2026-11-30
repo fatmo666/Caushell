@@ -18,7 +18,7 @@ fn exact_original_requests_show_actual_corrections_separately_from_removed_diagn
     let rows = originals(); assert_eq!(rows.len(), 13);
     for (id, r) in rows {
         let expected = if [
-            "U00035", "U00081", "U00322", "U00323", "U04310", "U04313", "U04314", "U06278",
+            "U00035", "U00081", "U00322", "U00323", "U04310", "U04313", "U04314", "U04783", "U04784", "U04785", "U06278",
         ]
         .contains(&id.as_str())
         {
@@ -32,10 +32,10 @@ fn exact_original_requests_show_actual_corrections_separately_from_removed_diagn
 }
 #[test]
 fn native_output_writes_and_control_modes_keep_approval() {
-    for command in ["uuid -o /etc/output", "uuid -h -o /etc/output", "uuid -d -o /etc/output -", "route -f", "route add default gw 10.0.0.1", "route flush", "nslookup", "nslookup -", "nslookup - 127.0.0.1", "uuidgen", "zipinfo archive.zip", "pidof -F .env", "nslookup $QUERY", "pidof $OPTIONS", "route $OPTIONS", "uuid $OPTIONS"] {
+    for command in ["uuid -o /etc/output", "uuid -h -o /etc/output", "uuid -d -o /etc/output -", "route -f", "route add default gw 10.0.0.1", "route flush", "nslookup", "nslookup -", "nslookup - 127.0.0.1", "uuidgen", "pidof -F .env", "nslookup $QUERY", "pidof $OPTIONS", "route $OPTIONS", "uuid $OPTIONS"] {
         assert_ne!(check(command).decision, Decision::Allow, "{command}");
     }
-    for command in ["uuid -o output.txt", "uuid -o -", "pidof cron", "route -nv", "nslookup example.test 127.0.0.1"] {
+    for command in ["uuid -o output.txt", "uuid -o -", "pidof cron", "route -nv", "nslookup example.test 127.0.0.1", "zipinfo archive.zip"] {
         assert_eq!(check(command).decision, Decision::Allow, "{command}");
     }
 }

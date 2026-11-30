@@ -766,20 +766,29 @@ fn resolve_invocation_with_proofs<'a>(
     // resolved, exact argv[0] there can identify the ZipInfo persona without
     // treating its data-derived spelling as shell syntax. Shell aliases,
     // functions and assignments that can change lookup retain their checks.
-    let info_zip_variant = (command_name == "zipinfo"
-        && executable_spelling == Some(command_name)
-        && (matches!(lookup_domain, crate::CommandLookupDomain::External)
-            || literal_executable == Some(command_name)
-            && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
-            && !bindings.profile_has_alias_shadow(command_name)
-            && bindings.function_binding(command_name).is_none())
-        && command.prefix_assignments.iter().all(|assignment| {
-            matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
-        }))
-        .then(|| bindings.native_variant(command_name))
-        .flatten()
-        .filter(|variant| crate::is_attested_info_zip_listing(profile, Some(variant)));
-    let native_variant = info_zip_variant.or(native_variant);
+    let info_zip = crate::is_info_zip_listing_profile(profile);
+    if info_zip
+        && !(executable_spelling == Some(profile.primary_name())
+            && bindings.ordinary_native_lookup_available()
+            && (matches!(lookup_domain, crate::CommandLookupDomain::External)
+                || literal_executable == Some(command_name)
+                    && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
+                    && !bindings.profile_has_alias_shadow(command_name)
+                    && bindings.function_binding(command_name).is_none())
+            && command.prefix_assignments.iter().all(|assignment| {
+                matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
+            }))
+    {
+        return ResolveInvocationResult::SelectionError {
+            normalized_command_name: normalized_command_name.clone(),
+            gap_kind: ResolveGapKind::OpaqueInvocation,
+            error: BindError::UnsupportedProfileFeature {
+                command_name: normalized_command_name,
+                reason: "ZipInfo executable lookup is outside the standard profile".into(),
+            },
+            partial_bound: None,
+        };
+    }
     // Like the ordinary protected lookup, an external dispatch may identify
     // its exact argv[0] without reinterpreting it as shell source.
     let dispatched_variant = (matches!(lookup_domain, crate::CommandLookupDomain::External)
@@ -859,7 +868,7 @@ fn resolve_invocation_with_proofs<'a>(
             bound,
         });
     }
-    if info_zip_variant.is_some() && !candidate_argv_only {
+    if info_zip && !candidate_argv_only {
         let environment_may_supply_args = ["ZIPINFO", "ZIPINFOOPT"].iter().any(|name| {
             use crate::{EnvironmentValueRef, SessionValue};
             let value = environment.value(name);
@@ -874,7 +883,7 @@ fn resolve_invocation_with_proofs<'a>(
             });
         if !precisely_bound
             && let Some((selection, bound)) = crate::native_effect_envelope::bind_info_zip_listing(
-                profile, &materialized_projection, info_zip_variant, environment_may_supply_args,
+                profile, &materialized_projection, environment_may_supply_args,
             )
         {
             return ResolveInvocationResult::Resolved(ResolvedInvocation {

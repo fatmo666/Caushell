@@ -40,7 +40,7 @@ fn closed_effects(
     let info_zip_listing = resolved.bound.form_id.as_str() == "__info_zip_listing_effect_envelope__"
         && resolved.bound.native_argv_effect_envelope
             == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
-        && caushell_profile::is_attested_info_zip_listing(profile, bindings.native_variant("zipinfo"));
+        && caushell_profile::is_info_zip_listing_profile(profile);
     let native_rejection = resolved.bound.form_id.as_str() == caushell_profile::NATIVE_OPTION_REJECTION_FORM
         && resolved.bound.native_argv_effect_envelope == Some(caushell_types::NativeArgvEffectEnvelope::DataOnly)
         && bindings.native_variant(profile.primary_name()).is_some_and(|variant| {

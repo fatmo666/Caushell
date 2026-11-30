@@ -50,6 +50,9 @@ pub struct ShellVariableFacts {
 #[derive(Debug, Clone, Default)]
 pub struct SessionBindings {
     native_variants: BTreeMap<String, String>,
+    // A request can explicitly invalidate its entry lookup even when it
+    // never received a per-executable native variant.
+    native_lookup_invalidated: bool,
     pathname_options: Option<caushell_types::ShellPathnameSnapshot>,
     pathname_fields: Vec<caushell_types::PathnameFieldsEvidence>,
     entry_variables: Option<SessionSummary>,
@@ -110,6 +113,7 @@ impl PartialEq for SessionBindings {
         }
         same!(
             native_variants,
+            native_lookup_invalidated,
             pathname_options,
             pathname_fields,
             shell_kind,
@@ -216,6 +220,7 @@ impl SessionBindings {
     /// unless export membership requires the existing frame-uncertainty boundary;
     /// neither path's last assignment may overwrite the other path's state.
     pub fn join_control_path(&mut self, other: &Self, observed_at: CommandSequenceNo) {
+        self.native_lookup_invalidated |= other.native_lookup_invalidated;
         if self.command_lookup_domain != other.command_lookup_domain {
             self.command_lookup_domain = crate::CommandLookupDomain::Unknown;
         }
@@ -299,7 +304,7 @@ impl SessionBindings {
             for name in unobserved_environment_entries {
                 self.insert_opaque_dynamic(&name, reason);
                 self.child_environment.remove(&name);
-                self.native_variants.clear();
+                self.forget_native_variants();
             }
         }
         if self.positional_parameters_complete != other.positional_parameters_complete
@@ -370,7 +375,7 @@ impl SessionBindings {
 
     pub fn forget_all_variable_facts(&mut self) {
         self.variable_facts.clear();
-        self.native_variants.clear();
+        self.forget_native_variants();
     }
 
     pub fn has_native_variants(&self) -> bool {
@@ -381,6 +386,17 @@ impl SessionBindings {
     }
     pub fn forget_native_variants(&mut self) {
         self.native_variants.clear();
+        self.native_lookup_invalidated = true;
+    }
+
+    pub(crate) fn ordinary_native_lookup_available(&self) -> bool {
+        !self.native_lookup_invalidated
+            && match self.environment_value("PATH") {
+                EnvironmentValueRef::Unknown => !self.child_environment.overrides("PATH"),
+                EnvironmentValueRef::Present(SessionValue::ExactScalar(path)) =>
+                    crate::lookup::is_system_executable_search_path(path),
+                _ => false,
+            }
     }
 
     pub fn has_variable_facts(&self) -> bool {
@@ -479,7 +495,7 @@ impl SessionBindings {
     }
 
     pub fn forget_variable_presence(&mut self) {
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.variables_complete = false;
         let names = self
             .variable_presence
@@ -869,7 +885,7 @@ impl SessionBindings {
 
     pub fn insert_exact_scalar(&mut self, name: &str, value: impl Into<String>) {
         if name == "PATH" {
-            self.native_variants.clear();
+            self.forget_native_variants();
         }
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
@@ -888,7 +904,7 @@ impl SessionBindings {
         kind: RuntimeProducedValueKind,
     ) {
         if name == "PATH" {
-            self.native_variants.clear();
+            self.forget_native_variants();
         }
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
@@ -904,7 +920,7 @@ impl SessionBindings {
 
     pub fn insert_opaque_dynamic(&mut self, name: &str, repr: impl Into<String>) {
         if name == "PATH" {
-            self.native_variants.clear();
+            self.forget_native_variants();
         }
         self.mark_variable_presence_unknown(name);
         let repr = repr.into();
@@ -1124,7 +1140,7 @@ impl SessionBindings {
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
@@ -1220,6 +1236,9 @@ impl SessionBindings {
     }
 
     pub fn export(&mut self, name: &str) {
+        if name == "PATH" {
+            self.forget_native_variants();
+        }
         let value = self
             .get(name)
             .map(|binding| binding.value.clone())
@@ -1228,11 +1247,14 @@ impl SessionBindings {
     }
 
     pub fn unexport(&mut self, name: &str) {
+        if name == "PATH" {
+            self.forget_native_variants();
+        }
         self.child_environment.insert(name.into(), None);
     }
 
     pub fn forget_environment(&mut self) {
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.child_environment.clear();
         self.entry_environment = None;
         self.child_environment_complete = false;
@@ -1241,7 +1263,7 @@ impl SessionBindings {
     /// Enter a child process after a wrapper resets (or obscures) its env.
     /// Its old shell locals must not survive as facts for a nested shell.
     pub fn reset_child_environment(&mut self, complete: bool) {
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.argument_domains.clear();
         self.functions.clear();
         self.variable_presence.clear();
@@ -1255,7 +1277,7 @@ impl SessionBindings {
     }
 
     pub fn set_environment_value(&mut self, name: &str, value: SessionValue) {
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.child_environment.insert(name.into(), Some(value));
     }
 
@@ -1300,7 +1322,7 @@ impl SessionBindings {
         self.variable_facts
             .retain(|name, _| exported_scalars.contains(name));
         // An executor observation binds the parent frame only.
-        self.native_variants.clear();
+        self.forget_native_variants();
         self.pathname_options = None;
         self.pathname_fields.clear();
         self.aliases.clear();
@@ -1348,7 +1370,7 @@ impl SessionBindings {
             self.environment_value(name),
             EnvironmentValueRef::Present(_)
         ) {
-            self.native_variants.clear();
+            self.forget_native_variants();
         }
         if matches!(
             self.environment_value(name),

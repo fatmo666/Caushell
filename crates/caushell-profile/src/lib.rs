@@ -42,7 +42,7 @@ mod diff_pagination;
 mod native_effect_envelope;
 pub use native_effect_envelope::{
     GnuGzipReadMode, gnu_gzip_read_mode,
-    is_attested_info_zip_listing,
+    is_info_zip_listing_profile,
     native_rejection_requires_operand_tail, NATIVE_OPTION_REJECTION_FORM,
     gnu_sed_directory_operand_prefix, select_gnu_sed_directory_operands,
     native_effect_contract_allows_effect, native_effect_contract_allows_parameter,
