@@ -419,6 +419,11 @@ pub enum ExecutionUnitOriginLocator {
         token_index: usize,
         substitution_index: usize,
     },
+    CommandNameSubstitutionBody {
+        substitution_index: usize,
+        expression: String,
+        body: String,
+    },
     CommandSubstitutionAssignmentValue {
         /// Namespace of an assignment-bearing nested source scope. This is
         /// provenance identity, not a request/runtime observation.

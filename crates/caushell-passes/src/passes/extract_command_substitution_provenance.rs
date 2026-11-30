@@ -104,6 +104,10 @@ enum CommandSubstitutionArtifactKey {
         token_index: usize,
         substitution_index: usize,
     },
+    CommandName {
+        parent_node_id: NodeId,
+        substitution_index: usize,
+    },
     AssignmentValueLocator {
         parent_node_id: NodeId,
         assignment_scope_key: Option<String>,
@@ -212,6 +216,26 @@ fn command_substitution_descriptor_for_record(
             let parent_record = records_by_node_id.get(&record.parent_execution_node_id)?;
             command_substitution_body_descriptor(parent_record, *token_index, *substitution_index)
         }
+        ExecutionUnitOriginLocator::CommandNameSubstitutionBody {
+            substitution_index,
+            expression,
+            body,
+        } => Some(CommandSubstitutionProvenanceRecord {
+            artifact_key: CommandSubstitutionArtifactKey::CommandName {
+                parent_node_id: record.parent_execution_node_id.clone(),
+                substitution_index: *substitution_index,
+            },
+            expression_text: expression.clone(),
+            body_text: body.clone(),
+            parent_execution_node_id: record.parent_execution_node_id.clone(),
+            outer_relation: ProcessSubstitutionOuterRelation::Consume {
+                consume_kind: ProvenanceConsumeKind::CommandString,
+                slot_name: None,
+                domain_label: None,
+            },
+            derived_command_node_ids: Vec::new(),
+            redirection_source: None,
+        }),
         ExecutionUnitOriginLocator::CommandSubstitutionAssignmentValue {
             assignment_scope_key,
             assignment_command_index,
@@ -488,6 +512,16 @@ fn command_substitution_output_artifact_node_id(
             request.sequence_no.0,
             parent_node_id.0,
             token_index,
+            substitution_index,
+        )),
+        CommandSubstitutionArtifactKey::CommandName {
+            parent_node_id,
+            substitution_index,
+        } => NodeId::new(format!(
+            "artifact:command-substitution-output:{}:{}:{}:name:{}",
+            request.session_id.0.as_str(),
+            request.sequence_no.0,
+            parent_node_id.0,
             substitution_index,
         )),
         CommandSubstitutionArtifactKey::AssignmentValueLocator {

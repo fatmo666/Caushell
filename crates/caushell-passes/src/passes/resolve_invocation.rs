@@ -2,6 +2,7 @@ mod git;
 mod argument_fields;
 mod bash_debug_trap;
 mod bash_job_targets;
+mod command_name_substitution;
 mod configuration;
 mod pipeline_operand_proofs;
 mod ssh_remote_query;
@@ -313,6 +314,9 @@ impl ResolveInvocationPass {
         );
         ssh_remote_query::resolve(
             &self.registry, ctx, session.summary(), &parsed, &mut execution_unit_resolve_records,
+        );
+        command_name_substitution::record_status_only(
+            &self.registry, ctx, session.summary(), &parsed, &execution_unit_resolve_records,
         );
         let dispatch_records = project_dispatch_records(
             &self.registry, ctx.request(), &execution_unit_resolve_records,
@@ -6853,11 +6857,28 @@ fn expanded_command_substitution_body_children(
     };
 
     let mut children = Vec::new();
-    for (token_index, token) in command.tokens.iter().enumerate() {
-        if token.runtime_data || token.implicit_input_source.is_some() {
-            continue;
-        }
-        for (substitution_index, substitution) in token.command_substitutions.iter().enumerate() {
+    let name_substitutions = command_name_substitution::substitutions(command, entry.shell_kind);
+    let arguments = command.tokens.iter().enumerate()
+        .filter(|(_, token)| !token.runtime_data && token.implicit_input_source.is_none())
+        .map(|(index, token)| (Some(index), token.command_substitutions.as_slice()));
+    for (token_index, substitutions) in
+        std::iter::once((None, name_substitutions.as_slice()))
+            .chain(arguments)
+            .filter(|(_, substitutions)| !substitutions.is_empty())
+    {
+        let position = token_index.map_or_else(|| "name".to_owned(), |index| index.to_string());
+        for (substitution_index, substitution) in substitutions.iter().enumerate() {
+            let locator = match token_index {
+                Some(token_index) => ExecutionUnitOriginLocator::CommandSubstitutionBody {
+                    token_index,
+                    substitution_index,
+                },
+                None => ExecutionUnitOriginLocator::CommandNameSubstitutionBody {
+                    substitution_index,
+                    expression: substitution.text.clone(),
+                    body: substitution.body_text.clone(),
+                },
+            };
             let (parsed_substitution, unknown_index) = execution_body_scope(
                 &substitution.body_text,
                 entry.shell_kind,
@@ -6875,10 +6896,7 @@ fn expanded_command_substitution_body_children(
                     entry.source_node_id.clone(),
                     None,
                     ExecutionUnitOriginKind::CommandSubstitutionBody,
-                    ExecutionUnitOriginLocator::CommandSubstitutionBody {
-                        token_index,
-                        substitution_index,
-                    },
+                    locator.clone(),
                     entry.depth.saturating_add(1),
                     entry.root_command_index,
                     false,
@@ -6898,7 +6916,7 @@ fn expanded_command_substitution_body_children(
                     source_node_id: expanded_virtual_node_id_with_suffix(
                         "subst-body",
                         &entry.source_node_id,
-                        &format!("{token_index}:{substitution_index}:{command_index}"),
+                        &format!("{position}:{substitution_index}:{command_index}"),
                     ),
                     command_ref: ParsedCommandRef::new(command_index, child_command.span.clone()),
                     parsed_scope: parsed_substitution.clone(),
@@ -6934,10 +6952,7 @@ fn expanded_command_substitution_body_children(
                     history_anchor_node_id: entry.history_anchor_node_id.clone(),
                     origin_kind: ExecutionUnitOriginKind::CommandSubstitutionBody,
                     origin_index: command_index,
-                    origin_locator: ExecutionUnitOriginLocator::CommandSubstitutionBody {
-                        token_index,
-                        substitution_index,
-                    },
+                    origin_locator: locator.clone(),
                     inherited_scope: entry.inherited_scope.clone(),
                 });
             }
@@ -6946,7 +6961,7 @@ fn expanded_command_substitution_body_children(
                 expanded_virtual_node_id_with_suffix(
                     "subst-body",
                     &entry.source_node_id,
-                    &format!("{token_index}:{substitution_index}:0"),
+                    &format!("{position}:{substitution_index}:0"),
                 )
             });
             children.extend(
@@ -6963,7 +6978,7 @@ fn expanded_command_substitution_body_children(
                     &entry.bindings,
                     &entry.inherited_scope,
                     None,
-                    Some(&format!("subst-body:{token_index}:{substitution_index}")),
+                    Some(&format!("subst-body:{position}:{substitution_index}")),
                     scope_record_node_id
                         .as_ref()
                         .map(AssignmentCwdSource::RecordScope)
@@ -10712,6 +10727,13 @@ fn project_execution_unit_derived_invocation_mutation(
                 } => DerivedInvocationOrigin::CommandSubstitutionBody {
                     parent_node_id: record.parent_execution_node_id.0.clone(),
                     token_index: *token_index,
+                    substitution_index: *substitution_index,
+                },
+                ExecutionUnitOriginLocator::CommandNameSubstitutionBody {
+                    substitution_index,
+                    ..
+                } => DerivedInvocationOrigin::CommandNameSubstitutionBody {
+                    parent_node_id: record.parent_execution_node_id.0.clone(),
                     substitution_index: *substitution_index,
                 },
                 ExecutionUnitOriginLocator::CommandSubstitutionAssignmentValue {

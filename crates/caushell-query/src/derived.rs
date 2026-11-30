@@ -132,6 +132,7 @@ impl<'a> DerivedInvocationRef<'a> {
         match self.origin {
             DerivedInvocationOrigin::NestedPayload { nested_record_id } => Some(*nested_record_id),
             DerivedInvocationOrigin::CommandSubstitutionBody { .. }
+            | DerivedInvocationOrigin::CommandNameSubstitutionBody { .. }
             | DerivedInvocationOrigin::CommandSubstitutionMaterialization { .. }
             | DerivedInvocationOrigin::CommandSubstitutionAssignmentValue { .. }
             | DerivedInvocationOrigin::ShellEvaluation { .. }
@@ -153,6 +154,7 @@ impl<'a> DerivedInvocationRef<'a> {
             DerivedInvocationOrigin::PipelineSegment { command_index } => Some(*command_index),
             DerivedInvocationOrigin::NestedPayload { .. }
             | DerivedInvocationOrigin::CommandSubstitutionBody { .. }
+            | DerivedInvocationOrigin::CommandNameSubstitutionBody { .. }
             | DerivedInvocationOrigin::CommandSubstitutionMaterialization { .. }
             | DerivedInvocationOrigin::CommandSubstitutionAssignmentValue { .. }
             | DerivedInvocationOrigin::ShellEvaluation { .. }
@@ -217,6 +219,10 @@ impl<'a> DerivedInvocationRef<'a> {
                 0,
                 parent_node_id.as_str(),
             ),
+            DerivedInvocationOrigin::CommandNameSubstitutionBody {
+                parent_node_id,
+                substitution_index,
+            } => (16, *substitution_index, 0, 0, parent_node_id.as_str()),
             DerivedInvocationOrigin::CommandSubstitutionMaterialization {
                 parent_node_id,
                 command_index,
