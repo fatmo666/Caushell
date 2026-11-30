@@ -56,21 +56,21 @@ pub(crate) fn stdin_path_records(
             return None;
         }
         let mut resolved = resolve(upstream.command_index)?;
-        if allow_direct_gnu_nul_decoder
-            && downstream.command_index == consumer
-            && let Some(roots) = resolved.gnu_find_name_glob_nul_decoder_roots()
+        if downstream.command_index == consumer
+            && let Some((root, only_nul)) = resolved.find_name_glob_record_root()
+            && (only_nul || allow_direct_gnu_nul_decoder)
         {
             return Some(PathRecords {
                 regular_files_only: false,
                 domain: RuntimeArgumentDomain::PathSet {
-                    roots,
+                    roots: vec![root.to_owned()],
                     may_escape: false,
                     basename_suffix: None,
                     no_adjacent_slashes: false,
                     dot_relative_components: false,
                     execdir_leaf: false,
                 },
-                separator: None,
+                separator: only_nul.then_some(StreamRecordSeparator::Nul),
             });
         }
         // The producer's request home is a positive shell-expansion fact.

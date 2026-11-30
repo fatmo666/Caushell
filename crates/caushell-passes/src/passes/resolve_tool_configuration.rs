@@ -294,6 +294,7 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     shell_kind: invocation.shell_kind,
                     stdin_payload_available: invocation.stdin_payload_available,
                     interactive_session: invocation.interactive_session,
+                    ..InvocationRuntimeContext::default()
                 };
                 let mut result = resolve_invocation_artifact_with_bindings(
                     &self.registry,

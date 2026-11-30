@@ -51,16 +51,14 @@ impl ResolvedInvocationArtifact {
         );
     }
 
-    /// Spelling roots for an attested GNU xargs -0 decoder. The possible
-    /// newline-only output is one opaque argv field, never NUL records.
-    pub fn gnu_find_name_glob_nul_decoder_roots(&self) -> Option<Vec<String>> {
+    /// A bounded path producer and whether every successful layout emits NUL
+    /// records. Mixed encodings require an independently verified decoder.
+    pub fn find_name_glob_record_root(&self) -> Option<(&str, bool)> {
         let output = self.bound.find_name_glob_output.as_ref()?;
         if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
             return None;
         }
-        // Newlines in the fallback field do not form extra argv or
-        // introduce parent components into rooted, physical find paths.
-        Some(vec![output.root.clone()])
+        Some((&output.root, !output.line_stream))
     }
 
     /// Positive scalar contract; only explicitly declared shape inputs may
@@ -806,9 +804,17 @@ fn resolve_invocation_with_proofs<'a>(
         && executable_spelling == Some(command_name)
         && profile.primary_name() == command_name
         && command.prefix_assignments.is_empty();
+    let patterns_do_not_disappear = context.entry_pathname_options
+        && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
+        && literal_executable == Some(profile.primary_name())
+        && command.prefix_assignments.is_empty()
+        && !bindings.profile_has_alias_shadow(command_name)
+        && bindings.function_binding(command_name).is_none()
+        && bindings.ordinary_native_lookup_available()
+        && bindings.pathname_options().is_some_and(|options| !options.nullglob);
     if !candidate_argv_only
         && let Some((selection, bound)) = crate::find_name_glob::bind_find_name_globs(
-            profile, original_projection, native_variant,
+            profile, original_projection, native_variant, patterns_do_not_disappear,
         )
     {
         return ResolveInvocationResult::Resolved(ResolvedInvocation {

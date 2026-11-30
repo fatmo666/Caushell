@@ -2727,6 +2727,7 @@ fn collect_top_level_dispatch_command_resolve_records(
                         shell_kind: request.shell_kind,
                         stdin_payload_available: command.stdin_available,
                         interactive_session: false,
+                        ..InvocationRuntimeContext::default()
                     },
                     &command.bindings,
                     &command.lookup_domain,
@@ -3258,11 +3259,17 @@ fn materialize_pathname_fields(
     let Some(source_command) = entry.parsed_scope.commands.get(entry.command_ref.command_index) else {
         return;
     };
-    let runtime_context = runtime_context_for_parsed_command(
-        &entry.parsed_scope,
-        entry.command_ref.command_index,
-        source_command,
-    );
+    let runtime_context = if entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.parsed_scope.raw_command == request.command
+    {
+        runtime_context_for_top_level_command(
+            &entry.parsed_scope, entry.command_ref.command_index, source_command,
+        )
+    } else {
+        runtime_context_for_parsed_command(
+            &entry.parsed_scope, entry.command_ref.command_index, source_command,
+        )
+    };
     let mut frame = pathname_scope_is_stable(
         registry,
         request,
@@ -6105,6 +6112,7 @@ fn expanded_dispatch_children(
             shell_kind: entry.shell_kind,
             stdin_payload_available: stdin_available,
             interactive_session: false,
+            ..InvocationRuntimeContext::default()
         };
         // In the POSIX branch, a late grep flag is a file operand. Its
         // normal file-search effects cover both branches of the quiet probe.
@@ -6321,6 +6329,7 @@ fn expanded_shell_payload_children(
                                 )
                                 .stdin_payload_available,
                             interactive_session: false,
+                            ..InvocationRuntimeContext::default()
                         },
                         &command_bindings,
                     )
@@ -8914,10 +8923,15 @@ fn stdin_path_records_for_scope(
             ) {
                 return None;
             }
+            let context = if scope.parsed_scope.raw_command == request.command {
+                runtime_context_for_top_level_command(&scope.parsed_scope, index, command)
+            } else {
+                runtime_context_for_parsed_command(&scope.parsed_scope, index, command)
+            };
             match resolve_invocation_artifact_with_bindings(
                 registry,
                 command,
-                runtime_context_for_parsed_command(&scope.parsed_scope, index, command),
+                context,
                 &bindings,
             ) {
                 ResolveInvocationArtifactResult::Resolved(resolved) => Some(resolved),
@@ -10151,6 +10165,7 @@ fn refresh_substitution_argument_fields(
                     .invocation
                     .stdin_payload_available,
                 interactive_session: r.materialized_projection.invocation.interactive_session,
+                ..InvocationRuntimeContext::default()
             },
         ),
         _ => (
@@ -10853,7 +10868,16 @@ fn runtime_context_for_top_level_command(
     command_index: usize,
     command: &caushell_parse::CommandFact,
 ) -> InvocationRuntimeContext {
-    runtime_context_for_parsed_command(parsed, command_index, command)
+    let mut context = runtime_context_for_parsed_command(parsed, command_index, command);
+    context.entry_pathname_options = parsed.status == caushell_parse::ParseStatus::Complete
+        && command_index == 0
+        && !command.guarded
+        && !command.conditional_execution
+        && command.control_flow_span.is_none()
+        && parsed.raw_command.get(..command.span.start_byte).is_some_and(|prefix| {
+            prefix.trim().is_empty()
+        });
+    context
 }
 
 fn runtime_context_for_parsed_command(

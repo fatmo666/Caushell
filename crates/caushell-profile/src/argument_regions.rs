@@ -159,9 +159,17 @@ pub(crate) fn scan(
                 }
                 let Some(word) = argv_value(&projection.args[end]) else {
                     let structure = argument_structure(&projection.args[end]);
-                    // A bounded word can still disappear or widen in the
-                    // child's CLI. Only one field has a stable successor.
-                    if end == index + 1 || structure.fields != ArgumentFieldCount::ExactlyOne {
+                    // A pathname expansion inside the child argv can vary
+                    // in width without moving an action boundary. Child
+                    // option and effect checks still see the original word.
+                    let bounded_pathnames = structure.fields == ArgumentFieldCount::ZeroOrMore
+                        && structure.has_pathname_generation()
+                        && !structure.may_start_with("-")
+                        && !structure.may_start_with("+")
+                        && region.terminators.iter().all(|t| !structure.may_equal(&t.value));
+                    if end == index + 1
+                        || (structure.fields != ArgumentFieldCount::ExactlyOne && !bounded_pathnames)
+                    {
                         result.ownership_unresolved = true;
                     } else if region.terminators.iter().any(|terminator| {
                         structure.may_equal(&terminator.value)

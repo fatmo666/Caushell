@@ -17,10 +17,11 @@ pub(crate) fn bind_find_name_globs<'a>(
     profile: &'a CommandProfile,
     argv: &ProjectedInvocation,
     variant: Option<&str>,
+    patterns_do_not_disappear: bool,
 ) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
     if profile.primary_name() != "find"
         || profile.trust.source != ProfileSourceKind::BuiltIn
-        || variant != Some("gnu_findutils_4_9_0")
+        || (!patterns_do_not_disappear && variant != Some("gnu_findutils_4_9_0"))
         || argv.shell_kind != ShellKind::Bash
         || argv.args.len() > 32
     {
@@ -101,7 +102,9 @@ pub(crate) fn bind_find_name_globs<'a>(
         nul_records: false,
         line_stream: false,
     };
-    for present in 0..1_usize << glob_indices.len() {
+    let full_layout = (1_usize << glob_indices.len()) - 1;
+    let first_layout = if patterns_do_not_disappear { full_layout } else { 0 };
+    for present in first_layout..=full_layout {
         let layout = words
             .iter()
             .enumerate()
@@ -123,7 +126,7 @@ pub(crate) fn bind_find_name_globs<'a>(
                 | "unclosed native expression group"
                 | "unsupported native output expression"
                 | "trailing native expression token",
-            ) if present != (1 << glob_indices.len()) - 1 => continue,
+            ) if present != full_layout => continue,
             Err(_) => return None,
         };
         if parsed.roots != [output.root.clone()] || parsed.expression.follows_symlinks() {
@@ -209,7 +212,7 @@ mod tests {
             InvocationRuntimeContext::new().with_shell_kind(ShellKind::Bash),
         );
         let profile = registry.lookup("find").profile.unwrap();
-        let (_, bound) = bind_find_name_globs(profile, &projection, variant)?;
+        let (_, bound) = bind_find_name_globs(profile, &projection, variant, false)?;
         assert!(bound.stdout_records.is_none());
         assert!(
             bound
