@@ -1,11 +1,8 @@
 mod git;
 mod argument_fields;
-mod bash_debug_trap;
-mod bash_job_targets;
 mod command_name_substitution;
 mod configuration;
 mod pipeline_operand_proofs;
-mod ssh_remote_query;
 use std::{collections::BTreeMap, path::Path};
 
 use caushell_profile::{
@@ -110,11 +107,10 @@ impl ResolveInvocationPass {
             return;
         };
         let mut binding_request = ctx.request().clone();
-        let entry_summary = static_native_inventory_summary(ctx, session.summary(), &parsed);
         let staged_session = StagedSession::new(
             session.graph(),
             ctx.request(),
-            entry_summary.as_ref().unwrap_or_else(|| session.summary()),
+            session.summary(),
             ctx.pending_mutations(),
         );
         let staged_view = SessionView::from_session(&staged_session);
@@ -129,7 +125,7 @@ impl ResolveInvocationPass {
         binding_request.shell_state_before.observability.aliases =
             caushell_types::ShellStateKnowledge::Complete;
 
-        let (mut records, alias_derived_commands, function_derived_commands, function_scopes) =
+        let (records, alias_derived_commands, function_derived_commands, function_scopes) =
             collect_top_level_command_resolve_records(
                 &self.registry,
                 staged_view,
@@ -156,9 +152,6 @@ impl ResolveInvocationPass {
             &dispatch_derived_commands,
         );
 
-        let debug_trap = bash_debug_trap::project_handler(
-            &self.registry, ctx, session.summary(), &parsed, &mut records,
-        );
         let (mut nested_payload_records, payload_source_contexts) = collect_nested_payload_records(
             &self.registry,
             staged_view,
@@ -277,11 +270,6 @@ impl ResolveInvocationPass {
             }
         }
         nested_payload_records.extend(derived_payloads);
-        if debug_trap {
-            bash_debug_trap::resolve_registration(
-                &self.registry, ctx, &mut execution_unit_resolve_records, &nested_payload_records,
-            );
-        }
         super::callback_completeness::validate(
             &mut execution_unit_resolve_records,
             &nested_payload_records,
@@ -296,15 +284,6 @@ impl ResolveInvocationPass {
         for evidence in expansion_limit_evidence {
             ctx.add_evidence(evidence);
         }
-        bash_job_targets::resolve_empty_job_targets(
-            ctx, session.summary(), &parsed, &self.registry, &mut execution_unit_resolve_records,
-        );
-        ssh_remote_query::resolve(
-            &self.registry, ctx, session.summary(), &parsed, &mut execution_unit_resolve_records,
-        );
-        command_name_substitution::record_status_only(
-            &self.registry, ctx, session.summary(), &parsed, &execution_unit_resolve_records,
-        );
         let dispatch_records = project_dispatch_records(
             &self.registry, ctx.request(), &execution_unit_resolve_records,
         );
@@ -617,63 +596,6 @@ impl ResolvedCommandSeed {
             result,
         }
     }
-}
-
-fn static_native_inventory_summary(
-    ctx: &RunnerContext,
-    summary: &caushell_types::SessionSummary,
-    parsed: &caushell_parse::ParsedCommandArtifact,
-) -> Option<caushell_types::SessionSummary> {
-    use caushell_types::{CommandSequenceNo, ShellKind, ShellRuntimeCapabilities, ShellStateKnowledge};
-
-    let request = ctx.request();
-    let state = &request.shell_state_before;
-    if !ctx.assumes_protected_defaults()
-        || request.shell_kind != ShellKind::Bash
-        || request.sequence_no != CommandSequenceNo(1)
-        || request.runtime.shell_runtime_capabilities != ShellRuntimeCapabilities::request_only()
-        || state.execution_frame.is_some()
-        || state.observability.variables != ShellStateKnowledge::Unknown
-        || summary.last_sequence_no().is_some()
-        || summary.shell_state_uncertainty().is_some()
-        || parsed.status != caushell_parse::ParseStatus::Complete
-        || !Path::new(state.cwd()).is_absolute()
-        || state.cwd().contains('\0')
-        || !state.aliases.is_empty()
-        || !state.functions.is_empty()
-        || summary.alias_bindings().next().is_some()
-        || summary.function_bindings().next().is_some()
-    {
-        return None;
-    }
-
-    if state
-        .environment
-        .iter()
-        .map(|binding| binding.name.as_str())
-        .chain(state.variables.iter().map(|binding| binding.name.as_str()))
-        .any(|name| {
-            matches!(name, "BASH_ENV" | "ENV" | "BASHOPTS" | "SHELLOPTS" | "POSIXLY_CORRECT")
-                || name.starts_with("BASH_FUNC_")
-        })
-    {
-        return None;
-    }
-
-    let variants = ctx.protected_native_variants();
-    if !variants.is_empty()
-        && !state.environment.iter().map(|binding| binding.name.as_str())
-            .chain(state.variables.iter().map(|binding| binding.name.as_str()))
-            .any(|name| {
-                matches!(name, "PATH" | "BASH_CMDS")
-                    || name.starts_with("LD_") || name.starts_with("DYLD_")
-            })
-    {
-        let mut entry = summary.clone();
-        entry.set_protected_native_variants(variants.clone());
-        return Some(entry);
-    }
-    None
 }
 
 fn request_bindings(
@@ -4637,8 +4559,6 @@ fn collect_execution_unit_resolve_records(
                 registry, command, context, &entry.bindings,
             );
         }
-
-        configuration::resolve_stock_initialization(registry, pathname_context, &mut entry);
 
         let frontier_depth = entry.depth;
         let child_bindings = entry.bindings.clone();

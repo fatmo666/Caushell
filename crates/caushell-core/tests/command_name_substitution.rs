@@ -1,14 +1,14 @@
 //! Static shell judgments. Fixture commands are never executed.
 use caushell_core::ShellQueryCore;
 use caushell_types::{
-    CheckRequest, CheckResponse, CommandSequenceNo, Decision, DerivedInvocationOrigin,
+    CheckIntent, CheckRequest, CheckResponse, CommandSequenceNo, Decision, DerivedInvocationOrigin,
     EvidenceKind, RuleId, RuntimeMetadata, SessionId, ShellKind, ShellRuntimeCapabilities,
     ShellStateSnapshot,
 };
 
 fn judge(command: &str) -> CheckResponse {
     ShellQueryCore::new()
-        .try_judge_static_shell(CheckRequest {
+        .try_check_with_intent(CheckRequest {
             command: command.into(),
             shell_kind: ShellKind::Bash,
             session_id: SessionId::new("command-name-substitution"),
@@ -21,8 +21,9 @@ fn judge(command: &str) -> CheckResponse {
                 tool_name: Some("Bash".into()),
                 shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
             },
-        })
+        }, CheckIntent::JudgeOnly)
         .unwrap()
+        .response
 }
 
 fn status_only(response: &CheckResponse) -> usize {
@@ -40,14 +41,14 @@ fn status_only(response: &CheckResponse) -> usize {
 }
 
 #[test]
-fn discarded_capture_preserves_body_and_conditional_status() {
+fn unproved_outer_invocation_preserves_substitution_body() {
     let result = judge(concat!(
         "echo $0\n",
         "if $(printf fixture | cat >/dev/null); then echo yes; else echo no; fi\n",
         "if $(printenv FIXTURE 1>/dev/null); then echo set; fi",
     ));
-    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
-    assert_eq!(status_only(&result), 2);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+    assert_eq!(status_only(&result), 0);
     let mut children: Vec<_> = result
         .decision_trace
         .derived_invocations

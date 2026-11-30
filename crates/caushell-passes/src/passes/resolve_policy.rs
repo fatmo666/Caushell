@@ -14,12 +14,6 @@ impl SessionAnalysisPass for ResolvePolicyPass {
     }
 
     fn run(&self, _session: SessionView<'_>, staged: SessionView<'_>, ctx: &mut RunnerContext) {
-        let status_only: BTreeSet<_> = ctx.evidence.iter().filter_map(|evidence| {
-            match &evidence.kind {
-                EvidenceKind::StaticCommandSubstitutionStatus { node_id } => Some(node_id.as_str()),
-                _ => None,
-            }
-        }).collect();
         let has_unsupported_file = ctx.evidence.iter().any(|e| matches!(&e.kind,
             EvidenceKind::NestedPayloadUnresolved(u)
             if u.reason == caushell_types::NestedPayloadUnresolvedReasonEvidence::UnsupportedLanguage
@@ -45,9 +39,6 @@ impl SessionAnalysisPass for ResolvePolicyPass {
                 ctx.execution_unit_resolve_records()
                 .iter()
                 .filter_map(|record| match &record.result {
-                    ResolveInvocationArtifactResult::MissingCommandName { gap_kind }
-                        if status_only.contains(record.source_node_id.0.as_str())
-                            && policy.action_for_resolve_gap(*gap_kind) != RuleAction::Deny => None,
                     ResolveInvocationArtifactResult::MissingCommandName { gap_kind } => Some((
                         RuleId::MissingCommandName,
                         policy.action_for_resolve_gap(*gap_kind),

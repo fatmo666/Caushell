@@ -1,4 +1,7 @@
 //! Static checks for getconf integer-limit queries.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
@@ -213,9 +216,7 @@ fn attested_binary_only_closes_complete_read_only_queries() {
             .map(|identity| ("getconf".into(), identity.into()))
             .into_iter()
             .collect();
-        let result = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(request(command), &inventory)
-            .unwrap();
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
         let selected = result
             .decision_trace

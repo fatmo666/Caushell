@@ -1,4 +1,7 @@
 //! Guard checks only: none of these supplied programs are executed.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
@@ -265,9 +268,7 @@ fn more_requires_attested_util_linux_and_direct_stdout_pipeline() {
             .map(|variant| ("more".into(), variant.into()))
             .into_iter()
             .collect();
-        let response = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(request, &inventory)
-            .unwrap();
+        let response = frame_fixture::judge(&mut ShellQueryCore::new(), request, inventory);
         assert_eq!(
             response.decision, expected,
             "{command} [{variant:?}]: {:?}",

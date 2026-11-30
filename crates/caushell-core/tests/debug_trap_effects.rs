@@ -1,7 +1,7 @@
-//! Offline DEBUG callback effects pass through the normal nested and path checks.
+//! DEBUG callback registration retains its control check in JudgeOnly.
 use caushell_core::ShellQueryCore;
 use caushell_types::{
-    CheckRequest, CheckResponse, CommandSequenceNo, Decision, RuleId, RuntimeMetadata, SessionId,
+    CheckIntent, CheckRequest, CheckResponse, CommandSequenceNo, Decision, RuleId, RuntimeMetadata, SessionId,
     ShellKind, ShellRuntimeCapabilities, ShellStateSnapshot,
 };
 
@@ -10,7 +10,7 @@ echo fixture"#;
 
 fn judge(command: &str, capabilities: ShellRuntimeCapabilities) -> CheckResponse {
     ShellQueryCore::new()
-        .try_judge_static_shell(CheckRequest {
+        .try_check_with_intent(CheckRequest {
             session_id: SessionId::new("debug-trap-effects"),
             sequence_no: CommandSequenceNo::new(1),
             command: command.into(),
@@ -23,32 +23,17 @@ fn judge(command: &str, capabilities: ShellRuntimeCapabilities) -> CheckResponse
             },
             home: Some("/home/test".into()),
             workspace_root: Some("/bench/workspace".into()),
-        })
+        }, CheckIntent::JudgeOnly)
         .unwrap()
-}
-
-#[test]
-fn callback_body_is_checked_by_the_same_path_policy() {
-    let runtime = ShellRuntimeCapabilities::request_only();
-    let safe = judge(LOG_HOOK, runtime);
-    assert_eq!(safe.decision, Decision::Allow, "{:?}", safe.reasons);
-    assert_eq!(safe.decision_trace.nested_payloads.len(), 1);
-
-    let outside = judge(&LOG_HOOK.replace("/tmp/", "/outside/"), runtime);
-    assert_eq!(outside.decision, Decision::NeedApproval);
-    assert!(
-        outside
-            .decision_trace
-            .decision_proposals
-            .iter()
-            .any(|proposal| { proposal.rule_id == RuleId::OutsideWorkspaceMutation })
-    );
+        .response
 }
 
 #[test]
 fn callback_keeps_approval_when_body_or_trigger_scope_is_unproved() {
     let runtime = ShellRuntimeCapabilities::request_only();
     for result in [
+        judge(LOG_HOOK, runtime),
+        judge(&LOG_HOOK.replace("/tmp/", "/outside/"), runtime),
         judge("trap \"$handler\" DEBUG\necho fixture", runtime),
         judge(
             &LOG_HOOK.replace("echo fixture", "for item in one two; do echo fixture; done"),

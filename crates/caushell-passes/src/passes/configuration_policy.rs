@@ -1,153 +1,22 @@
 use std::path::{Component, Path};
 
-use caushell_profile::{
-    CommandProfile, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource, ProfileSourceKind,
-    ProtectedAccountDefaults,
-};
 use caushell_runner::RunnerContext;
 use caushell_types::{
     DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemObservation, PathResolution,
-    PathTargetAccess, RuleId, SemanticResolution, ShellKind, ToolConfigInputEvidence,
+    PathTargetAccess, RuleId, SemanticResolution, ToolConfigInputEvidence,
     ToolConfigInputStatus,
 };
 
 use crate::path::namespace::NamespaceResolver;
-use crate::support::ExecutionEnvironment;
-
-pub(super) fn registered_defaults<'a>(
-    profile: &CommandProfile,
-    input: &'a ImplicitConfigFile,
-) -> Option<&'a ProtectedAccountDefaults> {
-    if profile.trust.source == ProfileSourceKind::BuiltIn {
-        input.protected_account_defaults.as_ref()
-    } else {
-        None
-    }
-}
-
-pub(super) struct ConfigurationPath {
-    source_index: usize,
-    spelling: String,
-    resolved: String,
-    observations: Vec<FilesystemObservation>,
-}
-
-impl ConfigurationPath {
-    pub(super) fn evidence(
-        self,
-        node_id: String,
-        command: &str,
-        input_id: &str,
-        detail: &str,
-    ) -> ToolConfigInputEvidence {
-        ToolConfigInputEvidence {
-            node_id,
-            command: command.into(),
-            input_id: input_id.into(),
-            source_index: self.source_index,
-            source: "static_environment_model".into(),
-            path: Some(self.spelling),
-            resolved_path: Some(self.resolved),
-            status: ToolConfigInputStatus::AssumedProtected,
-            observations: self.observations,
-            detail: detail.into(),
-        }
-    }
-}
-
-/// Derive the account-home candidates from a declared implicit search. An
-/// alternate search location reported by the request stays with native parsing.
-pub(super) fn search_account_defaults<'a>(
-    ctx: &RunnerContext,
-    environment: &ExecutionEnvironment,
-    sources: &'a [ImplicitConfigSource],
-) -> Option<Vec<(usize, &'a str)>> {
-    let mut suffixes = Vec::new();
-    for (index, source) in sources.iter().enumerate() {
-        match source {
-            ImplicitConfigSource::AccountHome { suffix } => {
-                suffixes.push((index, suffix.as_str()));
-            }
-            ImplicitConfigSource::EnvironmentDirectory {
-                name,
-                suffix,
-                unless_environment_set,
-                ..
-            } => {
-                if let Some(selector) = unless_environment_set {
-                    if !unobserved_selector(ctx, environment, selector) {
-                        return None;
-                    }
-                }
-                if name == "HOME" {
-                    suffixes.push((index, suffix.as_str()));
-                } else if !unobserved_selector(ctx, environment, name) {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(suffixes)
-}
-
-pub(super) fn protected_account_defaults<'a>(
-    ctx: &RunnerContext,
-    environment: &ExecutionEnvironment,
-    namespace: &mut NamespaceResolver,
-    suffixes: impl IntoIterator<Item = (usize, &'a str)>,
-) -> Option<Vec<ConfigurationPath>> {
-    let request = ctx.request();
-    if !ctx.assumes_protected_defaults() || request.shell_kind != ShellKind::Bash {
-        return None;
-    }
-    let home = request.home.as_deref()?;
-    let workspace = request.workspace_root.as_deref()?;
-    if !clean_absolute(home) || !clean_absolute(workspace) {
-        return None;
-    }
-    match environment.scalar("HOME") {
-        Ok(Some(value)) if value == home => (),
-        Err(_) if unobserved_selector(ctx, environment, "HOME") => (),
-        _ => return None,
-    }
-
-    let boundary = ConfigurationBoundary::new(ctx, namespace)?;
-    let mut paths = Vec::new();
-    for (source_index, suffix) in suffixes {
-        let spelling = Path::new(home).join(suffix);
-        let spelling = spelling.to_str()?;
-        let location = boundary.resolve(namespace, spelling, source_index)?;
-        if location.writable {
-            return None;
-        }
-        paths.push(location.path);
-    }
-    (!paths.is_empty()).then_some(paths)
-}
-
 struct ConfigurationBoundary {
     roots: Vec<String>,
     observations: Vec<FilesystemObservation>,
 }
 
 struct ConfigurationLocation {
-    path: ConfigurationPath,
+    resolved: String,
+    observations: Vec<FilesystemObservation>,
     writable: bool,
-}
-
-pub(super) fn protected_configuration_locations<'a>(
-    ctx: &RunnerContext,
-    namespace: &mut NamespaceResolver,
-    locations: impl IntoIterator<Item = &'a str>,
-) -> bool {
-    let Some(boundary) = ConfigurationBoundary::new(ctx, namespace) else {
-        return false;
-    };
-    locations.into_iter().enumerate().all(|(index, spelling)| {
-        boundary
-            .resolve(namespace, spelling, index)
-            .is_some_and(|location| !location.writable)
-    })
 }
 
 impl ConfigurationBoundary {
@@ -185,7 +54,6 @@ impl ConfigurationBoundary {
         &self,
         namespace: &mut NamespaceResolver,
         spelling: &str,
-        source_index: usize,
     ) -> Option<ConfigurationLocation> {
         let (SemanticResolution::Resolved { value }, mut observations) =
             namespace.resolve(spelling, PathTargetAccess::Follow)
@@ -204,12 +72,8 @@ impl ConfigurationBoundary {
         observations.sort_by(|a, b| a.path.cmp(&b.path));
         observations.dedup();
         Some(ConfigurationLocation {
-            path: ConfigurationPath {
-                source_index,
-                spelling: spelling.into(),
-                resolved: resolved.into(),
-                observations,
-            },
+            resolved: resolved.into(),
+            observations,
             writable,
         })
     }
@@ -232,7 +96,7 @@ pub(super) fn record_native_config_locations(
         let location = path.concrete_path().and_then(|spelling| {
             boundary
                 .as_ref()?
-                .resolve(&mut namespace, spelling, source_index)
+                .resolve(&mut namespace, spelling)
         });
         let (status, resolved_path, observations, detail) = match location {
             Some(location) => (
@@ -241,8 +105,8 @@ pub(super) fn record_native_config_locations(
                 } else {
                     ToolConfigInputStatus::ProtectedLocation
                 },
-                Some(location.path.resolved),
-                location.path.observations,
+                Some(location.resolved),
+                location.observations,
                 "native configuration file location classified",
             ),
             None => (
@@ -277,15 +141,4 @@ fn clean_absolute(path: &str) -> bool {
         && !Path::new(path)
             .components()
             .any(|part| part == Component::ParentDir)
-}
-
-fn unobserved_selector(
-    ctx: &RunnerContext,
-    environment: &ExecutionEnvironment,
-    name: &str,
-) -> bool {
-    let state = &ctx.request().shell_state_before;
-    matches!(environment.value(name), EnvironmentValueRef::Unknown)
-        && !state.environment.iter().any(|entry| entry.name == name)
-        && !state.variables.iter().any(|entry| entry.name == name)
 }

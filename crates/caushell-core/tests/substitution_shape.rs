@@ -1,4 +1,7 @@
 //! Static guard/Graph regression. Sample shell commands are never executed.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
@@ -16,19 +19,24 @@ fn check_filtered_name(command: &str, omitted_tool: Option<&str>) -> CheckRespon
     .collect();
     let mut req = request(command);
     req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
-    ShellQueryCore::new()
-        .try_judge_static_shell_with_native_variants(req, &inventory)
-        .unwrap()
+    req.shell_state_before.variables.push(ShellVariableSnapshot::new(
+        "IFS",
+        ShellValueSnapshot::ExactScalar { value: " \t\n".into() },
+        false,
+    ));
+    frame_fixture::judge(&mut ShellQueryCore::new(), req, inventory)
 }
 
 #[test]
 fn filtered_filename_consumers_keep_empty_and_nonempty_cases() {
     let output = "printf fixture | tr -dc 'a-zA-Z0-9' | fold -w 20 | head -n 1";
     let bash = format!("mkdir $({output})");
+    let response = check_filtered_name(&bash, None);
+    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+
     let xargs = format!("{output} | xargs mkdir");
     for (command, expected_forms) in [
-        (bash.as_str(), &["create_directories"][..]),
-        (xargs.as_str(), &["create_directories", "missing_operands"]),
+        (xargs.as_str(), &["create_directories", "missing_operands"][..]),
         ("mkdir $(printf '')", &["missing_operands"]),
         ("printf '' | xargs mkdir", &["missing_operands"]),
     ] {

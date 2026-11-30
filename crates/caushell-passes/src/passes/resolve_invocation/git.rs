@@ -737,7 +737,7 @@ pub(super) fn refresh(
         home,
         convention: String::new(),
         source_conventions: BTreeMap::new(),
-        configuration_locations: ctx.assumes_protected_defaults().then(Vec::new),
+        configuration_locations: None,
     };
     let mut repository = repository::Repository::Unknown;
     if let Some(base) = &cwd {

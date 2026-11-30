@@ -7,7 +7,6 @@ use caushell_query::IoTargetQuery;
 use caushell_runner::{PendingMutation, RunnerContext, SessionTransformPass, SessionView};
 use caushell_types::{
     InlineShellContentCarrier, ProvenanceArtifact, ProvenanceConsumeKind, ProvenanceEdgeSemantics,
-    RuntimeInputCapture, RuntimeInputSource,
 };
 
 use crate::path::{
@@ -216,15 +215,12 @@ impl SessionTransformPass for ExtractRedirectProvenancePass {
             }
         }
 
-        // The verified terminal supplies runtime bytes. Other explicit stdin
-        // keeps its original edge and uses the independent file-source role
-        // when a consumer interprets it as code.
+        // Explicit stdin keeps its original edge and uses the independent
+        // file-source role when a consumer interprets it as code.
         let mut script_sources = Vec::new();
-        let mut terminal_device = None;
-        for mutation in &mut mutations {
+        for mutation in &mutations {
             if let PendingMutation::AddProvenanceArtifact {
                 source_node_id,
-                node_id,
                 artifact,
                 semantics:
                     ProvenanceEdgeSemantics::Consume {
@@ -237,20 +233,6 @@ impl SessionTransformPass for ExtractRedirectProvenancePass {
                 let ProvenanceArtifact::PathContent { path, .. } = artifact else {
                     continue;
                 };
-                if path == IoTargetQuery::CONTROLLING_TERMINAL_PATH
-                    && ctx.assumes_protected_defaults()
-                    && *terminal_device.get_or_insert_with(|| {
-                        ctx.filesystem_view().has_controlling_terminal_device()
-                    })
-                {
-                    *node_id = NodeId::new(format!("artifact:terminal-stdin:{}", source_node_id.0));
-                    *artifact = ProvenanceArtifact::RuntimeInput {
-                        source: RuntimeInputSource::StdinPayload,
-                        capture: RuntimeInputCapture::Descriptor { descriptor: path.clone() },
-                        version: ctx.request().sequence_no.0,
-                    };
-                    continue;
-                }
                 if !stdin_code_consumers.contains(source_node_id) {
                     continue;
                 }

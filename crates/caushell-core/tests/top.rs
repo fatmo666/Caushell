@@ -1,4 +1,7 @@
 //! Decision and execution-semantic checks only, never native top execution.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 use std::collections::BTreeMap;
@@ -27,12 +30,13 @@ fn check(command: &str, decision: Decision) -> CheckResponse {
 }
 
 #[test]
-fn protected_procps_lookup_enables_only_proven_single_frame_queries() {
+fn observed_procps_lookup_enables_only_proven_single_frame_queries() {
     use Decision::{Allow, NeedApproval};
 
     for (command, variant, expected) in [
         ("top -n 1", Some("procps_ng"), Allow),
-        ("watch -d 'top -n1 | grep fixture'", Some("procps_ng"), Allow),
+        // A parent observation does not attest lookup inside watch's child shell.
+        ("watch -d 'top -n1 | grep fixture'", Some("procps_ng"), NeedApproval),
         ("top -n 2", Some("procps_ng"), NeedApproval),
         ("top -n \"$FRAMES\"", Some("procps_ng"), NeedApproval),
         ("top -n1 -n2", Some("procps_ng"), NeedApproval),
@@ -46,9 +50,7 @@ fn protected_procps_lookup_enables_only_proven_single_frame_queries() {
             .map(|variant| ("top".into(), variant.into()))
             .into_iter()
             .collect();
-        let response = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(req, &inventory)
-            .unwrap();
+        let response = frame_fixture::judge(&mut ShellQueryCore::new(), req, inventory);
         assert_eq!(response.decision, expected, "{command} [{variant:?}]");
     }
 }

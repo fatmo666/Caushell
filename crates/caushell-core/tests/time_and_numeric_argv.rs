@@ -1,4 +1,7 @@
 //! Static checking only; none of the submitted commands is executed.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
@@ -60,7 +63,7 @@ fn check(r: CheckRequest, expected: Decision) -> CheckResponse {
 
 #[test]
 fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
-    let variants = [("date".into(), "gnu_coreutils_9_1".into())].into();
+    let variants: std::collections::BTreeMap<_, _> = [("date".into(), "gnu_coreutils_9_1".into())].into();
     let static_request = |command| {
         let mut query = request(command);
         query.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
@@ -68,14 +71,10 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
     };
     let dynamic_query = "date -d $value +%s";
     for command in [dynamic_query, "date --date $value +%s"] {
-        let result = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(static_request(command), &variants)
-            .unwrap();
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(command), variants.clone());
         assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
     }
-    let unknown = ShellQueryCore::new()
-        .try_judge_static_shell(static_request(dynamic_query))
-        .unwrap();
+    let unknown = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(dynamic_query), Default::default());
     assert_eq!(unknown.decision, Decision::NeedApproval);
 
     for command in [
@@ -83,9 +82,7 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
         "stamp=$(date -d $value +%s); echo $((stamp + 1))",
         "date --set=invalid-fixture-date",
     ] {
-        let result = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(static_request(command), &variants)
-            .unwrap();
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(command), variants.clone());
         assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
     }
 }

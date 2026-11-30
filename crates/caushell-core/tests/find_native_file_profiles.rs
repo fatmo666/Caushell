@@ -1,4 +1,7 @@
 //! Exercise profile binding through the static guard. Shell text never executes.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_graph::NodeKind;
 use caushell_profile::{
@@ -36,15 +39,16 @@ fn check_with_core(core: &mut ShellQueryCore, command: &str, zip_defaults: bool)
 }
 
 fn check_info_zip(core: &mut ShellQueryCore, command: &str, zip_defaults: bool) -> CheckResponse {
-    core.try_judge_static_shell_with_native_variants(
+    frame_fixture::judge(
+        core,
         request(command, zip_defaults),
-        &[("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
-    ).unwrap()
+        [("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
+    )
 }
 
 #[test]
-fn rejected_long_option_needs_protected_tool_and_operand_boundaries() {
-    let variants = [
+fn rejected_long_option_needs_observed_tool_and_operand_boundaries() {
+    let variants: std::collections::BTreeMap<_, _> = [
         ("du".into(), "gnu_coreutils_9_1".into()),
         ("file".into(), "file_5_44_debian".into()),
         ("find".into(), "gnu_findutils_4_9_0".into()),
@@ -72,9 +76,7 @@ fn rejected_long_option_needs_protected_tool_and_operand_boundaries() {
     ];
     for (command, expected) in checks {
         let mut core = ShellQueryCore::new();
-        let result = core
-            .try_judge_static_shell_with_native_variants(request(command, false), &variants)
-            .unwrap();
+        let result = frame_fixture::judge(&mut core, request(command, false), variants.clone());
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
     let result = check("file --media-type ./fixture", false);
@@ -83,7 +85,7 @@ fn rejected_long_option_needs_protected_tool_and_operand_boundaries() {
 
 #[test]
 fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
-    let variants = [
+    let variants: std::collections::BTreeMap<_, _> = [
         ("sed".into(), "gnu_sed_4_9".into()),
         ("find".into(), "gnu_findutils_4_9_0".into()),
         ("xargs".into(), "gnu_findutils_4_9_0".into()),
@@ -100,9 +102,7 @@ fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
         ("sed -i.fixture 's/a/b/' /outside/input", Decision::NeedApproval),
     ];
     for (command, expected) in checks {
-        let result = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(request(command, false), &variants)
-            .unwrap();
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command, false), variants.clone());
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
     let result = check(pipeline, false);
@@ -113,8 +113,7 @@ fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
 fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
     use caushell_profile::PathAccessKind;
 
-    let mut summary = SessionSummary::default();
-    summary.set_protected_native_variants([("sed".into(), "gnu_sed_4_9".into())].into());
+    let summary = SessionSummary::default();
     let registry = ProfileRegistry::built_in().unwrap();
     for (command, posix_absent, expects_dash_e_write) in [
         ("sed -i '' ./fixture-dir/ ./fixture.txt", false, false),
@@ -128,6 +127,10 @@ fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
                 .shell_state_before
                 .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent);
         }
+        let request = frame_fixture::with_native_observation(
+            request,
+            [("sed".into(), "gnu_sed_4_9".into())].into(),
+        );
         let bindings =
             SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
         let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
@@ -180,11 +183,11 @@ fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
 }
 
 fn bind_info_zip(command: &str) -> BoundInvocation {
-    let mut summary = SessionSummary::default();
-    summary.set_protected_native_variants(
+    let summary = SessionSummary::default();
+    let request = frame_fixture::with_native_observation(
+        request(command, true),
         [("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
     );
-    let request = request(command, true);
     let bindings = SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
     let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
     let resolved = resolve_invocation_artifact_with_bindings(
@@ -315,7 +318,7 @@ fn zipinfo_keeps_unproved_archive_controls_in_approval() {
 }
 
 #[test]
-fn zipinfo_only_closes_listing_effects_for_protected_lookup() {
+fn zipinfo_only_closes_listing_effects_for_observed_lookup() {
     let command = "find . -name '*.jar' -exec zipinfo {} \\;";
     let result = check_info_zip(&mut ShellQueryCore::new(), command, false);
     assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);

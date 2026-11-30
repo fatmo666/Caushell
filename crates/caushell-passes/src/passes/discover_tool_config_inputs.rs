@@ -12,7 +12,6 @@ use caushell_types::{
     ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
-use super::configuration_policy::{protected_account_defaults, registered_defaults, search_account_defaults};
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{collect_effect_mutation_targets, collect_redirection_path_facts};
 use crate::support::{ExecutionResolveRecordRef, graph_backed_execution_resolve_records};
@@ -88,26 +87,6 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                         Vec::new(),
                         "disabled before option parsing",
                     ));
-                    continue;
-                }
-                let explicit = profile.configuration_files.as_ref().is_some_and(|contract| {
-                    matches!(record.result(), ResolveInvocationArtifactResult::Resolved(resolved)
-                        if resolved.bound.applied_modifiers.iter().any(|id| id.as_str() == contract.modifier))
-                });
-                if matches!(registered_defaults(profile, input), Some(ProtectedAccountDefaults::Search))
-                    && !explicit
-                    && matches!(record.result(), ResolveInvocationArtifactResult::Resolved(_))
-                    && let Some(suffixes) = search_account_defaults(ctx, &environment, &input.sources)
-                    && let Some(paths) = protected_account_defaults(ctx, &environment, &mut namespace, suffixes)
-                {
-                    for path in paths {
-                        discovered.push(path.evidence(
-                            record.source_node_id().0.clone(),
-                            profile.primary_name(),
-                            &input.id,
-                            "implicit account configuration belongs to the protected static baseline",
-                        ));
-                    }
                     continue;
                 }
                 for (index, source) in input.sources.iter().enumerate() {
