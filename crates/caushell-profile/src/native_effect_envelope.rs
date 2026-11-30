@@ -358,6 +358,70 @@ pub fn native_rejection_requires_operand_tail(
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
 
+/// A separated empty script followed by a literal directory-spelled operand.
+pub fn gnu_sed_directory_operand_prefix(
+    profile: &CommandProfile,
+    variant: &str,
+    mut argv: impl Iterator<Item = Option<String>>,
+) -> Option<usize> {
+    if profile.primary_name() != "sed"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || variant != "gnu_sed_4_9"
+        || !native_surface_is_direct(profile)
+        || argv.next()?.as_deref() != Some("-i")
+        || argv.next()?.as_deref() != Some("")
+    {
+        return None;
+    }
+    let mut directory = argv.next()??;
+    let extended_regex = directory == "-E";
+    if extended_regex {
+        directory = argv.next()??;
+    }
+    // The specialized form models relative directory spellings. Other
+    // pathname modes retain the ordinary path and dialect checks.
+    (!directory.starts_with(['-', '/', '~'])
+        && !directory.contains('\0')
+        && directory.ends_with('/')
+        && !directory.split('/').any(|component| component == ".."))
+        .then_some(3 + usize::from(extended_regex))
+}
+
+pub fn select_gnu_sed_directory_operands<'a>(
+    profile: &'a CommandProfile,
+    argv: &crate::ProjectedInvocation,
+    bindings: &crate::SessionBindings,
+    variant: &str,
+) -> Option<crate::InvocationSelection<'a>> {
+    let prefix = gnu_sed_directory_operand_prefix(profile, variant, argv.args.iter().map(|arg| {
+        if arg.implicit_input_source.is_some() {
+            return None;
+        }
+        crate::argument_structure(arg).exact_value().map(str::to_owned)
+    }))?;
+    if !argv.args[prefix..].iter().all(|arg| {
+        let shape = crate::argument_structure(arg);
+        !shape.may_start_with("-")
+            && (arg.implicit_input_source != Some(caushell_types::ImplicitInputSource::DispatchOutput)
+                || bindings.native_variant("find") == Some("gnu_findutils_4_9_0"))
+            && (shape.fields == crate::ArgumentFieldCount::ExactlyOne
+                || arg.node_kind == "runtime_argument_list")
+    }) {
+        return None;
+    }
+    // GNU getopt may stop at the empty script. A later -E can therefore be
+    // an ordinary file operand, even when POSIXLY_CORRECT is set to empty.
+    let (binding_variant, policy) = if prefix == 4
+        && bindings.environment_value("POSIXLY_CORRECT") != crate::EnvironmentValueRef::Absent
+    {
+        ("gnu_sed_directory_operand_posix_possible", crate::OptionScopePolicy::LeadingOptions)
+    } else {
+        ("gnu_sed_directory_operand", crate::OptionScopePolicy::PermutedOptions)
+    };
+    crate::bind::select_invocation_with_option_scope(profile, argv, Some(binding_variant), policy)
+        .ok()
+}
+
 pub fn is_attested_info_zip_listing(profile: &CommandProfile, variant: Option<&str>) -> bool {
     profile.primary_name() == "zipinfo"
         && profile.trust.source == crate::ProfileSourceKind::BuiltIn

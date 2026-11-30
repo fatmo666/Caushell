@@ -8105,21 +8105,21 @@ fn expanded_static_xargs_children(
         && native.is_none() && !evidence.complete && !enumerated_input
         && *arity_budget > 0
         && filtered_filename_for_xargs(registry, session, request, entry);
-    // A native rejection only closes effects of this child when its tail
-    // cannot contain extra options. Attest the producer and decoder even
+    // These native bindings require a tail that cannot contain extra options.
+    // Attest the producer and decoder even
     // when a snapshot supplies concrete filenames or happens to be empty.
-    let operand_rejection = |child: &caushell_profile::DispatchCommandCandidate| {
+    let requires_protected_operands = |child: &caushell_profile::DispatchCommandCandidate| {
         dispatch_argument_scalar(&child.command).is_some_and(|name| {
             entry.bindings.native_variant(&name).is_some_and(|variant| {
                 registry.lookup(&name).profile.is_some_and(|profile| {
-                    caushell_profile::native_rejection_requires_operand_tail(
-                        profile, variant, child.argv.iter().map(dispatch_argument_scalar),
-                    )
+                    let argv = || child.argv.iter().map(dispatch_argument_scalar);
+                    caushell_profile::native_rejection_requires_operand_tail(profile, variant, argv())
+                        || caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
                 })
             })
         })
     };
-    let needs_protected_records = operand_rejection(&candidate);
+    let needs_protected_records = requires_protected_operands(&candidate);
     let protected_records = (needs_protected_records
         && config.decoding_proved
         && matches!(config.item_mode, XargsItemMode::NullSeparated)
@@ -8462,7 +8462,7 @@ fn expanded_static_xargs_children(
             &entry.parsed_scope,
             &entry.command_ref,
         );
-        if protected_records.is_none() && (needs_protected_records || operand_rejection(&child_candidate)) {
+        if protected_records.is_none() && (needs_protected_records || requires_protected_operands(&child_candidate)) {
             parent_bindings.forget_native_variants();
         }
         let child_bindings =

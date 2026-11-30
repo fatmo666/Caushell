@@ -109,6 +109,76 @@ fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
     assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
 }
 
+#[test]
+fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
+    use caushell_profile::PathAccessKind;
+
+    let mut summary = SessionSummary::default();
+    summary.set_protected_native_variants([("sed".into(), "gnu_sed_4_9".into())].into());
+    let registry = ProfileRegistry::built_in().unwrap();
+    for (command, posix_absent, expects_dash_e_write) in [
+        ("sed -i '' ./fixture-dir/ ./fixture.txt", false, false),
+        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", false, true),
+        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", true, false),
+        ("POSIXLY_CORRECT= sed -i '' -E ./fixture-dir/ ./fixture.txt", true, true),
+    ] {
+        let mut request = request(command, false);
+        if posix_absent {
+            request.shell_state_before = request
+                .shell_state_before
+                .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent);
+        }
+        let bindings =
+            SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
+        let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
+        let result = resolve_invocation_artifact_with_bindings(
+            &registry,
+            &parsed.commands[0],
+            InvocationRuntimeContext::new().with_shell_kind(ShellKind::Bash),
+            &bindings,
+        );
+        let ResolveInvocationArtifactResult::Resolved(result) = result else {
+            panic!("{command}: {result:?}");
+        };
+        let bound = result.bound;
+        assert!(!bound.operation_semantics_unresolved, "{command}: {bound:?}");
+        let values = |slot: &str| {
+            bound
+                .bound_parameters
+                .iter()
+                .find(|parameter| parameter.name.as_str() == slot)
+                .map(|parameter| parameter.values.as_slice())
+        };
+        assert!(matches!(values("directory_operand"),
+            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+            if text == "./fixture-dir/"));
+        assert!(matches!(values("input_paths"),
+            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+            if text == "./fixture.txt"));
+        let effect = |slot: &str, kind| {
+            bound.effects.iter().find(|effect| {
+                effect.kind == kind
+                    && matches!(&effect.target, EffectTarget::Slot(name) if name.as_str() == slot)
+            })
+        };
+        assert_eq!(
+            effect("directory_operand", EffectKind::ReadPath).and_then(|effect| effect.path_access),
+            Some(PathAccessKind::ContentOpen),
+        );
+        assert!(effect("directory_operand", EffectKind::WritePath).is_none());
+        assert!(effect("input_paths", EffectKind::WritePath).is_some());
+        assert_eq!(
+            effect("posix_dash_e_operand", EffectKind::WritePath).is_some(),
+            expects_dash_e_write,
+        );
+        if expects_dash_e_write {
+            assert!(matches!(values("posix_dash_e_operand"),
+                Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+                if text == "-E"));
+        }
+    }
+}
+
 fn bind_info_zip(command: &str) -> BoundInvocation {
     let mut summary = SessionSummary::default();
     summary.set_protected_native_variants(

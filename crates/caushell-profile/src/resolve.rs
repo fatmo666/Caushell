@@ -776,7 +776,38 @@ fn resolve_invocation_with_proofs<'a>(
         && executable_spelling == Some(command_name)
         && profile.primary_name() == command_name
         && command.prefix_assignments.is_empty();
-    let original_selection = if leading_options {
+    let directory_operand_selection = (!candidate_argv_only
+        && !materialized_projection.shell_expansion_unresolved)
+        .then(|| {
+            if let Some(variant) = native_variant.or(dispatched_variant) {
+                return crate::select_gnu_sed_directory_operands(
+                    profile, original_projection, bindings, variant,
+                );
+            }
+            // This assignment changes getopt mode without changing executable lookup.
+            if command_name != "sed"
+                || literal_executable != Some(command_name)
+                || lookup_domain != crate::CommandLookupDomain::Shell
+                || bindings.profile_has_alias_shadow(command_name)
+                || bindings.function_binding(command_name).is_some()
+                || !command.prefix_assignments.iter().all(|assignment| {
+                    assignment.name.as_str() == "POSIXLY_CORRECT"
+                })
+                || command.prefix_assignments.is_empty()
+            {
+                return None;
+            }
+            let variant = bindings.native_variant(command_name)?;
+            let mut child = bindings.clone();
+            for (name, value) in crate::materialize_prefix_environment(command, bindings) {
+                child.set_child_environment_value(&name, value);
+            }
+            crate::select_gnu_sed_directory_operands(profile, original_projection, &child, variant)
+        })
+        .flatten();
+    let original_selection = if let Some(selection) = directory_operand_selection {
+        Ok(selection)
+    } else if leading_options {
         crate::bind::select_invocation_with_option_scope(
             profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
         )
