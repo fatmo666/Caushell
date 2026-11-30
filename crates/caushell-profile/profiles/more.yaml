@@ -59,7 +59,7 @@ forms:
           kind: none
         surface:
           kind: pager
-          requires_tty: true
+          requires_stdout_tty: true
           capabilities:
             - spawn_shell
 
@@ -74,4 +74,4 @@ extensions:
     - https://kernel.googlesource.com/pub/scm/utils/util-linux/util-linux/+/refs/tags/v2.41.3/text-utils/more.c
   caushell.profile/known_limitations:
     - FILE value "-" is treated as a non-path stdin sentinel, but the profile does not yet materialize mixed stdin-plus-file input as an explicit implicit input fact.
-    - The profile conservatively retains the interactive and Less input-hook effects. It does not resolve lesskey files or determine whether an observed Less hook ran.
+    - Less input-hook effects are independent of paging. The profile does not resolve lesskey files or determine whether an observed Less hook ran.

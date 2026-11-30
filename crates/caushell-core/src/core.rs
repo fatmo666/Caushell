@@ -1058,7 +1058,6 @@ fn build_default_runner(registry: ProfileRegistry) -> PassRunner {
     runner.register_session_transform_pass(caushell_passes::ResolveToolConfigurationPass::new(
         registry.clone(),
     ));
-    runner.register_session_transform_pass(ExtractExecutionSemanticsPass);
     runner.register_session_transform_pass(ExtractImportedPackageProvenancePass);
     runner.register_session_transform_pass(ExtractVariableBindingIntentPass);
     runner
@@ -1068,6 +1067,7 @@ fn build_default_runner(registry: ProfileRegistry) -> PassRunner {
     runner.register_session_transform_pass(ExtractPathFactsPass);
     runner.register_session_transform_pass(ExtractImplicitStartupConfigPass);
     runner.register_session_transform_pass(caushell_passes::ResolvePathTargetsPass);
+    runner.register_session_transform_pass(ExtractExecutionSemanticsPass);
     runner.register_session_transform_pass(ExtractRedirectProvenancePass);
     runner.register_session_transform_pass(ExtractVariableBindingsPass);
     runner.register_session_transform_pass(ExtractEndpointProvenancePass);

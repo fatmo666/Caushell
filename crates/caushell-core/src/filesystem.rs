@@ -47,6 +47,9 @@ impl FilesystemView for LocalFilesystem {
                     && libc::minor(device) == 0
             })
     }
+    fn is_regular_file(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
     fn entry(&self, path: &str) -> FilesystemEntry {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => match std::fs::read_link(path) {

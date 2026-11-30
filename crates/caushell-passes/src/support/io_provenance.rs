@@ -131,6 +131,7 @@ pub(crate) fn stream_provenance_mutations(
         }
         IoTarget::Network { .. }
         | IoTarget::Path { .. }
+        | IoTarget::Pipeline
         | IoTarget::Closed
         | IoTarget::Discard
         | IoTarget::ControllingTerminal => {

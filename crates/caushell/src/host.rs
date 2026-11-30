@@ -201,6 +201,10 @@ impl FilesystemView for HeldGitFilesystem {
         self.inner.source()
     }
 
+    fn is_regular_file(&self, path: &str) -> bool {
+        self.inner.is_regular_file(path)
+    }
+
     fn entry(&self, path: &str) -> FilesystemEntry {
         self.inner.entry(path)
     }

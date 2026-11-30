@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
-use caushell_parse::ParsedCommandArtifact;
+use caushell_parse::{CommandFact, ParseStatus, ParsedCommandArtifact, PipelinePosition};
 use caushell_profile::{
     BoundInvocation, EffectKind, EffectTarget, PathAccessKind, ResolveInvocationArtifactResult,
 };
 use caushell_query::{IoTarget, IoTargetQuery};
-use caushell_types::PathResolution;
+use caushell_runner::{PathOperation, PendingMutation, RunnerContext};
+use caushell_types::{FilesystemEntry, PathResolution, RuleId, SemanticResolution};
 
-use super::redirection_parent_command_index;
+use super::{ExecutionResolveRecordRef, redirection_parent_command_index};
 use crate::path::{derived_path_slot_name, path_operand_depends_on_cwd, resolve_path_operand};
 
 pub(crate) fn bound_invocation(
@@ -100,6 +101,29 @@ pub(super) fn content_io_target_with_entry(
             cwd_dependent,
         };
     }
+    let snapshot = replay_descriptors(
+        parsed,
+        command_index,
+        before_redirection,
+        shell_cwd,
+        home,
+        bindings,
+        inherited,
+        |_, target| target,
+    );
+    IoTargetQuery::content_path(resolution, cwd_dependent, &snapshot)
+}
+
+fn replay_descriptors(
+    parsed: &ParsedCommandArtifact,
+    command_index: Option<usize>,
+    before_redirection: Option<usize>,
+    shell_cwd: &str,
+    home: Option<&str>,
+    bindings: Option<&caushell_profile::SessionBindings>,
+    inherited: &BTreeMap<String, IoTarget>,
+    mut classify_open: impl FnMut(usize, IoTarget) -> IoTarget,
+) -> BTreeMap<String, IoTarget> {
     let mut snapshot = inherited.clone();
     for (index, redirection) in parsed.redirections.iter().enumerate() {
         if before_redirection.is_some_and(|stop| index >= stop) {
@@ -209,9 +233,11 @@ pub(super) fn content_io_target_with_entry(
                         )
                     },
                 );
-                network_redirect_target(parsed, index, bindings, shell_cwd, home).unwrap_or_else(
-                    || IoTargetQuery::content_path(&resolution, dependent, &snapshot),
-                )
+                let target = network_redirect_target(parsed, index, bindings, shell_cwd, home)
+                    .unwrap_or_else(|| {
+                        IoTargetQuery::content_path(&resolution, dependent, &snapshot)
+                    });
+                classify_open(index, target)
             }
             _ => continue,
         };
@@ -231,7 +257,173 @@ pub(super) fn content_io_target_with_entry(
         let stdout = IoTargetQuery::descriptor("1", &snapshot);
         snapshot.insert("2".into(), stdout);
     }
-    IoTargetQuery::content_path(resolution, cwd_dependent, &snapshot)
+    snapshot
+}
+
+/// Whether command-local descriptor replay covers the entire redirection
+/// scope. An enclosing compound redirect needs separate inheritance proof.
+pub(super) fn has_local_descriptor_scope(
+    parsed: &ParsedCommandArtifact,
+    index: usize,
+    command: &CommandFact,
+) -> bool {
+    let scope = &command.top_level_span;
+    parsed.status == ParseStatus::Complete
+        && parsed.commands.get(index) == Some(command)
+        && !parsed.redirections.iter().any(|redirect| {
+            redirect.span.start_byte < scope.end_byte
+                && scope.start_byte < redirect.span.end_byte
+                && redirect.parent_command_span.is_none()
+        })
+}
+
+/// Bash installs the pipe before applying the stage's explicit redirects.
+pub(super) fn has_stdout_pipeline(command: &CommandFact) -> bool {
+    let scope = &command.top_level_span;
+    matches!(
+        command.pipeline_position,
+        Some(PipelinePosition::First | PipelinePosition::Middle)
+    ) && command.pipeline_span.as_ref().is_some_and(|pipeline| {
+        scope.start_byte <= pipeline.start_byte && pipeline.end_byte <= scope.end_byte
+    })
+}
+
+/// Prove that fd 1 ends at a pipe or a writable ordinary file using the
+/// same descriptor replay and namespace facts as the redirection guards.
+pub(crate) fn stdout_is_proven_nonterminal(
+    ctx: &RunnerContext,
+    record: ExecutionResolveRecordRef<'_>,
+) -> bool {
+    let Some(command) = record.command() else {
+        return false;
+    };
+    let index = record.command_index();
+    let parsed = record.parsed_scope();
+    if record.variable_frame().is_some() || !has_local_descriptor_scope(parsed, index, command) {
+        return false;
+    }
+    let mut entry = BTreeMap::new();
+    if has_stdout_pipeline(command) {
+        let mut start = command.span.start_byte;
+        let mut end = command.span.end_byte;
+        for redirect in parsed
+            .redirections
+            .iter()
+            .filter(|redirect| redirection_parent_command_index(parsed, redirect) == Some(index))
+        {
+            start = start.min(redirect.span.start_byte);
+            end = end.max(redirect.span.end_byte);
+        }
+        // A compound stage can rebind stdout before reaching this command.
+        // Only a directly connected simple stage inherits the initial pipe.
+        if command
+            .shell_scope_span
+            .as_ref()
+            .is_some_and(|scope| scope.start_byte == start && scope.end_byte == end)
+        {
+            entry.insert("1".into(), IoTarget::Pipeline);
+        }
+    }
+    let fallback = ctx.request().shell_state_before.cwd();
+    let cases = record.entry_cwd_cases(fallback);
+    !cases.is_empty()
+        && cases.into_iter().all(|case| {
+            let snapshot = replay_descriptors(
+                parsed,
+                Some(index),
+                None,
+                case.resolution_base(fallback),
+                ctx.request().home.as_deref(),
+                Some(record.bindings()),
+                &entry,
+                |redirect_index, target| match &target {
+                    IoTarget::Path {
+                        resolution,
+                        cwd_dependent,
+                    } if (!cwd_dependent
+                        || matches!(case, caushell_runner::CwdPathContext::Exact(_)))
+                        && regular_write_redirect(ctx, record, redirect_index, resolution) =>
+                    {
+                        target
+                    }
+                    // Path aliases require proof about how the shell opens them.
+                    // A descriptor duplication still retains its proven target.
+                    _ => IoTarget::UnknownDescriptor {
+                        descriptor: "path open".into(),
+                    },
+                },
+            );
+            matches!(
+                IoTargetQuery::descriptor("1", &snapshot),
+                IoTarget::Pipeline | IoTarget::Path { .. }
+            )
+        })
+}
+
+fn regular_write_redirect(
+    ctx: &RunnerContext,
+    record: ExecutionResolveRecordRef<'_>,
+    redirect_index: usize,
+    lexical: &PathResolution,
+) -> bool {
+    let Some(policy) = ctx.target_path_policy() else {
+        return false;
+    };
+    let Some(lexical) = lexical.concrete_path() else {
+        return false;
+    };
+    let effect_key = format!("redirect:{redirect_index}");
+    let mut facts = ctx
+        .pending_mutations()
+        .iter()
+        .filter_map(|mutation| match mutation {
+            PendingMutation::AddPathTargetFact { fact, .. }
+                if fact.source_node_id == record.source_node_id().0
+                    && fact.effect_key == effect_key
+                    && fact.lexical.concrete_path() == Some(lexical) =>
+            {
+                Some(fact)
+            }
+            _ => None,
+        })
+        .peekable();
+    facts.peek().is_some()
+        && facts.all(|fact| {
+            let SemanticResolution::Resolved { value } = &fact.resolution else {
+                return false;
+            };
+            let Some(path) = value.concrete_path() else {
+                return false;
+            };
+            if !policy
+                .check_target(fact, PathOperation::Write, RuleId::OutsideWorkspaceMutation)
+                .is_exempt()
+            {
+                return false;
+            }
+            match fact
+                .observations
+                .iter()
+                .find(|observation| observation.path == path)
+                .map(|observation| &observation.entry)
+            {
+                Some(FilesystemEntry::File) => ctx.filesystem_view().is_regular_file(path),
+                Some(FilesystemEntry::Missing) => {
+                    // A successful write-open creates an ordinary file. The
+                    // parent must exist in the resolved execution namespace.
+                    std::path::Path::new(path)
+                        .parent()
+                        .and_then(std::path::Path::to_str)
+                        .is_some_and(|parent| {
+                            fact.observations.iter().any(|observation| {
+                                observation.path == parent
+                                    && observation.entry == FilesystemEntry::Directory
+                            })
+                        })
+                }
+                _ => false,
+            }
+        })
 }
 
 /// Same shared FD query, with concrete inherited shell-frame targets. Local

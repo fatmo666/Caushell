@@ -1,5 +1,5 @@
 //! Record routing and symbolic domains follow selected Profile contracts.
-use caushell_parse::{CommandFact, ParseStatus, ParsedCommandArtifact, PipelinePosition, RedirectionKind};
+use caushell_parse::{CommandFact, ParsedCommandArtifact, RedirectionKind};
 use caushell_profile::{
     BoundArgumentMaterialization, BoundValue, ResolvedInvocationArtifact, SemanticValueRef,
     SemanticValueResolution, StdoutRecordProjection, StreamRecordSeparator, StreamRecordTransform,
@@ -294,21 +294,8 @@ pub(crate) fn stdout_is_direct_pipeline(
     index: usize,
     command: &CommandFact,
 ) -> bool {
-    let scope = &command.top_level_span;
-    parsed.status == ParseStatus::Complete
-        && parsed.commands.get(index) == Some(command)
-        && matches!(
-            command.pipeline_position,
-            Some(PipelinePosition::First | PipelinePosition::Middle)
-        )
-        && command.pipeline_span.as_ref().is_some_and(|pipeline| {
-            scope.start_byte <= pipeline.start_byte && pipeline.end_byte <= scope.end_byte
-        })
-        && !parsed.redirections.iter().any(|redirect| {
-            redirect.span.start_byte < scope.end_byte
-                && scope.start_byte < redirect.span.end_byte
-                && redirect.parent_command_span.is_none()
-        })
+    super::io_target::has_local_descriptor_scope(parsed, index, command)
+        && super::io_target::has_stdout_pipeline(command)
         && stdout_route_is_plain(parsed, index)
 }
 

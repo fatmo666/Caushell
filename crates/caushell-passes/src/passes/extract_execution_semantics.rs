@@ -10,7 +10,7 @@ use caushell_types::{
 
 use crate::support::{
     execution_semantics_node_id, graph_backed_execution_resolve_records,
-    implicit_startup_source_node_ids, stdout_is_direct_pipeline,
+    implicit_startup_source_node_ids, stdout_is_proven_nonterminal,
 };
 
 pub struct ExtractExecutionSemanticsPass;
@@ -34,6 +34,7 @@ fn collect_execution_semantics_mutations(ctx: &RunnerContext) -> Vec<PendingMuta
         .into_iter()
         .filter_map(|record| {
             project_execution_semantics_mutation(
+                ctx,
                 record,
                 implicit_startup_sources.contains(record.source_node_id()),
                 ctx.request()
@@ -48,6 +49,7 @@ fn collect_execution_semantics_mutations(ctx: &RunnerContext) -> Vec<PendingMuta
 }
 
 fn project_execution_semantics_mutation(
+    ctx: &RunnerContext,
     record: crate::support::ExecutionResolveRecordRef<'_>,
     has_implicit_startup_config: bool,
     current_environment: &[caushell_types::ShellEnvironmentSnapshot],
@@ -81,19 +83,16 @@ fn project_execution_semantics_mutation(
         _ => return None,
     };
 
-    let stdout_is_piped = !bound.operation_semantics_unresolved
+    let stdout_is_nonterminal = !bound.operation_semantics_unresolved
         && bound.effects.iter().any(|effect| {
             effect
                 .interactive_escape_surface
                 .as_ref()
                 .is_some_and(|surface| surface.requires_stdout_tty)
         })
-        && record.variable_frame().is_none()
-        && record.command().is_some_and(|command| {
-            stdout_is_direct_pipeline(record.parsed_scope(), record.command_index(), command)
-        });
+        && stdout_is_proven_nonterminal(ctx, record);
     let mut semantics =
-        execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_piped);
+        execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_nonterminal);
     if bound.effects.iter().any(|e| {
         !e.resource_unless_modifiers.is_empty() || !e.resource_environment_absent.is_empty()
     }) {
@@ -135,7 +134,7 @@ fn execution_semantics_for_bound(
     normalized_command_name: &str,
     invocation: &BoundInvocation,
     has_implicit_startup_config: bool,
-    stdout_is_piped: bool,
+    stdout_is_nonterminal: bool,
 ) -> ExecutionSemantics {
     let mut semantics =
         ExecutionSemantics::new(normalized_command_name, invocation.form_id.as_str());
@@ -221,7 +220,7 @@ fn execution_semantics_for_bound(
         .effects
         .iter()
         .filter_map(|effect| effect.interactive_escape_surface.as_ref())
-        .find(|surface| !(surface.requires_stdout_tty && stdout_is_piped))
+        .find(|surface| !(surface.requires_stdout_tty && stdout_is_nonterminal))
     {
         semantics = semantics.opening_interactive_escape_surface(
             map_interactive_escape_surface_kind(surface.kind),

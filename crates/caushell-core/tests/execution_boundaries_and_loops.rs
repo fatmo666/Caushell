@@ -262,7 +262,7 @@ fn more_keeps_observed_input_hooks_opaque_and_empty_overrides_inert() {
         );
     }
     let result = check("LESSOPEN='' LESSCLOSE='' more notes.txt | cat");
-    assert_eq!(result.decision, Decision::NeedApproval);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
     assert!(
         result
             .decision_trace
