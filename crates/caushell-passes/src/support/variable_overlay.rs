@@ -1541,25 +1541,7 @@ pub(crate) fn command_environment_bindings(
     parsed: &ParsedCommandArtifact,
     command_ref: &caushell_runner::ParsedCommandRef,
 ) -> SessionBindings {
-    let mut bindings = base.clone();
-    let command = parsed
-        .commands
-        .get(command_ref.command_index)
-        .filter(|command| command.span == command_ref.span)
-        .or_else(|| {
-            parsed
-                .commands
-                .iter()
-                .find(|command| command.span == command_ref.span)
-        });
-    let Some(command) = command else {
-        bindings.forget_environment();
-        return bindings;
-    };
-    for (name, value) in caushell_profile::materialize_prefix_environment(command, base) {
-        bindings.set_child_environment_value(&name, value);
-    }
-    bindings
+    super::execution_environment(base, parsed, command_ref).projected_bindings()
 }
 
 pub(crate) fn classify_assignment_value(

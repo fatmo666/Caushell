@@ -9,7 +9,8 @@ use caushell_profile::ProfileRegistry;
 use caushell_runner::{PassRunner, RunnerContext, SessionView, StagedSession};
 use caushell_types::{
     CheckRequest, CommandSequenceNo, Decision, PathResolution, ResolvedPathRole, RuntimeMetadata,
-    SessionId, SessionSummary, ShellKind, ShellRuntimeCapabilities, ShellStateSnapshot,
+    SessionId, SessionSummary, ShellEnvironmentValue, ShellKind, ShellRuntimeCapabilities,
+    ShellStateSnapshot,
 };
 
 fn request(command: &str) -> CheckRequest {
@@ -17,7 +18,9 @@ fn request(command: &str) -> CheckRequest {
         session_id: SessionId::new("compression-completion"),
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
-        shell_state_before: ShellStateSnapshot::new("/tmp/project"),
+        shell_state_before: ShellStateSnapshot::new("/tmp/project")
+            .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent)
+            .with_environment_observation("BZIP", ShellEnvironmentValue::Absent),
         shell_kind: ShellKind::Bash,
         runtime: RuntimeMetadata {
             runtime_name: "static-test".into(),
@@ -172,9 +175,6 @@ fn filename_options_unknown_modes_and_terminators_are_not_silently_certified() {
         "gunzip -N file.gz",
         "gunzip -S .custom file.custom",
         "gunzip -r sub",
-        "bzip2 -dt file.bz2",
-        "bzip2 -dz file.bz2",
-        "bzip2 -tc file.bz2",
         "bzip2 -- -",
         "compress -r sub",
         "compress -b",

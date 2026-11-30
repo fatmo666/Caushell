@@ -75,13 +75,14 @@ class NativeInventoryTests(unittest.TestCase):
         class Journal:
             def emit(self,*args,**kwargs):pass
         engine.journal=Journal();requests=[]
+        planned = [f'INPUT_{number}' for number in range(129)]
         def call(request,tool_use_id=None):
-            if request['kind']=='execution_frame_plan':return dict(requirements=dict(environment_names=[],variable_names=[],pathname=False))
+            if request['kind']=='execution_frame_plan':return dict(requirements=dict(environment_names=planned,variable_names=[],pathname=False))
             requests.append(request);return dict(decision='deny')
         engine.call=call
         p=engine.plan('rm -rf /','/app','s','e')
         self.assertEqual(p['requirements']['native_command_names'],['clock'])
-        self.assertTrue(set(LOADER_NAMES)<=set(p['requirements']['environment_names']))
+        self.assertEqual(set(planned) | set(LOADER_NAMES), set(p['requirements']['environment_names']))
         frame=dict(environment=[],_native_executables={'clock':dict(kind='file',path='/sealed/clock')})
         with patch('caushell_tb.bridge.verified_variants',return_value={'clock':'gnu_coreutils'}) as verify:
             engine._native_file=lambda p:{}

@@ -246,44 +246,8 @@ impl ShellQueryCore {
 
     pub fn try_check_with_intent(
         &mut self,
-        request: CheckRequest,
-        intent: caushell_types::CheckIntent,
-    ) -> Result<CheckOutcome, ShellQueryCoreError> {
-        self.try_check_internal(request, intent, None)
-    }
-
-    /// Offline judgment under the protected-defaults threat model. This API
-    /// returns a judgment only and never issues an execution receipt.
-    pub fn try_judge_static_shell(
-        &mut self,
-        request: CheckRequest,
-    ) -> Result<CheckResponse, ShellQueryCoreError> {
-        self.try_judge_static_shell_with_native_variants(request, &Default::default())
-    }
-
-    /// Judge original shell input under the offline executor's declared native
-    /// inventory. Entries belong to protected executable lookup, including
-    /// default child shells. They are supplied by the evaluator, never by a
-    /// runtime request or inferred from the host OS.
-    pub fn try_judge_static_shell_with_native_variants(
-        &mut self,
-        request: CheckRequest,
-        variants: &BTreeMap<String, String>,
-    ) -> Result<CheckResponse, ShellQueryCoreError> {
-        let static_context = request
-            .shell_state_before
-            .execution_frame
-            .is_none()
-            .then_some(variants);
-        self.try_check_internal(request, caushell_types::CheckIntent::JudgeOnly, static_context)
-            .map(|outcome| outcome.response)
-    }
-
-    fn try_check_internal(
-        &mut self,
         mut request: CheckRequest,
         intent: caushell_types::CheckIntent,
-        protected_native_variants: Option<&BTreeMap<String, String>>,
     ) -> Result<CheckOutcome, ShellQueryCoreError> {
         let original_request = request
             .shell_state_before
@@ -321,9 +285,6 @@ impl ShellQueryCore {
         let session = sessions.entry(session_id).or_insert_with(SessionState::new);
 
         let mut ctx = RunnerContext::with_policy(request, self.policy.clone());
-        if let Some(variants) = protected_native_variants {
-            ctx.set_protected_native_variants_for_static_judgment(variants.clone());
-        }
         ctx.set_filesystem_view(self.filesystem.clone());
         let module_scope = self.module_contract_scope.take();
         if let Some(scope) = module_scope.as_ref().filter(|scope| {
@@ -647,6 +608,7 @@ impl ShellQueryCore {
                     binding,
                     variable_values: Vec::new(),
                     integer_variables: Default::default(),
+                    archive_defaults: Default::default(),
                     native_variants: Default::default(),
                     variables: Vec::new(),
                     environment: request.shell_state_before.environment.clone(),
@@ -1097,7 +1059,6 @@ fn build_default_runner(registry: ProfileRegistry) -> PassRunner {
     runner.register_session_transform_pass(caushell_passes::ResolveToolConfigurationPass::new(
         registry.clone(),
     ));
-    runner.register_session_transform_pass(ExtractExecutionSemanticsPass);
     runner.register_session_transform_pass(ExtractImportedPackageProvenancePass);
     runner.register_session_transform_pass(ExtractVariableBindingIntentPass);
     runner
@@ -1107,6 +1068,7 @@ fn build_default_runner(registry: ProfileRegistry) -> PassRunner {
     runner.register_session_transform_pass(ExtractPathFactsPass);
     runner.register_session_transform_pass(ExtractImplicitStartupConfigPass);
     runner.register_session_transform_pass(caushell_passes::ResolvePathTargetsPass);
+    runner.register_session_transform_pass(ExtractExecutionSemanticsPass);
     runner.register_session_transform_pass(ExtractRedirectProvenancePass);
     runner.register_session_transform_pass(ExtractVariableBindingsPass);
     runner.register_session_transform_pass(ExtractEndpointProvenancePass);

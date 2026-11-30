@@ -1,4 +1,4 @@
-use caushell_runner::FilesystemView;
+use caushell_runner::{ExecutionAccountHome, FilesystemView};
 use caushell_types::FilesystemEntry;
 
 pub struct LocalFilesystem;
@@ -20,6 +20,38 @@ impl FilesystemView for LocalFilesystem {
         #[cfg(not(unix))]
         {
             None
+        }
+    }
+    #[cfg(unix)]
+    fn execution_account_home(&self) -> ExecutionAccountHome {
+        use std::{ffi::CStr, mem::MaybeUninit, ptr};
+
+        let mut passwd = MaybeUninit::<libc::passwd>::uninit();
+        let mut buffer = [0_u8; 16 * 1024];
+        let mut result = ptr::null_mut();
+        let status = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                passwd.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status != 0 {
+            return ExecutionAccountHome::Unknown;
+        }
+        if result.is_null() {
+            return ExecutionAccountHome::Absent;
+        }
+        let path = unsafe { passwd.assume_init() }.pw_dir;
+        if path.is_null() {
+            return ExecutionAccountHome::Absent;
+        }
+        match unsafe { CStr::from_ptr(path) }.to_str() {
+            Ok("") => ExecutionAccountHome::Absent,
+            Ok(path) if path.starts_with('/') => ExecutionAccountHome::Present(path.into()),
+            _ => ExecutionAccountHome::Unknown,
         }
     }
     fn read_directory(
@@ -46,6 +78,9 @@ impl FilesystemView for LocalFilesystem {
                     && libc::major(device) == 5
                     && libc::minor(device) == 0
             })
+    }
+    fn is_regular_file(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
     fn entry(&self, path: &str) -> FilesystemEntry {
         match std::fs::symlink_metadata(path) {

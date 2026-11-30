@@ -301,3 +301,16 @@ fn output_reachability_respects_short_circuit_and_emitted_records() {
         assert_eq!(plan.output_is_unreachable(), unreachable, "{expression}");
     }
 }
+
+
+#[test]
+fn record_kind_is_proved_across_all_reachable_output_branches() {
+    let proves_files = |words: &[&str]| {
+        let argv = words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>();
+        NativePathOutputPlan::find(&argv).unwrap().outputs_only_regular_files()
+    };
+    assert!(proves_files(&[".", "-iname", "*.txt", "-type", "f", "-print0"]));
+    assert!(!proves_files(&[".", "-type", "f", "-print0", "-o", "-print0"]));
+    assert!(!proves_files(&[".", "-print0", "-type", "f"]));
+    assert!(!proves_files(&[".", "-type", "d", "-print0"]));
+}

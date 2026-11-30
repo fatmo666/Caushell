@@ -44,3 +44,35 @@ fn unknowns_and_source_order_are_not_guessed_from_variable_names() {
         SessionValue::ExactScalar(ref s) if s == "/outside")
     );
 }
+
+#[test]
+fn execution_environment_keeps_caller_and_invocation_scopes_distinct() {
+    let mut base = SessionBindings::new();
+    base.set_environment_value("MODE", SessionValue::exact_scalar("inherited"));
+    base.unexport("UNSET");
+    let parsed = caushell_parse::parse_command(
+        "MODE=local MODE='' VALUE=$UNKNOWN fixture",
+        ShellKind::Bash,
+    )
+    .unwrap();
+    let environment = ExecutionEnvironment::for_command(&base, &parsed.commands[0]);
+    assert_eq!(environment.scalar("MODE"), Ok(Some("")));
+    assert_eq!(environment.scalar("UNSET"), Ok(None));
+    assert_eq!(environment.value("UNOBSERVED"), EnvironmentValueRef::Unknown);
+    assert!(matches!(
+        environment.value("VALUE"),
+        EnvironmentValueRef::Present(SessionValue::OpaqueDynamic { .. })
+    ));
+    let child = environment.projected_bindings();
+    for name in ["MODE", "UNSET", "UNOBSERVED", "VALUE"] {
+        assert_eq!(environment.value(name), child.environment_value(name));
+    }
+    assert_eq!(
+        ExecutionEnvironment::inherited(&base).scalar("MODE"),
+        Ok(Some("inherited"))
+    );
+    assert_eq!(
+        ExecutionEnvironment::unresolved(&base).value("MODE"),
+        EnvironmentValueRef::Unknown
+    );
+}

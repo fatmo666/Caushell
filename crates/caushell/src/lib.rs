@@ -6778,6 +6778,7 @@ policy:
             Some(caushell_types::ExecutionFrameObservation {
                 variable_values: Vec::new(),
                 integer_variables: Default::default(),
+                archive_defaults: Default::default(),
                 native_variants: Default::default(),
                 binding: caushell_types::ExecutionFrameBinding::for_request(
                     &request

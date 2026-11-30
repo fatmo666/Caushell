@@ -9,7 +9,9 @@ fn check(command: &str, expected: Decision) -> CheckResponse {
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
         shell_kind: ShellKind::Bash,
-        shell_state_before: ShellStateSnapshot::new("/workspace"),
+        shell_state_before: ShellStateSnapshot::new("/workspace")
+            .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent)
+            .with_environment_observation("BZIP", ShellEnvironmentValue::Absent),
         home: Some("/home/alice".into()),
         workspace_root: Some("/workspace".into()),
         runtime: RuntimeMetadata {

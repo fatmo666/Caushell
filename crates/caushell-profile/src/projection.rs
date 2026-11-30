@@ -9,6 +9,9 @@ pub struct InvocationRuntimeContext {
     pub shell_kind: caushell_types::ShellKind,
     pub stdin_payload_available: bool,
     pub interactive_session: bool,
+    /// The ordinary request starts at this invocation, before any shell
+    /// evaluation that could change the observed pathname options.
+    pub entry_pathname_options: bool,
 }
 
 impl Default for InvocationRuntimeContext {
@@ -17,6 +20,7 @@ impl Default for InvocationRuntimeContext {
             shell_kind: caushell_types::ShellKind::Bash,
             stdin_payload_available: false,
             interactive_session: false,
+            entry_pathname_options: false,
         }
     }
 }

@@ -1,18 +1,19 @@
-use std::collections::BTreeSet;
+use std::{cell::OnceCell, collections::BTreeSet};
 
 use caushell_profile::{
     ArgumentFieldCount, BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, Effect,
     EffectKind, EffectTarget, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource,
-    PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults, ResolveInvocationArtifactResult,
-    SessionValue, argument_structure, materialize_command_name,
+    PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults,
+    ResolveInvocationArtifactResult, SessionValue, argument_structure, materialize_command_name,
 };
-use caushell_runner::{RunnerContext, SessionTransformPass, SessionView};
+use caushell_runner::{
+    CwdPathContext, ExecutionAccountHome, RunnerContext, SessionTransformPass, SessionView,
+};
 use caushell_types::{
     Evidence, EvidenceKind, FilesystemEntry, PathTargetAccess, RuleId, SemanticResolution,
     ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
-use super::configuration_policy::{protected_account_defaults, registered_defaults, search_account_defaults};
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{collect_effect_mutation_targets, collect_redirection_path_facts};
 use crate::support::{ExecutionResolveRecordRef, graph_backed_execution_resolve_records};
@@ -44,7 +45,9 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
         }) {
             return;
         }
-        let mut namespace = NamespaceResolver::new(ctx.filesystem_view());
+        let view = ctx.filesystem_view();
+        let mut namespace = NamespaceResolver::new(view.clone());
+        let account_home = OnceCell::new();
         let active_search = records.iter().any(|record| {
             command_name(record.result())
                 .and_then(|name| self.registry.lookup(name).profile)
@@ -52,7 +55,8 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     profile
                         .implicit_config_files
                         .iter()
-                        .any(|input| !stock_initialization(input) && !disabled(input, *record))
+                        .any(|input| !input.before_command_effects
+                            && !stock_initialization(input) && !disabled(input, *record))
                 })
         });
         let writes = if active_search {
@@ -61,7 +65,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             BTreeSet::new()
         };
         let mut discovered = Vec::new();
-        for record in records {
+        for &record in &records {
             let Some(profile) =
                 command_name(record.result()).and_then(|name| self.registry.lookup(name).profile)
             else {
@@ -71,6 +75,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                 continue;
             };
             let environment = record.environment();
+            let before_effects_writes = OnceCell::new();
             for input in &profile.implicit_config_files {
                 // Stock initialization is owned by the invocation stage. Its
                 // ordinary load/write effects remain on the bound tool form.
@@ -90,26 +95,19 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     ));
                     continue;
                 }
-                let explicit = profile.configuration_files.as_ref().is_some_and(|contract| {
-                    matches!(record.result(), ResolveInvocationArtifactResult::Resolved(resolved)
-                        if resolved.bound.applied_modifiers.iter().any(|id| id.as_str() == contract.modifier))
-                });
-                if matches!(registered_defaults(profile, input), Some(ProtectedAccountDefaults::Search))
-                    && !explicit
-                    && matches!(record.result(), ResolveInvocationArtifactResult::Resolved(_))
-                    && let Some(suffixes) = search_account_defaults(ctx, &environment, &input.sources)
-                    && let Some(paths) = protected_account_defaults(ctx, &environment, &mut namespace, suffixes)
-                {
-                    for path in paths {
-                        discovered.push(path.evidence(
-                            record.source_node_id().0.clone(),
-                            profile.primary_name(),
-                            &input.id,
-                            "implicit account configuration belongs to the protected static baseline",
-                        ));
-                    }
-                    continue;
-                }
+                let writes = if input.before_command_effects {
+                    before_effects_writes.get_or_init(|| {
+                        possible_writes_excluding_effects(
+                            ctx,
+                            &records,
+                            &mut namespace,
+                            record.source_node_id(),
+                            true,
+                        )
+                    })
+                } else {
+                    &writes
+                };
                 for (index, source) in input.sources.iter().enumerate() {
                     let (origin, directory, suffix, suppressed) = match source {
                         ImplicitConfigSource::EnvironmentDirectory {
@@ -121,31 +119,35 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                             let origin = format!("execution_environment:{name}");
                             let suppressed =
                                 unless_environment_set.as_deref().is_some_and(|name| {
-                                    matches!(
-                                        environment.value(name),
-                                        EnvironmentValueRef::Present(_)
-                                    )
+                                    scalar_environment(environment.value(name))
+                                        .is_ok_and(|value| !value.is_empty())
                                 });
                             (
                                 origin,
-                                scalar_environment(environment.value(name)),
+                                scalar_environment(environment.value(name)).map(Some),
                                 suffix,
                                 suppressed,
                             )
                         }
                         ImplicitConfigSource::AccountHome { suffix } => (
                             "account_home".into(),
-                            ctx.request()
-                                .home
-                                .as_deref()
-                                .filter(|home| home.starts_with('/') && !home.contains('\0'))
-                                .map(str::to_owned)
-                                .ok_or("account home is not observed"),
+                            match account_home.get_or_init(|| view.execution_account_home()) {
+                                ExecutionAccountHome::Present(home)
+                                    if home.starts_with('/') && !home.contains('\0') =>
+                                {
+                                    Ok(Some(home.clone()))
+                                }
+                                ExecutionAccountHome::Absent => Ok(Some(String::new())),
+                                _ => Err("account home is not observed"),
+                            },
                             suffix,
                             false,
                         ),
+                        ImplicitConfigSource::WorkingDirectory { suffix } => {
+                            ("working_directory".into(), Ok(None), suffix, false)
+                        }
                     };
-                    if suppressed || matches!(&directory, Ok(directory) if directory.is_empty()) {
+                    if suppressed || matches!(&directory, Ok(Some(directory)) if directory.is_empty()) {
                         discovered.push(evidence(
                             record,
                             input,
@@ -174,12 +176,31 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                             continue;
                         }
                     };
-                    let spelling = format!("{}/{}", directory.trim_end_matches('/'), suffix);
+                    let spelling = directory.as_ref().map_or_else(
+                        || suffix.clone(),
+                        |directory| format!("{}/{}", directory.trim_end_matches('/'), suffix),
+                    );
+                    let request_cwd = &ctx.request().shell_state_before.cwd;
                     let paths = if spelling.starts_with('/') {
                         vec![Some(spelling)]
+                    } else if directory.is_none() {
+                        if record.static_input_cwd_unproven() {
+                            vec![None]
+                        } else {
+                            record
+                                .entry_cwd_cases(request_cwd)
+                                .into_iter()
+                                .map(|cwd| match cwd {
+                                    CwdPathContext::Exact(path) => {
+                                        Some(format!("{}/{spelling}", path.trim_end_matches('/')))
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        }
                     } else {
                         record
-                            .cwd_options(&ctx.request().shell_state_before.cwd)
+                            .cwd_options(request_cwd)
                             .into_iter()
                             .map(|cwd| {
                                 cwd.map(|cwd| format!("{}/{spelling}", cwd.trim_end_matches('/')))
@@ -370,11 +391,13 @@ fn evidence(
     }
 }
 
-fn attach_input(bound: &mut BoundInvocation, input: &ToolConfigInputEvidence) {
+pub(super) fn attach_input(bound: &mut BoundInvocation, input: &ToolConfigInputEvidence) {
     let target = EffectTarget::ConfiguredPath(ConfiguredPathTarget {
         sources: Vec::new(),
         only_when_sources_absent: false,
         environment: None,
+        environment_fallbacks: Vec::new(),
+        require_stable_home_for_fallback: false,
         shell_variable: None,
         relative_to: None,
         unresolved_relative_base: false,

@@ -29,9 +29,9 @@ pub use git_runtime::{GIT_2_39_5_VARIANT, GIT_2_47_3_VARIANT, GitRuntimeLayout};
 pub use pip_runtime::{PIP_25_3_LINUX_VARIANT, PipRuntimeLayout};
 mod resource;
 pub use execution_frame::{
-    ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
+    ExecutableArchiveDefault, ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
     ExecutionFrameObserver, ExecutionFramePlan, ExecutionFramePlanRequest,
-    ExecutionFrameRequirements, IndexedEnvironmentRequirement,
+    ExecutionFrameRequirements, IndexedEnvironmentRequirement, MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS,
 };
 pub use resource::{ResourceAuthorizationEvidence, ResourceTargetEvidence, StateResourceSelector};
 mod finding;

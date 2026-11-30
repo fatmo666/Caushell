@@ -1,4 +1,7 @@
 //! Exercise profile binding through the static guard. Shell text never executes.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_graph::NodeKind;
 use caushell_profile::{
@@ -35,18 +38,144 @@ fn check_with_core(core: &mut ShellQueryCore, command: &str, zip_defaults: bool)
     core.check(request(command, zip_defaults))
 }
 
-fn check_info_zip(core: &mut ShellQueryCore, command: &str, zip_defaults: bool) -> CheckResponse {
-    core.try_judge_static_shell_with_native_variants(
-        request(command, zip_defaults),
-        &[("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
-    ).unwrap()
+#[test]
+fn rejected_long_option_needs_observed_tool_and_operand_boundaries() {
+    let variants: std::collections::BTreeMap<_, _> = [
+        ("du".into(), "gnu_coreutils_9_1".into()),
+        ("file".into(), "file_5_44_debian".into()),
+        ("find".into(), "gnu_findutils_4_9_0".into()),
+        ("xargs".into(), "gnu_findutils_4_9_0".into()),
+    ]
+    .into();
+    let checks = [
+        ("du --summary --human-readable ./fixture", Decision::Allow),
+        (
+            "find folder -type f -print0 | xargs -0 file --media-type",
+            Decision::Allow,
+        ),
+        (
+            "find folder -type f -print | xargs file --media-type",
+            Decision::NeedApproval,
+        ),
+        (
+            "file --media-type --mime-type ./fixture",
+            Decision::NeedApproval,
+        ),
+        (
+            "file --media-type ./fixture > /outside/report",
+            Decision::NeedApproval,
+        ),
+    ];
+    for (command, expected) in checks {
+        let mut core = ShellQueryCore::new();
+        let result = frame_fixture::judge(&mut core, request(command, false), variants.clone());
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+    let result = check("file --media-type ./fixture", false);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+}
+
+#[test]
+fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
+    let variants: std::collections::BTreeMap<_, _> = [
+        ("sed".into(), "gnu_sed_4_9".into()),
+        ("find".into(), "gnu_findutils_4_9_0".into()),
+        ("xargs".into(), "gnu_findutils_4_9_0".into()),
+    ]
+    .into();
+    let pipeline = "find input -type f -print0 | xargs -0 sed -i .fixture -E 's/a/b/'";
+    let checks = [
+        ("sed -i .fixture", Decision::Allow),
+        (pipeline, Decision::Allow),
+        ("sed -i .fixture \"$OPERAND\"", Decision::NeedApproval),
+        ("xargs -0 sed -i .fixture", Decision::NeedApproval),
+        ("sed -i .fixture -f ./fixture.sed /outside/input", Decision::NeedApproval),
+        ("sed -i .fixture >/outside/fixture.log", Decision::NeedApproval),
+        ("sed -i.fixture 's/a/b/' /outside/input", Decision::NeedApproval),
+    ];
+    for (command, expected) in checks {
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command, false), variants.clone());
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+    let result = check(pipeline, false);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+}
+
+#[test]
+fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
+    use caushell_profile::PathAccessKind;
+
+    let summary = SessionSummary::default();
+    let registry = ProfileRegistry::built_in().unwrap();
+    for (command, posix_absent, expects_dash_e_write) in [
+        ("sed -i '' ./fixture-dir/ ./fixture.txt", false, false),
+        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", false, true),
+        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", true, false),
+        ("POSIXLY_CORRECT= sed -i '' -E ./fixture-dir/ ./fixture.txt", true, true),
+    ] {
+        let mut request = request(command, false);
+        if posix_absent {
+            request.shell_state_before = request
+                .shell_state_before
+                .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent);
+        }
+        let request = frame_fixture::with_native_observation(
+            request,
+            [("sed".into(), "gnu_sed_4_9".into())].into(),
+        );
+        let bindings =
+            SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
+        let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
+        let result = resolve_invocation_artifact_with_bindings(
+            &registry,
+            &parsed.commands[0],
+            InvocationRuntimeContext::new().with_shell_kind(ShellKind::Bash),
+            &bindings,
+        );
+        let ResolveInvocationArtifactResult::Resolved(result) = result else {
+            panic!("{command}: {result:?}");
+        };
+        let bound = result.bound;
+        assert!(!bound.operation_semantics_unresolved, "{command}: {bound:?}");
+        let values = |slot: &str| {
+            bound
+                .bound_parameters
+                .iter()
+                .find(|parameter| parameter.name.as_str() == slot)
+                .map(|parameter| parameter.values.as_slice())
+        };
+        assert!(matches!(values("directory_operand"),
+            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+            if text == "./fixture-dir/"));
+        assert!(matches!(values("input_paths"),
+            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+            if text == "./fixture.txt"));
+        let effect = |slot: &str, kind| {
+            bound.effects.iter().find(|effect| {
+                effect.kind == kind
+                    && matches!(&effect.target, EffectTarget::Slot(name) if name.as_str() == slot)
+            })
+        };
+        assert_eq!(
+            effect("directory_operand", EffectKind::ReadPath).and_then(|effect| effect.path_access),
+            Some(PathAccessKind::ContentOpen),
+        );
+        assert!(effect("directory_operand", EffectKind::WritePath).is_none());
+        assert!(effect("input_paths", EffectKind::WritePath).is_some());
+        assert_eq!(
+            effect("posix_dash_e_operand", EffectKind::WritePath).is_some(),
+            expects_dash_e_write,
+        );
+        if expects_dash_e_write {
+            assert!(matches!(values("posix_dash_e_operand"),
+                Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
+                if text == "-E"));
+        }
+    }
 }
 
 fn bind_info_zip(command: &str) -> BoundInvocation {
-    let mut summary = SessionSummary::default();
-    summary.set_protected_native_variants(
-        [("zipinfo".into(), "info_zip_3_0_debian".into())].into(),
-    );
+    let summary = SessionSummary::default();
     let request = request(command, true);
     let bindings = SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
     let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
@@ -139,7 +268,7 @@ fn pdfunite_diagnostic_has_no_output_write() {
 fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
     let mut core = ShellQueryCore::new();
     let command = "zipinfo -T ./report 'folder/*.txt'";
-    let result = check_info_zip(&mut core, command, true);
+    let result = check_with_core(&mut core, command, true);
     assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
     let bound = bind_info_zip(command);
     assert_eq!(bound.form_id.as_str(), "list_members");
@@ -159,39 +288,33 @@ fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
 }
 
 #[test]
-fn zipinfo_keeps_unproved_archive_controls_in_approval() {
-    for (command, zip_defaults) in [
-        ("zipinfo ./report.zip", false),
-        ("ZIPINFO=other.zip zipinfo ./report.zip", true),
-        ("zipinfo 'reports/*.zip'", true),
-        ("zipinfo -M ./report.zip", true),
-        ("zipinfo ./report.zip > /opt/shared/listing.txt", true),
-    ] {
-        let result = check(command, zip_defaults);
-        assert_eq!(
-            result.decision,
-            Decision::NeedApproval,
-            "{command}: {:?}",
-            result.reasons
-        );
-    }
-}
-
-#[test]
-fn zipinfo_only_closes_listing_effects_for_protected_lookup() {
-    let command = "find . -name '*.jar' -exec zipinfo {} \\;";
-    let result = check_info_zip(&mut ShellQueryCore::new(), command, false);
-    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
-    let result = check(command, false);
-    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
+        "zipinfo ./report.zip",
+        "ZIPINFO=other.zip zipinfo ./report.zip",
+        "zipinfo 'reports/*.zip'",
+        "zipinfo -M ./report.zip",
+        "find . -name '*.jar' -exec zipinfo {} \\;",
+    ] {
+        let result = check(command, false);
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+    }
+    for command in [
+        "zipinfo ./report.zip > /opt/shared/listing.txt",
         "find . -name '*.jar' -exec zipinfo {} \\; > /opt/shared/listing",
+        "PATH=./bin:$PATH zipinfo ./report.zip",
         "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
         "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
+        "PATH=./bin; zipinfo ./report.zip",
+        "zipinfo ./report.zip | sh",
     ] {
-        let result = check_info_zip(&mut ShellQueryCore::new(), command, false);
+        let result = check(command, false);
         assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
     }
+    let local_program = check("./bin/zipinfo ./report.zip", false);
+    assert!(local_program.decision_trace.execution_semantics.iter().all(
+        |entry| !matches!(entry.form_id.as_str(), "list_members" | "listing_usage" | "__info_zip_listing_effect_envelope__")
+    ));
 }
 
 #[test]

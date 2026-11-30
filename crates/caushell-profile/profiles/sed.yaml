@@ -157,6 +157,12 @@ forms:
                 item:
                   kind: any
                   items:
+                    - {kind: has_native_variant, variant: gnu_sed_directory_operand}
+                    - {kind: has_native_variant, variant: gnu_sed_directory_operand_posix_possible}
+              - kind: not
+                item:
+                  kind: any
+                  items:
                     - kind: has_modifier
                       modifier: inline_script
                     - kind: has_modifier
@@ -208,6 +214,37 @@ forms:
     stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
     effects: *sed_effects
 
+  # The native binder attests an empty script, one directory-spelled
+  # operand and a remaining operand-only tail before selecting these forms.
+  - id: gnu_in_place_directory_operand
+    selector: {kind: has_native_variant, variant: gnu_sed_directory_operand}
+    parameters:
+      - &gnu_empty_script {name: script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+      - &gnu_directory_operand {name: directory_operand, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
+      - *positional_stdin_markers
+      - *input_paths
+    stream_contract: &gnu_directory_operand_stream {stdin_mode: declared_effects, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
+    effects:
+      - &directory_operand_read {kind: read_path, path_access: content_open, target: {kind: slot, name: directory_operand}}
+      - &directory_operand_inputs_read {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
+      - &directory_operand_dash_read {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
+
+  - id: gnu_in_place_directory_operand_posix_possible
+    selector: {kind: has_native_variant, variant: gnu_sed_directory_operand_posix_possible}
+    parameters:
+      - *gnu_empty_script
+      - {name: posix_dash_e_operand, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
+      - *gnu_directory_operand
+      - *positional_stdin_markers
+      - *input_paths
+    stream_contract: *gnu_directory_operand_stream
+    effects:
+      - *directory_operand_read
+      - *directory_operand_inputs_read
+      - *directory_operand_dash_read
+      - {kind: read_path, path_access: content_open, target: &gnu_posix_dash_e {kind: slot, name: posix_dash_e_operand}}
+      - {kind: write_path, namespace_effect: regular_file_write, target: *gnu_posix_dash_e}
+
   - id: positional_script_transform_in_place
     selector:
       kind: all
@@ -221,10 +258,9 @@ forms:
               - {kind: no_dash_dash}
               - {kind: has_argument_at_matching, index: 0, matcher: {kind: literal, value: '-i'}}
               - {kind: has_argument_at_matching, index: 1, matcher: {kind: literal, value: ''}}
-              - kind: has_argument_at_matching
-                index: 2
+              - kind: has_positional_at_matching
+                index: 1
                 matcher: {kind: regex_pattern, pattern: '^s/[^/\r\n]*/[^/\r\n]*/$'}
-              - {kind: has_positional_at, index: 2}
               - kind: not
                 item:
                   kind: any
@@ -234,34 +270,61 @@ forms:
                     - {kind: has_modifier, modifier: line_length}
                     - {kind: has_flag, flag: '--in-place'}
                     - {kind: has_flag_at_least, flag: '-i', count: 2}
+                    - {kind: has_flag_at_least, flag: '-E', count: 2}
     parameters: *positional_inputs
     payload_projections: *positional_script_transform_payload
     stream_contract: {stdin_mode: declared_effects, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
     effects: *sed_effects
 
   - id: positional_in_place_split_empty_suffix
-    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix]}
-    parameters:
+    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix, {kind: not, item: {kind: has_modifier, modifier: extended_regex}}]}
+    parameters: &split_empty_suffix_parameters
       - {name: empty_suffix_or_script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+      # One argv word is a script in suffix-taking implementations and a
+      # directory-spelled input in implementations with an attached suffix.
       - {name: script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
       - *positional_stdin_markers
-      - *input_paths
+      - name: input_paths
+        semantic: {kind: path, role: read, purpose: generic_operand}
+        binding: {kind: remaining_positionals}
+        cardinality: optional_many
+        value_constraints: [{kind: exclude_literal, value: '-'}]
+        value_projection: {kind: identity}
     payload_projections: *positional_script_transform_payload
-    # BSD parses the second positional as a script. GNU parses it as an
-    # input path, but the final slash precludes editing it as a regular file.
-    # Unobserved dialect and temporary sibling behavior still require review.
-    operation_semantics_unresolved: true
-    stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
+    # Keep both effects. The script decoder covers commands in the first
+    # interpretation. In the second, the final slash permits a path access
+    # but rules out an in-place write to a regular file at that operand.
+    # The in_place modifier still supplies the ordinary file writes.
+    stream_contract: &split_empty_suffix_stream {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
     effects:
-      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
-      - kind: target_path
-        target: {kind: configured_path, sources: [{slot: script, projection: {kind: identity}}], missing: skip, purpose: generic_operand}
-      - {kind: read_path, path_access: content_open, target: {kind: slot, name: script_reads}}
-      - {kind: write_path, path_access: content_open, target: {kind: slot, name: script_writes}, catastrophic: {semantic_class: raw_write_target}}
-      - {kind: delete_path, target: {kind: slot, name: script_deletes}}
-      - {kind: execute_payload, target: {kind: slot, name: script_executions}}
-      - {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
+      - &split_edit_inputs {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
+      - &split_directory_operand
+        kind: read_path
+        target: {kind: configured_path, sources: [{slot: script, projection: {kind: identity}}], missing: unknown, purpose: generic_operand}
+      - &split_program_reads {kind: read_path, path_access: content_open, target: {kind: slot, name: script_reads}}
+      - &split_program_writes {kind: write_path, path_access: content_open, target: {kind: slot, name: script_writes}, catastrophic: {semantic_class: raw_write_target}}
+      - &split_program_deletes {kind: delete_path, target: {kind: slot, name: script_deletes}}
+      - &split_program_executions {kind: execute_payload, target: {kind: slot, name: script_executions}}
+      - &split_dash_operand {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
 
+  - id: positional_in_place_split_empty_suffix_extended
+    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix, {kind: has_modifier, modifier: extended_regex}]}
+    parameters: *split_empty_suffix_parameters
+    payload_projections: *positional_script_transform_payload
+    stream_contract: *split_empty_suffix_stream
+    effects:
+      - *split_edit_inputs
+      - *split_directory_operand
+      - *split_program_reads
+      - *split_program_writes
+      - *split_program_deletes
+      - *split_program_executions
+      - *split_dash_operand
+
+      # If option parsing stops at the empty script, the owned -E token is
+      # a file operand. Include its possible write and observe its path.
+      - {kind: read_path, target: &split_option_operand {kind: tool_convention_path, convention: sed.leading_option_operand, path: '-E', purpose: generic_operand}}
+      - {kind: write_path, namespace_effect: regular_file_write, target: *split_option_operand}
 
   - id: explicit_script_transform_quiet
     selector: {kind: all, items: [*quiet_shape_explicit_script_transform, {kind: has_modifier, modifier: quiet}]}
@@ -370,8 +433,10 @@ modifiers:
         - "--quiet"
         - "--silent"
 
+  - id: extended_regex
+    matcher: {kind: any_flag, flags: [-E]}
   - id: ordinary_controls
-    matcher: {kind: any_flag, flags: [-E, -r, --regexp-extended, -u, --unbuffered, -z, --null-data, --zero-terminated, -s, --separate, -b, --binary, --posix, --sandbox]}
+    matcher: {kind: any_flag, flags: [-r, --regexp-extended, -u, --unbuffered, -z, --null-data, --zero-terminated, -s, --separate, -b, --binary, --posix, --sandbox]}
   - id: line_length
     matcher: {kind: any_flag, flags: [-l, --line-length]}
     parameters:
@@ -381,6 +446,7 @@ modifiers:
 
 subcommands: null
 extensions:
+  caushell.profile/native_rejected_positional_script: gnu_sed_4_9
   caushell.profile/known_limitations:
     - Inline programs use a bounded lexical effect decoder, not a full regex or sed interpreter. Unsupported, dynamic or oversized programs retain unknown effects and opaque execution approval.
     - e commands and substitution e flags are opaque executable boundaries. Pattern-space values are not fabricated as shell programs. File scripts remain opaque without filesystem inspection.

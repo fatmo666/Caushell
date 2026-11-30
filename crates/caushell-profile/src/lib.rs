@@ -17,6 +17,8 @@ mod dispatch;
 mod dispatch_string;
 mod environment_inputs;
 mod environment_snapshot;
+mod execution_environment;
+pub use execution_environment::ExecutionEnvironment;
 mod effect_annotations;
 mod filesystem_impact;
 pub use filesystem_impact::FilesystemNamespaceImpact;
@@ -35,12 +37,14 @@ mod materialize;
 mod observation_requirements;
 mod pathname;
 pub use observation_requirements::execution_frame_requirements;
-pub use pathname::{PathnameComponent, PathnamePattern, StaticBashPathnameDefaults};
+pub use pathname::{PathnameComponent, PathnamePattern};
 mod diff_pagination;
 mod native_effect_envelope;
 pub use native_effect_envelope::{
     GnuGzipReadMode, gnu_gzip_read_mode,
-    is_attested_info_zip_listing,
+    is_info_zip_listing_profile,
+    native_rejection_requires_operand_tail, NATIVE_OPTION_REJECTION_FORM,
+    gnu_sed_directory_operand_prefix, select_gnu_sed_directory_operands,
     native_effect_contract_allows_effect, native_effect_contract_allows_parameter,
     native_effect_contract_is_closed, native_effect_contract_is_closed_in_domain,
     retain_symbolic_argv_stream_contract,
@@ -73,6 +77,7 @@ pub use field_splitting::{
 pub use shell_read::{ShellReadResult, decode_shell_read};
 pub use types::ResourceNamespaceTransfer;
 pub use types::RuntimeInputBinding;
+mod find_name_glob;
 mod native_find_expression;
 pub use native_find_expression::NativeFindEvaluation;
 mod native_records;
@@ -98,7 +103,6 @@ pub use types::DispatchOverride;
 pub use types::{
     FirstArgumentDisable, ImplicitConfigFile, ImplicitConfigSource, ProtectedAccountDefaults,
 };
-pub use types::StaticOptionEnvironmentDefault;
 pub use types::{GeneratedEnvironment, GeneratedEnvironmentValue};
 mod value_projection;
 mod value_shape;
@@ -188,11 +192,13 @@ pub use recursive::{
     parse_recursive_payload_candidates,
 };
 pub use registry::{ProfileRegistry, RegistryError, RegistryLookupResult};
+pub use stdout_records::find_grep_nul_paths;
 pub use resolve::{
     ExecutableWord, ResolveInvocationArtifactResult, ResolveInvocationResult, ResolvedInvocation,
     ResolvedInvocationArtifact, materialize_structured_command, resolve_invocation,
     resolve_invocation_artifact, resolve_invocation_artifact_with_bindings,
-    resolve_invocation_artifact_with_argument_proofs, resolve_invocation_artifact_with_stdout_proofs, resolve_invocation_artifact_with_summary,
+    resolve_invocation_artifact_with_argument_proofs, resolve_invocation_artifact_with_leading_options,
+    resolve_invocation_artifact_with_stdout_proofs, resolve_invocation_artifact_with_summary,
     resolve_invocation_in_lookup_domain_with_stdout_proofs, resolve_invocation_in_namespace,
     resolve_source_let_artifact,
     resolve_invocation_in_namespace_with_stdout_proofs, resolve_invocation_with_bindings,
@@ -217,7 +223,8 @@ pub use types::{
     BoundArgumentMaterialization, BoundImplicitArgumentOrigin, BoundImplicitInput, BoundInvocation,
     BoundParameter, BoundValue, Cardinality, CatastrophicEffectMetadata, CatastrophicSemanticClass,
     CommandIdentity, CommandName, CommandProfile, CommandRefSemantic, ConditionalEnvironmentUnset,
-    ConfiguredPathAnchor, ConfiguredPathMissing, ConfiguredPathSource, ConfiguredPathTarget,
+    ConfiguredPathAnchor, ConfiguredPathEnvironmentFallback, ConfiguredPathMissing,
+    ConfiguredPathSource, ConfiguredPathTarget,
     ConfiguredScalar, DefaultSubcommandBehavior, DerivedPathSource, DerivedPathTarget,
     DispatchCommandSource, DispatchKind, DispatchStringSyntax, DispatchTarget, Effect, EffectKind,
     EffectTarget, EndpointKind, EndpointSemantic, EndpointUsage, EnvironmentValueSource,

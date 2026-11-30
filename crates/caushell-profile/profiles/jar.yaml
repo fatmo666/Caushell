@@ -16,6 +16,15 @@ environment_inputs:
     environment: {name: _JAVA_OPTIONS, empty_is_unset: true}
     require_observation: true
     semantic: *startup_options
+  - name: alternate_jvm
+    environment: {name: JDK_ALTERNATE_VM, empty_is_unset: false}
+    require_observation: true
+    semantic: *startup_options
+
+implicit_config_files:
+  - id: local_vm_settings
+    before_command_effects: true
+    sources: [{kind: working_directory, suffix: .hotspotrc}]
 
 forms:
   - id: list_archive_members
@@ -31,12 +40,10 @@ forms:
         - kind: not
           item: {kind: has_argument_at_matching, index: 2, matcher: {kind: regex_pattern, pattern: '(?s)\A.*\z'}}
     remaining_selector: {kind: no_positional_args}
-    # The table action reads a ZIP central directory. Starting the selected
-    # JVM can still read an installation- or build-dependent options source.
-    operation_semantics_unresolved: true
+    # The table action reads a ZIP central directory. The Profile models JVM
+    # startup inputs separately, before applying the ordinary list effects.
     effects:
       - {kind: read_path, path_access: content_open, target: {kind: slot, name: archive}}
-      - {kind: load_config, target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}}
     stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs, stderr_dependency: inputs}
 
 modifiers:
@@ -56,4 +63,4 @@ extensions:
     - https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/runtime/arguments.cpp
   caushell.profile/known_limitations:
     - Covers legacy list mode with one named archive. Argument-file expansion, launcher flags, extra arguments and write modes remain unresolved.
-    - The listing does not execute archive members or modify the archive. The JVM can still use environment or build-dependent startup settings, so the complete effects and output are unproved.
+    - The ordinary list action reads archive metadata. Startup options in the protected JDK installation are installation defaults. Unknown or supplied JVM controls and a possible local .hotspotrc remain unresolved.

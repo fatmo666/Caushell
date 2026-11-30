@@ -3,7 +3,7 @@
 use super::*;
 use caushell_profile::{
     EnvironmentValueRef, NativeConfigurationSyntax, PipConfiguration, SessionValue,
-    materialize_prefix_environment, pip_boolean,
+    ExecutionEnvironment, pip_boolean,
 };
 use caushell_types::{PIP_25_3_LINUX_VARIANT, PipRuntimeLayout};
 
@@ -150,36 +150,23 @@ fn resolve(
     {
         return Err("Pip invocation is incomplete independently of configuration".into());
     }
-    let prefix = materialize_prefix_environment(command, record.bindings());
+    let environment = ExecutionEnvironment::for_command(record.bindings(), command);
     // Pip scans *all* PIP_* keys and normalizes case. A finite named capture
     // cannot establish that an unobserved alias (e.g. PIP_log) is absent.
-    if !complete_environment || !record.bindings().environment_is_complete() {
+    if !complete_environment || !environment.is_complete() {
         return Err(
             "Pip requires a complete executor environment, not only named observations".into(),
         );
     }
-    for name in record
-        .bindings()
-        .environment_names()
-        .into_iter()
-        .chain(prefix.iter().map(|(k, _)| k.clone()))
-    {
+    for name in environment.names() {
         if name.starts_with("PIP_")
             && !caushell_profile::PIP_CONFIGURATION_ENVIRONMENT.contains(&name.as_str())
+            && !matches!(environment.value(&name), EnvironmentValueRef::Absent)
         {
-            let present = prefix.iter().any(|(key, _)| key == &name)
-                || !matches!(
-                    record.bindings().environment_value(&name),
-                    EnvironmentValueRef::Absent
-                );
-            if present {
-                return Err(format!(
-                    "unmodeled or noncanonical Pip environment key {name}"
-                ));
-            }
+            return Err(format!("unmodeled or noncanonical Pip environment key {name}"));
         }
     }
-    for (key, value) in &prefix {
+    for (key, value) in environment.prefix_values() {
         if key == "PATH"
             || key.starts_with("LD_")
             || key.starts_with("DYLD_")
@@ -195,13 +182,7 @@ fn resolve(
         }
     }
     let env = |name: &str| -> Result<Option<String>, String> {
-        let value = prefix
-            .iter()
-            .rev()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| EnvironmentValueRef::Present(v))
-            .unwrap_or_else(|| record.bindings().environment_value(name));
-        match value {
+        match environment.value(name) {
             EnvironmentValueRef::Absent => Ok(None),
             EnvironmentValueRef::Present(
                 SessionValue::ExactScalar(s) | SessionValue::RuntimeProduced { value: s, .. },

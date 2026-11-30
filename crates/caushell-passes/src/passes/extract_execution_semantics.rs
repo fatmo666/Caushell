@@ -10,7 +10,7 @@ use caushell_types::{
 
 use crate::support::{
     execution_semantics_node_id, graph_backed_execution_resolve_records,
-    implicit_startup_source_node_ids, stdout_is_direct_pipeline,
+    implicit_startup_source_node_ids, stdout_is_proven_nonterminal,
 };
 
 pub struct ExtractExecutionSemanticsPass;
@@ -34,6 +34,7 @@ fn collect_execution_semantics_mutations(ctx: &RunnerContext) -> Vec<PendingMuta
         .into_iter()
         .filter_map(|record| {
             project_execution_semantics_mutation(
+                ctx,
                 record,
                 implicit_startup_sources.contains(record.source_node_id()),
                 ctx.request()
@@ -48,13 +49,19 @@ fn collect_execution_semantics_mutations(ctx: &RunnerContext) -> Vec<PendingMuta
 }
 
 fn project_execution_semantics_mutation(
+    ctx: &RunnerContext,
     record: crate::support::ExecutionResolveRecordRef<'_>,
     has_implicit_startup_config: bool,
     current_environment: &[caushell_types::ShellEnvironmentSnapshot],
 ) -> Option<PendingMutation> {
     let (name, bound) = match record.result() {
         ResolveInvocationArtifactResult::Resolved(resolved) => {
-            (&resolved.normalized_command_name, &resolved.bound)
+            (resolved.normalized_command_name.as_str(), &resolved.bound)
+        }
+        ResolveInvocationArtifactResult::NoProfile {
+            approval_network_effects: Some(bound), ..
+        } => {
+            (bound.command_name.as_str(), bound.as_ref())
         }
         ResolveInvocationArtifactResult::SelectionError {
             normalized_command_name,
@@ -71,33 +78,28 @@ fn project_execution_semantics_mutation(
                 )
             }) =>
         {
-            (normalized_command_name, bound)
+            (normalized_command_name.as_str(), bound)
         }
         _ => return None,
     };
 
-    let stdout_is_piped = !bound.operation_semantics_unresolved
+    let stdout_is_nonterminal = !bound.operation_semantics_unresolved
         && bound.effects.iter().any(|effect| {
             effect
                 .interactive_escape_surface
                 .as_ref()
                 .is_some_and(|surface| surface.requires_stdout_tty)
         })
-        && record.variable_frame().is_none()
-        && record.command().is_some_and(|command| {
-            stdout_is_direct_pipeline(record.parsed_scope(), record.command_index(), command)
-        });
+        && stdout_is_proven_nonterminal(ctx, record);
     let mut semantics =
-        execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_piped);
+        execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_nonterminal);
     if bound.effects.iter().any(|e| {
         !e.resource_unless_modifiers.is_empty() || !e.resource_environment_absent.is_empty()
     }) {
-        let prefix = record
-            .command()
-            .map(|command| {
-                caushell_profile::materialize_prefix_environment(command, record.bindings())
-            })
-            .unwrap_or_default();
+        let environment = record.command().map_or_else(
+            || crate::support::ExecutionEnvironment::inherited(record.bindings()),
+            |command| crate::support::ExecutionEnvironment::for_command(record.bindings(), command),
+        );
         semantics.state_operations.clear();
         for effect in &bound.effects {
             let Some(mut operation) = effect.state_operation else {
@@ -105,12 +107,10 @@ fn project_execution_semantics_mutation(
             };
             let blocked = effect.resource_unless_modifiers.iter().any(|name| bound.applied_modifiers.iter().any(|m| m.as_str() == name))
                 || effect.resource_environment_absent.iter().any(|name| {
-                    if !prefix.iter().any(|(n, _)| n == name) && !current_environment.iter().any(|entry| entry.name == *name) {
+                    if environment.prefix_value(name).is_none() && !current_environment.iter().any(|entry| entry.name == *name) {
                         return true;
                     }
-                    let value = prefix.iter().rev().find(|(n, _)| n == name)
-                        .map(|(_, v)| caushell_profile::EnvironmentValueRef::Present(v))
-                        .unwrap_or_else(|| record.bindings().environment_value(name));
+                    let value = environment.value(name);
                     !matches!(value, caushell_profile::EnvironmentValueRef::Absent)
                         && !matches!(value, caushell_profile::EnvironmentValueRef::Present(caushell_profile::SessionValue::ExactScalar(s)) if s.is_empty())
                 });
@@ -134,7 +134,7 @@ fn execution_semantics_for_bound(
     normalized_command_name: &str,
     invocation: &BoundInvocation,
     has_implicit_startup_config: bool,
-    stdout_is_piped: bool,
+    stdout_is_nonterminal: bool,
 ) -> ExecutionSemantics {
     let mut semantics =
         ExecutionSemantics::new(normalized_command_name, invocation.form_id.as_str());
@@ -220,7 +220,7 @@ fn execution_semantics_for_bound(
         .effects
         .iter()
         .filter_map(|effect| effect.interactive_escape_surface.as_ref())
-        .find(|surface| !(surface.requires_stdout_tty && stdout_is_piped))
+        .find(|surface| !(surface.requires_stdout_tty && stdout_is_nonterminal))
     {
         semantics = semantics.opening_interactive_escape_surface(
             map_interactive_escape_surface_kind(surface.kind),

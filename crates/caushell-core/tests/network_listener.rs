@@ -85,6 +85,29 @@ fn numeric_loopback_only_is_exempt() {
 }
 
 #[test]
+fn local_proxy_retains_remote_access_control_independently_of_listener_scope() {
+    for command in [
+        "gost -L socks5://127.0.0.1:1180",
+        "nohup /workspace/project/gost -L socks5://127.0.0.1:1180 >/dev/null 2>&1 &",
+    ] {
+        let response = check(request(command), Decision::NeedApproval);
+        assert!(matches!(
+            listener(&response),
+            NetworkListener::Internet { scope: NetworkListenScope::Loopback, port: Some(port), .. }
+                if port == "1180"
+        ));
+        let proposals = &response.decision_trace.decision_proposals;
+        assert!(proposals.iter().any(|p| p.rule_id == RuleId::StateControl));
+        assert!(!proposals.iter().any(|p| p.rule_id == RuleId::NetworkListenerExposure));
+    }
+
+    let outside = ShellQueryCore::new().check(request("/outside/gost -V"));
+    assert_eq!(outside.decision, Decision::NeedApproval);
+    assert!(outside.decision_trace.decision_proposals.iter()
+        .any(|p| p.rule_id == RuleId::OutsideWorkspaceScriptSource));
+}
+
+#[test]
 fn external_wildcard_lan_and_unknown_names_need_approval() {
     for host in [
         "0.0.0.0",

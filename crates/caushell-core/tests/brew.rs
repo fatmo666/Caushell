@@ -512,7 +512,14 @@ fn explicit_cache_override_is_checked_but_default_cache_remains_incidental() {
 #[test]
 fn unknown_environment_is_not_fabricated_as_an_absent_cache_override() {
     let mut req = request("brew info curl");
-    req.shell_state_before = ShellStateSnapshot::new("/tmp/project");
+    // Isolate cache uncertainty from the independently checked config search.
+    req.shell_state_before = ShellStateSnapshot::new("/tmp/project")
+        .with_environment_observation("XDG_CONFIG_HOME", ShellEnvironmentValue::Absent)
+        .with_environment_observation("HOMEBREW_XDG_CONFIG_HOME", ShellEnvironmentValue::Absent)
+        .with_environment_observation(
+            "HOME",
+            ShellEnvironmentValue::Present { value: "/home/alice".into() },
+        );
     let r = ShellQueryCore::new().check(req);
     assert_eq!(r.decision, Decision::NeedApproval);
     assert!(proposed(&r, RuleId::OutsideWorkspaceMutation));

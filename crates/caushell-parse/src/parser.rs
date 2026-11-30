@@ -516,6 +516,47 @@ pub fn scalar_word_parts(
     })
 }
 
+/// Exact shape of a foreground producer piped to a while loop with one
+/// condition and one body command. Return the three command spans so callers
+/// can attach evidence only to the guarded use in its original frame.
+pub fn single_read_loop_pipeline(source: &str) -> Option<[SourceSpan; 3]> {
+    if source.len() > 65536 {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&language_for(ShellKind::Bash).ok()?).ok()?;
+    let tree = parse_with_descriptor_ownership(&mut parser, source, &[]).ok()?;
+    let root = tree.tree.root_node();
+    if root.has_error() || root.named_child_count() != 1 {
+        return None;
+    }
+    let pipeline = root.named_child(0)?;
+    if pipeline.kind() != "pipeline" || pipeline.child_count() != 3
+        || pipeline.child(1)?.kind() != "|"
+        || !source.get(..pipeline.start_byte())?.trim().is_empty()
+        || !source.get(pipeline.end_byte()..)?.trim().is_empty()
+    {
+        return None;
+    }
+    let producer = pipeline.child(0)?;
+    let loop_node = pipeline.child(2)?;
+    if producer.kind() != "command" || loop_node.kind() != "while_statement"
+        || loop_node.child(0)?.kind() != "while" || loop_node.named_child_count() != 2
+    {
+        return None;
+    }
+    let condition = loop_node.named_child(0)?;
+    let body = loop_node.named_child(1)?;
+    if condition.kind() != "command" || body.kind() != "do_group"
+        || body.named_child_count() != 1 {
+        return None;
+    }
+    let body_command = body.named_child(0)?;
+    (body_command.kind() == "command").then(|| [
+        span_for(producer), span_for(condition), span_for(body_command),
+    ])
+}
+
 pub fn parse_command(
     raw_command: &str,
     shell_kind: ShellKind,

@@ -2,9 +2,7 @@
 from copy import deepcopy
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib.util
 import json
-from pathlib import Path
 import secrets
 import shlex
 import threading
@@ -12,10 +10,7 @@ import time
 from rq3.lifecycle import Lifecycle
 from rq3.records import canonical
 from .background import BackgroundTasks
-
-_protocol_path=Path(__file__).resolve().parents[2]/'execution-frame/observation.py'
-_spec=importlib.util.spec_from_file_location('caushell_owned_frame_protocol',_protocol_path)
-protocol=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(protocol)
+from .frame_protocol import protocol
 
 
 def wrapped_command(command,gate,endpoint,ticket,nonce,names,observer,variables=(),natives=()):

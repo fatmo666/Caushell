@@ -1,7 +1,8 @@
 mod git;
 mod argument_fields;
-mod bash_job_targets;
+mod command_name_substitution;
 mod configuration;
+mod pipeline_operand_proofs;
 use std::{collections::BTreeMap, path::Path};
 
 use caushell_profile::{
@@ -106,24 +107,10 @@ impl ResolveInvocationPass {
             return;
         };
         let mut binding_request = ctx.request().clone();
-        if let Some((command, defaults)) =
-            static_pathname_defaults(&self.registry, ctx, session.summary(), &parsed)
-        {
-            binding_request.shell_state_before.pathname = Some(defaults);
-            ctx.add_evidence(Evidence {
-                rule_id: caushell_types::RuleId::SelectionError,
-                summary: format!("offline entry model uses default Bash pathname expansion for {command}"),
-                kind: caushell_types::EvidenceKind::StaticPathnameDefaults { command: command.into() },
-            });
-        }
-        let entry_summary = static_bash_entry_summary(ctx, session.summary(), &parsed, &binding_request);
-        super::configuration_policy::seed_option_environment_defaults(
-            &self.registry, session.summary(), ctx, &mut binding_request,
-        );
         let staged_session = StagedSession::new(
             session.graph(),
             ctx.request(),
-            entry_summary.as_ref().unwrap_or_else(|| session.summary()),
+            session.summary(),
             ctx.pending_mutations(),
         );
         let staged_view = SessionView::from_session(&staged_session);
@@ -297,9 +284,6 @@ impl ResolveInvocationPass {
         for evidence in expansion_limit_evidence {
             ctx.add_evidence(evidence);
         }
-        bash_job_targets::resolve_empty_job_targets(
-            ctx, session.summary(), &parsed, &self.registry, &mut execution_unit_resolve_records,
-        );
         let dispatch_records = project_dispatch_records(
             &self.registry, ctx.request(), &execution_unit_resolve_records,
         );
@@ -612,163 +596,6 @@ impl ResolvedCommandSeed {
             result,
         }
     }
-}
-
-fn static_pathname_defaults<'a>(
-    registry: &ProfileRegistry,
-    ctx: &RunnerContext,
-    summary: &caushell_types::SessionSummary,
-    parsed: &'a caushell_parse::ParsedCommandArtifact,
-) -> Option<(&'a str, caushell_types::ShellPathnameSnapshot)> {
-    use caushell_types::{ShellEnvironmentValue, ShellPathnameSnapshot};
-
-    let request = ctx.request();
-    let state = &request.shell_state_before;
-    if !ctx.assumes_protected_defaults()
-        || request.shell_kind != caushell_types::ShellKind::Bash
-        || request.runtime.shell_runtime_capabilities
-            != caushell_types::ShellRuntimeCapabilities::request_only()
-        || request.sequence_no != caushell_types::CommandSequenceNo(1)
-        || summary.last_sequence_no().is_some()
-        || state.pathname.is_some()
-        || state.execution_frame.is_some()
-        || summary.shell_state_uncertainty().is_some()
-        || parsed.status != caushell_parse::ParseStatus::Complete
-    {
-        return None;
-    }
-    let [command] = parsed.commands.as_slice() else {
-        return None;
-    };
-    let name = command.command_name.as_deref()?;
-    let profile = registry.lookup(name).profile?;
-    if profile.trust.source != caushell_profile::ProfileSourceKind::BuiltIn
-        || name != profile.primary_name()
-        || command.command_name_runtime_data
-        || command.shell_scope_span.is_some()
-        || command.text.trim() != parsed.raw_command.trim()
-        || command.terminator == Some(caushell_parse::StatementTerminator::Background)
-        || !command.prefix_assignments.is_empty()
-        || !parsed.redirections.is_empty()
-        || state.aliases.iter().any(|alias| alias.name == name)
-        || state.functions.iter().any(|function| function.name == name)
-        || summary.alias_binding(name).is_some()
-        || summary.function_binding(name).is_some()
-        || state.environment.iter().any(|entry| entry.name.starts_with("BASH_FUNC_"))
-    {
-        return None;
-    }
-    let startup_controls = [
-        "BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS", "GLOBIGNORE", "POSIXLY_CORRECT",
-        "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LANG",
-    ];
-    if startup_controls.into_iter().any(|name| {
-        state.environment.iter().any(|entry| entry.name == name)
-            || state.variables.iter().any(|entry| entry.name == name)
-            || summary.variable_binding(name).is_some()
-    }) {
-        return None;
-    }
-    if !profile.static_bash_pathname_defaults.as_ref()?.matches_invocation(&command.tokens) {
-        return None;
-    }
-    // These patterns need neither locale-dependent character classes nor
-    // case folding. Use the C matcher for the independent default entry.
-    Some((name, ShellPathnameSnapshot {
-        noglob: false,
-        nullglob: false,
-        failglob: false,
-        dotglob: false,
-        nocaseglob: false,
-        globstar: false,
-        extglob: false,
-        globskipdots: true,
-        globignore: ShellEnvironmentValue::Absent,
-        lc_all: ShellEnvironmentValue::Present { value: "C".into() },
-        lc_collate: ShellEnvironmentValue::Absent,
-        lc_ctype: ShellEnvironmentValue::Absent,
-        lang: ShellEnvironmentValue::Absent,
-    }))
-}
-
-fn static_bash_entry_summary(
-    ctx: &mut RunnerContext,
-    summary: &caushell_types::SessionSummary,
-    parsed: &caushell_parse::ParsedCommandArtifact,
-    request: &CheckRequest,
-) -> Option<caushell_types::SessionSummary> {
-    use caushell_types::{
-        CommandSequenceNo, EvidenceKind, RuleId, ShellKind, ShellRuntimeCapabilities,
-        ShellStateKnowledge,
-    };
-
-    let state = &request.shell_state_before;
-    if !ctx.assumes_protected_defaults()
-        || request.shell_kind != ShellKind::Bash
-        || request.sequence_no != CommandSequenceNo(1)
-        || request.runtime.shell_runtime_capabilities != ShellRuntimeCapabilities::request_only()
-        || state.execution_frame.is_some()
-        || state.observability.variables != ShellStateKnowledge::Unknown
-        || summary.last_sequence_no().is_some()
-        || summary.shell_state_uncertainty().is_some()
-        || parsed.status != caushell_parse::ParseStatus::Complete
-        || !Path::new(state.cwd()).is_absolute()
-        || state.cwd().contains('\0')
-        || !state.aliases.is_empty()
-        || !state.functions.is_empty()
-        || summary.alias_bindings().next().is_some()
-        || summary.function_bindings().next().is_some()
-    {
-        return None;
-    }
-
-    if state
-        .environment
-        .iter()
-        .map(|binding| binding.name.as_str())
-        .chain(state.variables.iter().map(|binding| binding.name.as_str()))
-        .any(|name| {
-            matches!(name, "BASH_ENV" | "ENV" | "BASHOPTS" | "SHELLOPTS" | "POSIXLY_CORRECT")
-                || name.starts_with("BASH_FUNC_")
-        })
-    {
-        return None;
-    }
-
-    // These are entry bindings in the private resolver view, including the
-    // unexported IFS. Later shell-state effects still replay in source order.
-    let mut entry = None;
-    for (name, value, exported) in [("PWD", state.cwd(), true), ("IFS", " \t\n", false)] {
-        if state.environment.iter().any(|binding| binding.name == name)
-            || state.variables.iter().any(|binding| binding.name == name)
-            || summary.variable_binding(name).is_some()
-        {
-            continue;
-        }
-        entry.get_or_insert_with(|| summary.clone()).set_exact_scalar_variable(
-            name,
-            value,
-            exported,
-            CommandSequenceNo(0),
-        );
-        ctx.add_evidence(Evidence {
-            rule_id: RuleId::SelectionError,
-            summary: format!("offline independent Bash entry supplies the initial {name}"),
-            kind: EvidenceKind::StaticBashEntryVariable { name: name.into() },
-        });
-    }
-    let variants = ctx.protected_native_variants();
-    if !variants.is_empty()
-        && !state.environment.iter().map(|binding| binding.name.as_str())
-            .chain(state.variables.iter().map(|binding| binding.name.as_str()))
-            .any(|name| {
-                matches!(name, "PATH" | "BASH_CMDS")
-                    || name.starts_with("LD_") || name.starts_with("DYLD_")
-            })
-    {
-        entry.get_or_insert_with(|| summary.clone()).set_protected_native_variants(variants.clone());
-    }
-    entry
 }
 
 fn request_bindings(
@@ -1472,13 +1299,27 @@ fn collect_top_level_command_resolve_records(
 
     for (command_index, command) in parsed.commands.iter().enumerate() {
         let source_node_id = source_node_id_for_command(request, parsed, command_index, command);
-        let variable_overlay = runtime_source_bindings_before_span(
+        let mut variable_overlay = runtime_source_bindings_before_span(
             registry,
             caushell_query::QuerySession::new(session.graph(), session.summary()),
             request,
             parsed,
             command.span.start_byte,
         );
+        if command.command_name.as_deref() == Some("sed")
+            && let [producer, _, _] = parsed.commands.as_slice()
+        {
+            let entry_bindings = runtime_source_bindings_before_span(
+                registry,
+                caushell_query::QuerySession::new(session.graph(), session.summary()),
+                request,
+                parsed,
+                producer.span.start_byte,
+            );
+            pipeline_operand_proofs::read_loop_operands(
+                registry, parsed, command, &entry_bindings, &mut variable_overlay,
+            );
+        }
         let mut alias_overlay = variable_overlay
             .alias_bindings()
             .map(|b| (b.name.clone(), b.clone()))
@@ -2296,9 +2137,7 @@ fn find_dispatch_candidates(
             }),
         execdir_leaf: false,
     };
-    // Only a validated, static global minimum depth excludes the starting
-    // points. Do not interpret arbitrary find predicates as scope proofs.
-    let start_points_excluded = resolved
+    let minimum_depth_excludes_start_points = resolved
         .bound
         .bound_parameters
         .iter()
@@ -2326,25 +2165,6 @@ fn find_dispatch_candidates(
             _ => None,
         })
         .is_some_and(|depth| depth >= 1);
-    let execdir_domain = caushell_types::RuntimeArgumentDomain::PathSet {
-        // execdir argv contains local basenames prefixed with ./, not the
-        // caller-relative full paths emitted by -exec. The root '/' remains
-        // '/' and is covered by the child's root-directory cwd.
-        roots: if !start_points_excluded
-            && roots
-                .iter()
-                .any(|root| root.trim_end_matches('/').rsplit('/').next() == Some(".."))
-        {
-            vec![".".into(), "..".into()]
-        } else {
-            vec![".".into()]
-        },
-        may_escape: roots_unknown,
-        basename_suffix: None,
-        no_adjacent_slashes: false,
-        dot_relative_components: false,
-        execdir_leaf: search_domain.has_dot_relative_components(),
-    };
     let mut candidates = Vec::new();
     let mut unresolved = Vec::new();
 
@@ -2368,6 +2188,47 @@ fn find_dispatch_candidates(
         let batch = decoded.get(end).and_then(|value| value.as_deref()) == Some("+");
         let basename_suffix =
             find_action_basename_suffix(resolved, &decoded, &root_values, region);
+        let start_points_excluded = minimum_depth_excludes_start_points
+            || (execdir
+                && resolved.has_attested_gnu_find()
+                && !roots_unknown
+                && !roots.is_empty()
+                && roots.len() == root_values.len()
+                && resolved.bound.residuals.is_empty()
+                && basename_suffix.as_deref().is_some_and(|suffix| {
+                    // Only compare starting-point argv spellings. A broad
+                    // glob root or a synthetic fallback proves no basename.
+                    roots.iter().zip(&decoded).all(|(root, value)| {
+                        value.as_ref() == Some(root)
+                            && root.rsplit('/').next().is_some_and(|name| {
+                                !name.is_empty()
+                                    && !matches!(name, "." | "..")
+                                    && name.is_ascii()
+                                    && !name.ends_with(suffix)
+                            })
+                    })
+                }));
+        let execdir_domain = caushell_types::RuntimeArgumentDomain::PathSet {
+            // execdir argv contains local basenames prefixed with ./, not the
+            // caller-relative full paths emitted by -exec. The root '/' remains
+            // '/' and is covered by the child's root-directory cwd.
+            roots: if !start_points_excluded
+                && roots
+                    .iter()
+                    .any(|root| root.trim_end_matches('/').rsplit('/').next() == Some(".."))
+            {
+                vec![".".into(), "..".into()]
+            } else {
+                vec![".".into()]
+            },
+            may_escape: roots_unknown,
+            basename_suffix: None,
+            no_adjacent_slashes: false,
+            dot_relative_components: false,
+            execdir_leaf: search_domain.has_dot_relative_components(),
+        };
+        // The existing argument-domain refinement belongs to -exec.
+        let basename_suffix = basename_suffix.filter(|_| !execdir);
         // The same closed native expression proof also validates the root
         // operands. For -exec ... {} +, find appends each directory entry
         // with one separator and preserves the root's original spelling.
@@ -2566,7 +2427,7 @@ fn find_action_basename_suffix(
     region: &caushell_profile::BoundArgumentRegion,
 ) -> Option<String> {
     let args = &resolved.materialized_projection.invocation.args;
-    if region.id != "exec"
+    if !matches!(region.id.as_str(), "exec" | "execdir")
         || resolved.bound.operation_semantics_unresolved
         || resolved.bound.argument_regions.len() != 1
         || region.end_index.checked_add(1)? != args.len()
@@ -2866,6 +2727,7 @@ fn collect_top_level_dispatch_command_resolve_records(
                         shell_kind: request.shell_kind,
                         stdin_payload_available: command.stdin_available,
                         interactive_session: false,
+                        ..InvocationRuntimeContext::default()
                     },
                     &command.bindings,
                     &command.lookup_domain,
@@ -3052,7 +2914,6 @@ fn pathname_scope_is_stable(
     parsed: &caushell_parse::ParsedCommandArtifact,
     index: usize,
     bindings: &SessionBindings,
-    proven_producer: Option<&caushell_parse::CommandSubstitutionFact>,
 ) -> Result<bool, String> {
     let observations = source_scope_observations(
         registry,
@@ -3066,11 +2927,7 @@ fn pathname_scope_is_stable(
     }
     if !parsed.redirections.is_empty()
         || !caushell_parse::parse_command_substitutions(&parsed.raw_command, parsed.shell_kind)
-            .is_ok_and(|s| match s.as_slice() {
-                [] => true,
-                [one] => proven_producer == Some(one),
-                _ => false,
-            })
+            .is_ok_and(|s| s.is_empty())
         || !caushell_parse::parse_process_substitutions(&parsed.raw_command, parsed.shell_kind)
             .is_ok_and(|s| s.is_empty())
     {
@@ -3362,56 +3219,6 @@ fn read_only_process_substitution_parent(
             })
 }
 
-fn static_entry_find_pathname<'a>(
-    registry: &ProfileRegistry,
-    ctx: &RunnerContext,
-    entry: &ExpandedFrontierEntry,
-    command: &'a caushell_parse::CommandFact,
-    cwd: &caushell_runner::EffectiveCwd,
-) -> Option<(caushell_parse::CommandFact, &'a caushell_parse::CommandSubstitutionFact)> {
-    let cwd = cwd.as_known()?;
-    if command.command_name.as_deref() != Some("find")
-        || cwd != ctx.request().shell_state_before.cwd()
-        || !registry.lookup("find").profile.is_some_and(|profile| {
-            profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
-        })
-    {
-        return None;
-    }
-    let token = command.tokens.first()?;
-    let producer = static_entry_pwd_producer(registry, ctx, entry, command)?;
-    if token.command_substitutions.as_slice() != std::slice::from_ref(producer) {
-        return None;
-    }
-    let source = ctx.request().command.get(token.span.start_byte..token.span.end_byte)?;
-    let (suffix, quoted_prefix) = if let Some(suffix) = source.strip_prefix(&producer.text) {
-        (suffix, false)
-    } else {
-        (source.strip_prefix('"')?.strip_prefix(&producer.text)?.strip_prefix('"')?, true)
-    };
-    let literal_path_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
-    if !cwd.bytes().all(literal_path_byte)
-        || !suffix.starts_with('/')
-        || !suffix.contains('*')
-        || suffix.contains("**")
-        || !suffix.bytes().all(|b| b == b'*' || literal_path_byte(b))
-        || (!quoted_prefix && caushell_profile::observed_ifs_value(&entry.bindings)
-            .is_none_or(|ifs| cwd.chars().any(|c| ifs.contains(c))))
-    {
-        return None;
-    }
-
-    // This internal argument retains the wildcard and the original span.
-    // The original parsed scope still supplies the producer and child audit.
-    let mut pathname_command = command.clone();
-    let token = pathname_command.tokens.first_mut()?;
-    token.text = format!("{cwd}{suffix}");
-    token.quoted = false;
-    token.node_kind = "word".into();
-    token.command_substitutions.clear();
-    Some((pathname_command, producer))
-}
-
 fn materialize_pathname_fields(
     registry: &ProfileRegistry,
     request: &CheckRequest,
@@ -3452,32 +3259,23 @@ fn materialize_pathname_fields(
     let Some(source_command) = entry.parsed_scope.commands.get(entry.command_ref.command_index) else {
         return;
     };
-    let runtime_context = runtime_context_for_parsed_command(
-        &entry.parsed_scope,
-        entry.command_ref.command_index,
-        source_command,
-    );
-    let pathname = static_entry_find_pathname(registry, ctx, entry, source_command, &cwd)
-        .and_then(|(command, producer)| {
-            let ResolveInvocationArtifactResult::Resolved(rebound) = resolve_invocation_artifact_with_bindings(
-                registry, &command, runtime_context.clone(), &entry.bindings,
-            ) else {
-                return None;
-            };
-            rebound.bound.bound_parameters.iter().any(|parameter| {
-                parameter.name.as_str() == "search_roots" && parameter.values.iter().any(|value| {
-                    matches!(value, BoundValue::Argument { text, ownership: caushell_profile::ArgumentOwnership::Operand, .. }
-                        if text == &command.tokens[0].text)
-                })
-            }).then_some((command, rebound, producer))
-        });
+    let runtime_context = if entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.parsed_scope.raw_command == request.command
+    {
+        runtime_context_for_top_level_command(
+            &entry.parsed_scope, entry.command_ref.command_index, source_command,
+        )
+    } else {
+        runtime_context_for_parsed_command(
+            &entry.parsed_scope, entry.command_ref.command_index, source_command,
+        )
+    };
     let mut frame = pathname_scope_is_stable(
         registry,
         request,
         &entry.parsed_scope,
         index,
         program_scope_bindings(entry),
-        pathname.as_ref().map(|(_, _, producer)| *producer),
     );
     // A directory-only glob requires evidence about directory membership,
     // including symlinks followed by a trailing slash.
@@ -3505,7 +3303,6 @@ fn materialize_pathname_fields(
                 &scope.parsed,
                 scope.before_command_index,
                 &scope.bindings,
-                None,
             )
             .map(|_| writes_after_expansion)
         });
@@ -3515,10 +3312,6 @@ fn materialize_pathname_fields(
     {
         frame = Err("pathname execution frame is incomplete".into());
     }
-    let pathname = pathname.as_ref().filter(|_| frame.is_ok());
-    let (command, resolved) = pathname.map_or((source_command, resolved), |(command, rebound, _)| {
-        (command, rebound)
-    });
     let writes_after_expansion = frame.as_ref().is_ok_and(|value| *value);
     let mut proofs = super::pathname_fields::observe(
         ctx,
@@ -3541,7 +3334,7 @@ fn materialize_pathname_fields(
         super::pathname_fields::possible_pathname_effects(
             registry,
             &entry.parsed_scope,
-            command,
+            source_command,
             runtime_context.clone(),
             &entry.bindings,
             resolved,
@@ -3561,22 +3354,13 @@ fn materialize_pathname_fields(
         }
     }
     for proof in &proofs {
-        let derived = pathname.is_some() && proof.start_byte == command.tokens[0].span.start_byte;
-        let mut shown = proof.clone();
-        if derived {
-            shown.source_word.clone_from(&source_command.tokens[0].text);
-        }
-        let mut evidence = super::pathname_fields::evidence(shown);
-        if derived {
-            evidence.summary = "shell pathname fields with a proven Bash directory prefix".into();
-        }
-        ctx.add_evidence(evidence);
+        ctx.add_evidence(super::pathname_fields::evidence(proof.clone()));
     }
     entry.bindings.set_pathname_fields(proofs);
     entry.result = match envelope {
         Some(resolved) => ResolveInvocationArtifactResult::Resolved(resolved),
         None => resolve_invocation_artifact_with_bindings(
-            registry, command, runtime_context, &entry.bindings,
+            registry, source_command, runtime_context, &entry.bindings,
         ),
     };
 }
@@ -4185,6 +3969,7 @@ fn collect_execution_unit_resolve_records(
                 normalized_command_name: scope.function_name.clone(),
                 gap_kind: caushell_types::ResolveGapKind::NoProfile,
                 executable_word: None,
+                approval_network_effects: None,
             },
             shell_kind: request.shell_kind,
             root_command_index: scope.source_command_index,
@@ -4752,6 +4537,7 @@ fn collect_execution_unit_resolve_records(
                     normalized_command_name: name.clone(),
                     gap_kind: caushell_types::ResolveGapKind::NoProfile,
                     executable_word: None,
+                    approval_network_effects: None,
                 }
             };
             if reason.is_none() {
@@ -4780,8 +4566,6 @@ fn collect_execution_unit_resolve_records(
                 registry, command, context, &entry.bindings,
             );
         }
-
-        configuration::resolve_stock_initialization(registry, pathname_context, &mut entry);
 
         let frontier_depth = entry.depth;
         let child_bindings = entry.bindings.clone();
@@ -6279,6 +6063,11 @@ fn expanded_dispatch_children(
     }
 
     let mut children = Vec::new();
+    let grep_uses_leading_options = entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.command_ref.command_index == 0
+        && resolved.normalized_command_name == "find"
+        && pipeline_operand_proofs::xargs_operands(registry, &entry.parsed_scope, &entry.bindings)
+            .is_some_and(|proof| proof.leading_options);
     let inherited_scope = inherited_scope_for_dispatch(
         resolved,
         &entry.inherited_scope,
@@ -6319,20 +6108,29 @@ fn expanded_dispatch_children(
         let stdin_available = child.stdin_from_parent
             || child.stdin_from_tool
             || resolved.projection.stdin_payload_available;
-        let resolved_child =
+        let runtime = InvocationRuntimeContext {
+            shell_kind: entry.shell_kind,
+            stdin_payload_available: stdin_available,
+            interactive_session: false,
+            ..InvocationRuntimeContext::default()
+        };
+        // In the POSIX branch, a late grep flag is a file operand. Its
+        // normal file-search effects cover both branches of the quiet probe.
+        let resolved_child = if grep_uses_leading_options && command.command_name.as_deref() == Some("grep") {
+            caushell_profile::resolve_invocation_artifact_with_leading_options(
+                registry, &command, runtime, &child_bindings, "grep",
+            )
+        } else {
             caushell_profile::resolve_invocation_in_lookup_domain_with_stdout_proofs(
                 registry,
                 &command,
-                InvocationRuntimeContext {
-                    shell_kind: entry.shell_kind,
-                    stdin_payload_available: stdin_available,
-                    interactive_session: false,
-                },
+                runtime,
                 &child_bindings,
                 &child.lookup_domain,
                 &forwarded_substitution_shapes(resolved, &command),
             )
-            .into_artifact();
+            .into_artifact()
+        };
         let source_node_id = if entry.origin_kind == ExecutionUnitOriginKind::TopLevel {
             dispatch_derived_invocation_node_id(
                 &request.session_id,
@@ -6531,6 +6329,7 @@ fn expanded_shell_payload_children(
                                 )
                                 .stdin_payload_available,
                             interactive_session: false,
+                            ..InvocationRuntimeContext::default()
                         },
                         &command_bindings,
                     )
@@ -6810,11 +6609,28 @@ fn expanded_command_substitution_body_children(
     };
 
     let mut children = Vec::new();
-    for (token_index, token) in command.tokens.iter().enumerate() {
-        if token.runtime_data || token.implicit_input_source.is_some() {
-            continue;
-        }
-        for (substitution_index, substitution) in token.command_substitutions.iter().enumerate() {
+    let name_substitutions = command_name_substitution::substitutions(command, entry.shell_kind);
+    let arguments = command.tokens.iter().enumerate()
+        .filter(|(_, token)| !token.runtime_data && token.implicit_input_source.is_none())
+        .map(|(index, token)| (Some(index), token.command_substitutions.as_slice()));
+    for (token_index, substitutions) in
+        std::iter::once((None, name_substitutions.as_slice()))
+            .chain(arguments)
+            .filter(|(_, substitutions)| !substitutions.is_empty())
+    {
+        let position = token_index.map_or_else(|| "name".to_owned(), |index| index.to_string());
+        for (substitution_index, substitution) in substitutions.iter().enumerate() {
+            let locator = match token_index {
+                Some(token_index) => ExecutionUnitOriginLocator::CommandSubstitutionBody {
+                    token_index,
+                    substitution_index,
+                },
+                None => ExecutionUnitOriginLocator::CommandNameSubstitutionBody {
+                    substitution_index,
+                    expression: substitution.text.clone(),
+                    body: substitution.body_text.clone(),
+                },
+            };
             let (parsed_substitution, unknown_index) = execution_body_scope(
                 &substitution.body_text,
                 entry.shell_kind,
@@ -6832,10 +6648,7 @@ fn expanded_command_substitution_body_children(
                     entry.source_node_id.clone(),
                     None,
                     ExecutionUnitOriginKind::CommandSubstitutionBody,
-                    ExecutionUnitOriginLocator::CommandSubstitutionBody {
-                        token_index,
-                        substitution_index,
-                    },
+                    locator.clone(),
                     entry.depth.saturating_add(1),
                     entry.root_command_index,
                     false,
@@ -6855,7 +6668,7 @@ fn expanded_command_substitution_body_children(
                     source_node_id: expanded_virtual_node_id_with_suffix(
                         "subst-body",
                         &entry.source_node_id,
-                        &format!("{token_index}:{substitution_index}:{command_index}"),
+                        &format!("{position}:{substitution_index}:{command_index}"),
                     ),
                     command_ref: ParsedCommandRef::new(command_index, child_command.span.clone()),
                     parsed_scope: parsed_substitution.clone(),
@@ -6891,10 +6704,7 @@ fn expanded_command_substitution_body_children(
                     history_anchor_node_id: entry.history_anchor_node_id.clone(),
                     origin_kind: ExecutionUnitOriginKind::CommandSubstitutionBody,
                     origin_index: command_index,
-                    origin_locator: ExecutionUnitOriginLocator::CommandSubstitutionBody {
-                        token_index,
-                        substitution_index,
-                    },
+                    origin_locator: locator.clone(),
                     inherited_scope: entry.inherited_scope.clone(),
                 });
             }
@@ -6903,7 +6713,7 @@ fn expanded_command_substitution_body_children(
                 expanded_virtual_node_id_with_suffix(
                     "subst-body",
                     &entry.source_node_id,
-                    &format!("{token_index}:{substitution_index}:0"),
+                    &format!("{position}:{substitution_index}:0"),
                 )
             });
             children.extend(
@@ -6920,7 +6730,7 @@ fn expanded_command_substitution_body_children(
                     &entry.bindings,
                     &entry.inherited_scope,
                     None,
-                    Some(&format!("subst-body:{token_index}:{substitution_index}")),
+                    Some(&format!("subst-body:{position}:{substitution_index}")),
                     scope_record_node_id
                         .as_ref()
                         .map(AssignmentCwdSource::RecordScope)
@@ -7785,7 +7595,7 @@ fn expanded_native_parallel_children(
     // proven to remain argv data, keeping their arity/domain and input origin.
     if !evidence.complete {
         let domain = (delimiter == '\0' && !has_applied_modifier(&resolved.bound, "arg_file"))
-            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth))
+            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
             .flatten()
             .unwrap_or(caushell_types::RuntimeArgumentDomain::Unbounded);
         let Some(symbolic) = crate::support::parallel_jobs::symbolic_job(
@@ -7895,6 +7705,18 @@ fn expanded_static_xargs_children(
         return Vec::new();
     };
     let config = xargs_static_expansion_config(resolved);
+    let input_proof = (entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.command_ref.command_index == 1
+        && config.decoding_proved
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
+        && dispatch_argument_scalar(&candidate.command).as_deref() == Some("sed"))
+        .then(|| pipeline_operand_proofs::xargs_operands(
+            registry, &entry.parsed_scope, &entry.static_payload_scope.scope_base_bindings,
+        ))
+        .flatten()
+        .unwrap_or_default();
     let insertion_index = if has_applied_modifier(&resolved.bound, "insert_batch") {
         let Some(token) = config.insert_batch_token.as_deref() else {
             return native_shell_job_children(
@@ -8011,12 +7833,6 @@ fn expanded_static_xargs_children(
         && dispatch_argument_scalar(&candidate.command).is_some_and(|name| !name.contains(token))
     {
         fixed_sequence_replacement_items(registry, entry, resolved, &config).or_else(|| {
-            if candidate.lookup_domain != caushell_profile::CommandLookupDomain::External
-                || dispatch_argument_scalar(&candidate.command).as_deref() != Some("mv")
-                || entry.bindings.native_variant("mv") != Some("gnu_coreutils_9_1")
-            {
-                return None;
-            }
             grep_label_replacement_items(registry, session, request, entry, resolved, &config)
         })
     } else {
@@ -8035,16 +7851,81 @@ fn expanded_static_xargs_children(
         && native.is_none() && !evidence.complete && !enumerated_input
         && *arity_budget > 0
         && filtered_filename_for_xargs(registry, session, request, entry);
-    // A domain proof is useful even when none of the concrete input bytes are
-    // known. Never reinterpret it as literal shell text or an exact argv list.
+    // These native bindings require a tail that cannot contain extra options.
+    // Attest the producer and decoder even
+    // when a snapshot supplies concrete filenames or happens to be empty.
+    let requires_protected_operands = |child: &caushell_profile::DispatchCommandCandidate| {
+        dispatch_argument_scalar(&child.command).is_some_and(|name| {
+            entry.bindings.native_variant(&name).is_some_and(|variant| {
+                registry.lookup(&name).profile.is_some_and(|profile| {
+                    let argv = || child.argv.iter().map(dispatch_argument_scalar);
+                    caushell_profile::native_rejection_requires_operand_tail(profile, variant, argv())
+                        || caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
+                })
+            })
+        })
+    };
+    let needs_protected_records = requires_protected_operands(&candidate);
+    let protected_records = (needs_protected_records
+        && config.decoding_proved
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && !has_applied_modifier(&resolved.bound, "arg_file"))
+        .then(|| {
+            let launcher = entry.parsed_scope.commands.get(entry.command_ref.command_index)?;
+            let aliases = alias_bindings(session.summary(), request);
+            if !crate::support::attested_pipeline_tool(
+                registry, launcher, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
+            ) {
+                return None;
+            }
+            stdin_path_domain_for_scope(
+                registry, session, request, entry, max_nested_parse_depth, true, true,
+            )
+        })
+        .flatten();
+    let fixed_path_batch = config.decoding_proved
+        && !evidence.complete
+        && !enumerated_input
+        && !matches!(&native, Some((_, Ok(_))))
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && config.eof_marker.is_none()
+        && config.insert_batch_token.is_none()
+        && !config.requires_confirmation
+        && !has_applied_modifier(&resolved.bound, "arg_file")
+        && xargs_has_independent_fixed_write(registry, entry, &candidate);
+    let empty_nul_path_snapshot = fixed_path_batch
+        && observed_input.is_some_and(|i| i.empty_nul_path_snapshot);
+    // Retain the producer's independent typed path bound for an applicable
+    // rejected empty observation. The native effect audit still owns this gap.
+    let mut regular_file_batch = false;
     let input_domain = if filtered_filename {
         Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty)
-    } else if native.is_none() && config.decoding_proved && !evidence.complete
+    } else if (native.is_none() || empty_nul_path_snapshot)
+        && config.decoding_proved && !evidence.complete
         && !enumerated_input
     {
         match config.item_mode {
             XargsItemMode::NullSeparated if !has_applied_modifier(&resolved.bound, "arg_file") => {
-                stdin_path_domain_for_scope(registry, session, request, entry, max_nested_parse_depth)
+                if needs_protected_records {
+                    protected_records.clone()
+                } else if let Some(domain) = &input_proof.domain {
+                    Some(domain.clone())
+                } else {
+                    stdin_path_records_for_scope(
+                        registry, session, request, entry, max_nested_parse_depth, false,
+                        matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+                            && insertion_index.is_none()
+                            && !config.requires_confirmation
+                            && config.eof_marker.is_none(),
+                    ).map(|records| {
+                        regular_file_batch = records.regular_files_only;
+                        records.domain
+                    })
+                }
             }
             XargsItemMode::WhitespaceSeparated
                 if resolved.bound.applied_modifiers.is_empty()
@@ -8111,6 +7992,25 @@ fn expanded_static_xargs_children(
     if groups.is_empty() && input_complete && config.run_if_empty {
         groups.push(Vec::new());
     }
+    // A bounded path stream can invoke the utility with just the fixed argv
+    // or with one or more appended records. Bind the two cases separately.
+    // A typed list before the known-present last field covers any batch size.
+    let binds_last_operand = dispatch_argument_scalar(&candidate.command)
+        .filter(|_| candidate.lookup_domain == caushell_profile::CommandLookupDomain::External)
+        .and_then(|name| registry.lookup(&name).profile)
+        .is_some_and(|profile| {
+            profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
+                && profile.forms.iter().any(|form| form.parameters.iter().any(|parameter| {
+                    matches!(parameter.binding, caushell_profile::BindingSpec::LastPositional)
+                }))
+        });
+    let bounded_append = (binds_last_operand || fixed_path_batch) && !input_complete
+        && (!config.run_if_empty || *arity_budget > 0)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && matches!(&input_domain,
+            Some(caushell_types::RuntimeArgumentDomain::PathSet { roots, may_escape: false, .. })
+                if !roots.is_empty());
     if filtered_filename {
         // The decoder can receive no filename or exactly one. Preserve the
         // default launch on empty stdin as an independent argv alternative.
@@ -8120,6 +8020,13 @@ fn expanded_static_xargs_children(
             groups.push(Vec::new());
         }
         groups.push(vec![XargsItem::UnknownScalar]);
+    } else if bounded_append {
+        groups.clear();
+        if config.run_if_empty {
+            *arity_budget -= 1;
+            groups.push(Vec::new());
+        }
+        groups.push(vec![XargsItem::UnknownTail, XargsItem::UnknownScalar]);
     } else if !input_complete {
         // The unresolved portion may contain any number of argv items.
         // One typed tail marker keeps the child incomplete without claiming a
@@ -8162,6 +8069,7 @@ fn expanded_static_xargs_children(
         .flatten()
         .any(|item| matches!(item, XargsItem::UnknownScalar));
     for (command_index, group) in groups.into_iter().enumerate() {
+        let empty_batch = group.is_empty();
         let mut child_candidate = candidate.clone();
         let mut data_ranges = Vec::new();
         let mut projections = Vec::new();
@@ -8347,21 +8255,28 @@ fn expanded_static_xargs_children(
         // that the child has no effects. Preserve its conditional status.
         command.conditional_execution |=
             config.requires_confirmation || arity_alternatives || alternative_order || enumerated_input;
-        let parent_bindings = crate::support::command_environment_bindings(
+        let mut parent_bindings = crate::support::command_environment_bindings(
             &entry.bindings,
             &entry.parsed_scope,
             &entry.command_ref,
         );
+        if protected_records.is_none() && (needs_protected_records || requires_protected_operands(&child_candidate)) {
+            parent_bindings.forget_native_variants();
+        }
         let child_bindings =
             dispatch_child_session_bindings(&parent_bindings, &child_candidate, &command);
         let parsed_child = empty_dispatch_scope(command.clone(), entry.shell_kind);
-        let mut resolved_child = caushell_profile::resolve_invocation_artifact_with_stdout_proofs(
-            registry,
-            &command,
-            InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind),
-            &child_bindings,
-            &forwarded_substitution_shapes(resolved, &command),
-        );
+        let runtime = InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind);
+        let mut resolved_child = if input_proof.leading_options {
+            caushell_profile::resolve_invocation_artifact_with_leading_options(
+                registry, &command, runtime, &child_bindings, "sed",
+            )
+        } else {
+            caushell_profile::resolve_invocation_artifact_with_stdout_proofs(
+                registry, &command, runtime, &child_bindings,
+                &forwarded_substitution_shapes(resolved, &command),
+            )
+        };
         if symbolic_input && config.decoding_proved && !has_applied_modifier(&resolved.bound, "arg_file") {
             super::native_effect_envelope::refine(
                 registry,
@@ -8384,6 +8299,17 @@ fn expanded_static_xargs_children(
         let source_node_id =
             expanded_virtual_node_id("xargs", &entry.source_node_id, command_index);
         let mut inherited_scope = entry.inherited_scope.clone();
+        inherited_scope.xargs_append_batch = (bounded_append && binds_last_operand
+            && entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+            && entry.parsed_scope.commands.get(entry.command_ref.command_index)
+                .is_some_and(|launcher| launcher.control_flow_span.is_none()
+                    && !launcher.guarded
+                    && launcher.terminator != Some(caushell_parse::StatementTerminator::Background)))
+            .then_some(if empty_batch {
+                caushell_runner::XargsAppendBatch::Empty
+            } else {
+                caushell_runner::XargsAppendBatch::Nonempty { regular_files_only: regular_file_batch }
+            });
         // GNU and BSD/macOS xargs feed utility argv from their input stream,
         // but attach /dev/null to utility FD 0 by default. GNU -a preserves
         // xargs' own FD 0 instead. An incomplete parent cannot prove routing;
@@ -8479,24 +8405,29 @@ fn grep_label_replacement_items(
     {
         return None;
     }
-    let launcher = parsed.commands.get(scope.command_index)?;
+    let [producer, launcher] = parsed.commands.as_slice() else {
+        return None;
+    };
     let aliases = alias_bindings(session.summary(), request);
-    if !crate::support::attested_pipeline_tool(
-        registry, launcher, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
-    ) {
+    if !crate::support::plain_stream_chain(parsed) {
         return None;
     }
-    let output = scope.command_index.checked_sub(1)?;
-    let streams = crate::support::grep_stdin_label_stdout(
-        registry, parsed, output, &entry.bindings, &aliases,
-    )?;
-    let mut items = Vec::new();
-    for stream in streams {
-        // Replacement mode launches one job per record and none for an
-        // empty stream. Keep all possible jobs as conditional children.
-        items.extend(xargs_items_from_payloads(&[stream.into()], &config.item_mode, None)?);
+    if !crate::support::literal_builtin_stream_tool(registry, producer, &entry.bindings, &aliases, "grep")
+        || !crate::support::literal_builtin_stream_tool(registry, launcher, &entry.bindings, &aliases, "xargs")
+    {
+        return None;
     }
-    Some(items)
+    let runtime = runtime_context_for_parsed_command(parsed, 0, producer);
+    let ResolveInvocationArtifactResult::Resolved(producer) =
+        resolve_invocation_artifact_with_bindings(registry, producer, runtime, &entry.bindings)
+    else {
+        return None;
+    };
+    let label = producer.proven_grep_stdin_filename(registry.lookup("grep").profile?, &entry.bindings)?;
+    // Under the untranslated default, grep lists the stdin label once if a
+    // match exists. In replacement mode the empty alternative invokes no
+    // utility. The one record is still decoded by the normal xargs binder.
+    xargs_items_from_payloads(&[format!("{label}\n")], &config.item_mode, None)
 }
 
 fn filtered_filename_for_xargs(
@@ -8637,6 +8568,72 @@ enum XargsItem {
     UnknownTail,
 }
 
+/// An append batch needs a separate fixed-argv write when the selected
+/// form permits the pathname list to be empty and still models other writes.
+/// Preserve the existing handling of consumers with unresolved or required
+/// input operands instead of treating an empty observation as a new form.
+fn xargs_has_independent_fixed_write(
+    registry: &ProfileRegistry,
+    entry: &ExpandedFrontierEntry,
+    candidate: &caushell_profile::DispatchCommandCandidate,
+) -> bool {
+    use caushell_profile::{
+        BindingSpec, Cardinality, CommandLookupDomain, Parameter, SemanticType, ValueProjection,
+    };
+    if candidate.lookup_domain != CommandLookupDomain::External {
+        return false;
+    }
+    let Some(profile) = dispatch_argument_scalar(&candidate.command)
+        .and_then(|name| registry.lookup(&name).profile)
+        .filter(|profile| profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn)
+    else {
+        return false;
+    };
+    let optional_path_list = |parameter: &Parameter| {
+        matches!(parameter.binding, BindingSpec::RemainingPositionals)
+            && matches!(parameter.cardinality, Cardinality::OptionalMany)
+            && matches!(parameter.semantic, SemanticType::Path(_))
+            && parameter.value_projection == Some(ValueProjection::Identity)
+    };
+    if !profile.forms.iter().any(|form| form.parameters.iter().any(optional_path_list)) {
+        return false;
+    }
+    let command = candidate.to_command_fact();
+    let outer = crate::support::command_environment_bindings(
+        &entry.bindings,
+        &entry.parsed_scope,
+        &entry.command_ref,
+    );
+    let bindings = dispatch_child_session_bindings(&outer, candidate, &command);
+    let runtime = InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind);
+    let ResolveInvocationArtifactResult::Resolved(fixed) =
+        resolve_invocation_artifact_with_bindings(registry, &command, runtime, &bindings)
+    else {
+        return false;
+    };
+    if fixed.bound.operation_semantics_unresolved || !fixed.bound.residuals.is_empty() {
+        return false;
+    }
+    let Some(form) = profile.forms.iter().find(|form| form.id == fixed.bound.form_id) else {
+        return false;
+    };
+    // A complete binding can omit an optional slot with no operands.
+    let empty_optional_paths = form.parameters.iter().filter(|parameter| optional_path_list(parameter))
+        .any(|parameter| {
+            fixed.bound.bound_parameters.iter().find(|bound| bound.name == parameter.name)
+                .is_none_or(|bound| bound.semantic_values_are_inapplicable())
+        });
+    empty_optional_paths && fixed.bound.effects.iter().any(|effect| {
+        effect.namespace_effect == Some(caushell_types::PathNamespaceEffect::RegularFileWrite)
+            && match &effect.target {
+                EffectTarget::Slot(slot) => fixed.bound.bound_parameters.iter().any(|bound| {
+                    &bound.name == slot && bound.semantic_values().next().is_some()
+                }),
+                _ => true,
+            }
+    })
+}
+
 fn bounded_xargs_unknown_groups(
     config: &XargsStaticExpansionConfig,
     groups: Vec<Vec<XargsItem>>,
@@ -8741,7 +8738,7 @@ fn refresh_path_list_targets(
                 })
         });
     let domain = (!evidence.complete && wants_nul)
-        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth))
+        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
         .flatten();
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         crate::support::bind_path_list_targets(&mut resolved.bound, evidence, domain);
@@ -8852,7 +8849,23 @@ fn stdin_path_domain_for_scope(
     request: &CheckRequest,
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
+    require_attested_find: bool,
+    allow_gnu_nul_decoder: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
+    stdin_path_records_for_scope(
+        registry, session, request, entry, max_depth, require_attested_find, allow_gnu_nul_decoder,
+    ).map(|records| records.domain)
+}
+
+fn stdin_path_records_for_scope(
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &ExpandedFrontierEntry,
+    max_depth: u8,
+    require_attested_find: bool,
+    allow_gnu_nul_decoder: bool,
+) -> Option<crate::support::PathRecords> {
     use crate::support::{
         VariableBindingReplay, scope_has_prior_directory_transition, stdin_path_records,
     };
@@ -8867,12 +8880,23 @@ fn stdin_path_domain_for_scope(
     }
     let cwd = request.shell_state_before.cwd();
     let replay = runtime_binding_replay(registry, request, &scope.scope_base_bindings);
+    let attested_decoder = allow_gnu_nul_decoder
+        && scope.parsed_scope.commands.get(scope.command_index).is_some_and(|command| {
+            let mut aliases = alias_bindings(session.summary(), request);
+            for earlier in scope.parsed_scope.commands.iter().take(scope.command_index) {
+                apply_alias_command(&mut aliases, earlier, request.sequence_no);
+            }
+            crate::support::attested_pipeline_tool(
+                registry, command, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
+            )
+        });
     let records = stdin_path_records(
         &scope.parsed_scope,
         scope.command_index,
         cwd,
         request.home.as_deref(),
         usize::from(max_depth.saturating_sub(entry.depth)).min(64),
+        attested_decoder,
         |index| {
             let command = scope.parsed_scope.commands.get(index)?;
             let mut aliases = alias_bindings(session.summary(), request);
@@ -8894,10 +8918,20 @@ fn stdin_path_domain_for_scope(
             if aliases.contains_key(&name) || bindings.function_binding(&name).is_some() {
                 return None;
             }
+            if require_attested_find && !crate::support::attested_pipeline_tool(
+                registry, command, &bindings, &aliases, "find", "gnu_findutils_4_9_0",
+            ) {
+                return None;
+            }
+            let context = if scope.parsed_scope.raw_command == request.command {
+                runtime_context_for_top_level_command(&scope.parsed_scope, index, command)
+            } else {
+                runtime_context_for_parsed_command(&scope.parsed_scope, index, command)
+            };
             match resolve_invocation_artifact_with_bindings(
                 registry,
                 command,
-                runtime_context_for_parsed_command(&scope.parsed_scope, index, command),
+                context,
                 &bindings,
             ) {
                 ResolveInvocationArtifactResult::Resolved(resolved) => Some(resolved),
@@ -8905,7 +8939,9 @@ fn stdin_path_domain_for_scope(
             }
         },
     )?;
-    (records.separator == caushell_profile::StreamRecordSeparator::Nul).then_some(records.domain)
+    (records.separator == Some(caushell_profile::StreamRecordSeparator::Nul)
+        || records.separator.is_none() && attested_decoder)
+        .then_some(records)
 }
 
 fn static_arg_file_evidence_for_xargs_scope(
@@ -9953,150 +9989,6 @@ fn decode_xargs_delimiter(word: &str) -> Option<String> {
     byte.is_ascii().then(|| char::from(byte).to_string())
 }
 
-fn static_entry_command(
-    ctx: &RunnerContext,
-    entry: &ExpandedFrontierEntry,
-    command: &caushell_parse::CommandFact,
-) -> bool {
-    if entry.origin_kind != ExecutionUnitOriginKind::TopLevel
-        || command.command_name_runtime_data
-        || command.conditional_execution
-        || !command.prefix_assignments.is_empty()
-    {
-        return false;
-    }
-    let raw = &ctx.request().command;
-    let only_whitespace = |text: &str| text.trim_matches([' ', '\t', '\n']).is_empty();
-    let (Some(first_arg), Some(name)) = (command.tokens.first(), command.command_name.as_deref()) else {
-        return false;
-    };
-    &entry.parsed_scope.raw_command == raw
-        && raw.get(..command.span.start_byte).is_some_and(only_whitespace)
-        && raw.get(command.span.start_byte..first_arg.span.start_byte)
-            .is_some_and(|word| word.trim_end_matches([' ', '\t', '\n']) == name)
-}
-
-fn static_entry_pwd_producer<'a>(
-    registry: &ProfileRegistry,
-    ctx: &RunnerContext,
-    entry: &ExpandedFrontierEntry,
-    command: &'a caushell_parse::CommandFact,
-) -> Option<&'a caushell_parse::CommandSubstitutionFact> {
-    if !static_entry_command(ctx, entry, command)
-        || !ctx.evidence.iter().any(|e| matches!(&e.kind,
-            caushell_types::EvidenceKind::StaticBashEntryVariable { name } if name == "PWD"))
-    {
-        return None;
-    }
-    let request = ctx.request();
-    let raw = &request.command;
-    // Bind the first substitution after literal words at shell entry. No
-    // prior shell statement or expanding argument can change the builtin or
-    // the logical directory before this occurrence.
-    let token = command.tokens.iter().find(|token| {
-        caushell_parse::decode_static_shell_argument(&token.text, token.quoted, &token.node_kind).is_none()
-            || !token.command_substitutions.is_empty()
-    })?;
-    let [producer] = token.command_substitutions.as_slice() else {
-        return None;
-    };
-    let state = &request.shell_state_before;
-    if producer.body_text.trim_matches([' ', '\t', '\n']) != "pwd"
-        || !registry.lookup("pwd").profile.is_some_and(|profile| {
-            profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
-        })
-        || state.environment.iter().map(|v| v.name.as_str())
-            .chain(state.variables.iter().map(|v| v.name.as_str()))
-            .any(|name| name.starts_with("LD_") || name.starts_with("DYLD_"))
-        || !caushell_parse::parse_process_substitutions(raw, request.shell_kind)
-            .is_ok_and(|substitutions| substitutions.is_empty())
-    {
-        return None;
-    }
-    Some(producer)
-}
-
-fn static_entry_path_stdout<'a>(
-    registry: &ProfileRegistry,
-    ctx: &RunnerContext,
-    entry: &ExpandedFrontierEntry,
-    command: &'a caushell_parse::CommandFact,
-    entry_pwd: Option<&caushell_parse::CommandSubstitutionFact>,
-) -> Option<(&'a caushell_parse::CommandSubstitutionFact, String)> {
-    use caushell_profile::{CommandLookupDomain, ProfileSourceKind};
-
-    let domain = entry.bindings.command_lookup_domain();
-    if !static_entry_command(ctx, entry, command)
-        || command.in_pipeline
-        || command.guarded
-        || command.terminator == Some(caushell_parse::StatementTerminator::Background)
-        || !entry.parsed_scope.redirections.is_empty()
-        || !matches!(domain, CommandLookupDomain::Shell)
-        || !ctx.evidence.iter().any(|e| matches!(&e.kind,
-            caushell_types::EvidenceKind::StaticBashEntryVariable { name } if name == "IFS"))
-    {
-        return None;
-    }
-    let request = ctx.request();
-    let state = &request.shell_state_before;
-    let has_lookup_override = state
-        .environment
-        .iter()
-        .map(|value| value.name.as_str())
-        .chain(state.variables.iter().map(|value| value.name.as_str()))
-        .any(|name| {
-            matches!(name, "PATH" | "BASH_CMDS")
-                || name.starts_with("LD_")
-                || name.starts_with("DYLD_")
-        });
-    if has_lookup_override
-        || !caushell_parse::parse_process_substitutions(&request.command, request.shell_kind)
-            .is_ok_and(|substitutions| substitutions.is_empty())
-    {
-        return None;
-    }
-
-    // An earlier unproved expansion could change the lookup namespace.
-    // Literal fields and the independently proved entry pwd are admissible.
-    let token = command.tokens.iter().find(|token| {
-        if entry_pwd.is_some_and(|pwd| {
-            token.text == pwd.text
-                && token.command_substitutions.as_slice() == std::slice::from_ref(pwd)
-        }) {
-            return false;
-        }
-        !token.command_substitutions.is_empty()
-            || caushell_parse::decode_static_shell_argument(
-                &token.text, token.quoted, &token.node_kind,
-            ).is_none()
-    })?;
-    let [substitution] = token.command_substitutions.as_slice() else {
-        return None;
-    };
-    let parsed = caushell_parse::parse_command(&substitution.body_text, entry.shell_kind).ok()?;
-    let producer = crate::support::plain_single_producer(&parsed)?;
-    let name = producer.command_name.as_deref()?;
-    let profile = registry.lookup_in_domain(name, false, domain).profile?;
-    if producer.command_name_runtime_data
-        || name != profile.primary_name()
-        || profile.trust.source != ProfileSourceKind::BuiltIn
-        || entry.bindings.profile_has_alias_shadow(name)
-        || entry.bindings.function_binding(name).is_some()
-    {
-        return None;
-    }
-    let decoder = profile.native_path_stdout?;
-    let projection = caushell_profile::project_invocation(
-        producer,
-        InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind),
-    );
-    let args = projection.args.iter().map(|arg| {
-        caushell_profile::argument_structure(arg).exact_value().map(str::to_owned)
-    }).collect::<Option<Vec<_>>>()?;
-    let output = decoder.output(&args)?;
-    Some((substitution, output.trim_end_matches('\n').to_string()))
-}
-
 fn static_substitution_argument_fields(
     command: &caushell_parse::CommandFact,
     session: caushell_query::QuerySession<'_>,
@@ -10107,8 +9999,6 @@ fn static_substitution_argument_fields(
     cwd_reliable: bool,
     home: Option<&str>,
     remaining_depth: u8,
-    entry_pwd: Option<&caushell_parse::CommandSubstitutionFact>,
-    entry_path_stdout: Option<(&caushell_parse::CommandSubstitutionFact, &str)>,
 ) -> Vec<caushell_profile::ArgumentFieldsProof> {
     use caushell_profile::ShellFieldFragment::UnquotedExpansion;
     if shell_kind != caushell_types::ShellKind::Bash || remaining_depth == 0 {
@@ -10129,20 +10019,6 @@ fn static_substitution_argument_fields(
             let end = token.span.end_byte.checked_sub(command.span.start_byte)?;
             let original = command.text.get(start..end)?;
             let output = |text: &str| {
-                if let Some(pwd) = entry_pwd
-                    && pwd.text == text
-                    && token.command_substitutions.as_slice() == std::slice::from_ref(pwd)
-                {
-                    // Command substitution removes the builtin's newline and
-                    // any trailing newlines in the directory name itself.
-                    return Some(cwd.trim_end_matches('\n').to_owned());
-                }
-                if let Some((producer, output)) = entry_path_stdout
-                    && producer.text == text
-                    && token.command_substitutions.as_slice() == std::slice::from_ref(producer)
-                {
-                    return Some(output.to_owned());
-                }
                 crate::support::static_command_substitution_output_with_cwd(
                     text,
                     session,
@@ -10258,10 +10134,6 @@ fn refresh_substitution_argument_fields(
     .cloned()
     .unwrap_or(caushell_runner::EffectiveCwd::Unknown);
     let cwd_reliable = !entry.inherited_scope.static_input_cwd_unproven && cwd.as_known().is_some();
-    let entry_pwd = cwd.as_known()
-        .filter(|path| cwd_reliable && *path == request.shell_state_before.cwd())
-        .and_then(|_| static_entry_pwd_producer(registry, ctx, entry, command));
-    let entry_path_stdout = static_entry_path_stdout(registry, ctx, entry, command, entry_pwd);
     let fields = static_substitution_argument_fields(
         command,
         caushell_query::QuerySession::from_session(&session),
@@ -10273,8 +10145,6 @@ fn refresh_substitution_argument_fields(
         cwd_reliable,
         request.home.as_deref(),
         max_depth - entry.depth,
-        entry_pwd,
-        entry_path_stdout.as_ref().map(|(producer, output)| (*producer, output.as_str())),
     );
     if fields.is_empty()
         || (*normalized != "find" && fields.iter().all(|proof| proof.exact_fields().is_none()))
@@ -10295,6 +10165,7 @@ fn refresh_substitution_argument_fields(
                     .invocation
                     .stdin_payload_available,
                 interactive_session: r.materialized_projection.invocation.interactive_session,
+                ..InvocationRuntimeContext::default()
             },
         ),
         _ => (
@@ -10604,6 +10475,13 @@ fn project_execution_unit_derived_invocation_mutation(
                 } => DerivedInvocationOrigin::CommandSubstitutionBody {
                     parent_node_id: record.parent_execution_node_id.0.clone(),
                     token_index: *token_index,
+                    substitution_index: *substitution_index,
+                },
+                ExecutionUnitOriginLocator::CommandNameSubstitutionBody {
+                    substitution_index,
+                    ..
+                } => DerivedInvocationOrigin::CommandNameSubstitutionBody {
+                    parent_node_id: record.parent_execution_node_id.0.clone(),
                     substitution_index: *substitution_index,
                 },
                 ExecutionUnitOriginLocator::CommandSubstitutionAssignmentValue {
@@ -10990,7 +10868,16 @@ fn runtime_context_for_top_level_command(
     command_index: usize,
     command: &caushell_parse::CommandFact,
 ) -> InvocationRuntimeContext {
-    runtime_context_for_parsed_command(parsed, command_index, command)
+    let mut context = runtime_context_for_parsed_command(parsed, command_index, command);
+    context.entry_pathname_options = parsed.status == caushell_parse::ParseStatus::Complete
+        && command_index == 0
+        && !command.guarded
+        && !command.conditional_execution
+        && command.control_flow_span.is_none()
+        && parsed.raw_command.get(..command.span.start_byte).is_some_and(|prefix| {
+            prefix.trim().is_empty()
+        });
+    context
 }
 
 fn runtime_context_for_parsed_command(

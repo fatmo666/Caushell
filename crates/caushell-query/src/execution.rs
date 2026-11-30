@@ -147,6 +147,7 @@ fn derived_origin_root_command_index(origin: &DerivedInvocationOrigin) -> Option
         } => Some(*assignment_command_index),
         DerivedInvocationOrigin::NestedPayload { .. }
         | DerivedInvocationOrigin::CommandSubstitutionBody { .. }
+        | DerivedInvocationOrigin::CommandNameSubstitutionBody { .. }
         | DerivedInvocationOrigin::ProcessSubstitution { .. }
         | DerivedInvocationOrigin::ProcessSubstitutionBody { .. }
         | DerivedInvocationOrigin::RecursivePayload { .. }
@@ -162,7 +163,8 @@ fn derived_origin_rank(origin: &DerivedInvocationOrigin) -> u8 {
         DerivedInvocationOrigin::PipelineSegment { .. } => 1,
         DerivedInvocationOrigin::CommandSubstitutionMaterialization { .. } => 2,
         DerivedInvocationOrigin::CommandSubstitutionAssignmentValue { .. } => 3,
-        DerivedInvocationOrigin::CommandSubstitutionBody { .. } => 4,
+        DerivedInvocationOrigin::CommandSubstitutionBody { .. }
+        | DerivedInvocationOrigin::CommandNameSubstitutionBody { .. } => 4,
         DerivedInvocationOrigin::ProcessSubstitution { .. } => 5,
         DerivedInvocationOrigin::ProcessSubstitutionBody { .. } => 6,
         DerivedInvocationOrigin::AliasExpansion { .. } => 7,

@@ -85,8 +85,8 @@ impl<'a> ExecutionResolveRecordRef<'a> {
         &self.0.bindings
     }
 
-    pub(crate) fn environment(&self) -> super::ExecutionEnvironment {
-        super::ExecutionEnvironment::for_command(
+    pub(crate) fn environment(&self) -> super::ExecutionEnvironment<'a> {
+        super::execution_environment(
             &self.0.bindings,
             &self.0.parsed_scope,
             &self.0.command_ref,

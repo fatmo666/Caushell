@@ -987,11 +987,64 @@ pub(crate) fn decode_with_variables(
     Ok(p.targets)
 }
 
+/// Prove one unconditional field print per input record with the same
+/// lexer used by the effect decoder. No patterns, assignments, extra
+/// statements, format strings, or output redirections participate.
+pub(crate) fn printed_field(program: &str) -> Option<usize> {
+    if program.len() > 65536 {
+        return None;
+    }
+    let mut lexer = Lexer {
+        text: program,
+        pos: 0,
+        count: 0,
+        limit: 4096,
+    };
+    let next_statement = |lexer: &mut Lexer<'_>| loop {
+        let (token, _) = lexer.token().ok()?;
+        if !matches!(token, Token::Newline | Token::Op(";")) {
+            break Some(token);
+        }
+    };
+    if next_statement(&mut lexer)? != Token::Op("{")
+        || next_statement(&mut lexer)? != Token::Name("print".into())
+        || lexer.token().ok()?.0 != Token::Op("$")
+    {
+        return None;
+    }
+    let (Token::Number, start) = lexer.token().ok()? else {
+        return None;
+    };
+    let numeral = &program[start..lexer.pos];
+    if numeral.starts_with('0') {
+        return None;
+    }
+    let field = numeral.parse::<usize>().ok()?.checked_sub(1)?;
+    (next_statement(&mut lexer)? == Token::Op("}")
+        && next_statement(&mut lexer)? == Token::End)
+        .then_some(field)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn run(s: &str) -> AwkTargets {
         decode(s, 65536, 4096).unwrap()
+    }
+    #[test]
+    fn stdout_projection_requires_a_single_unconditional_field_print() {
+        assert_eq!(printed_field("{\n print $2; # selected field\n}"), Some(1));
+        for program in [
+            "BEGIN { print $1 }",
+            "NF { print $1 }",
+            "{ print $1, $2 }",
+            "{ print $1; print $2 }",
+            "{ print $0 }",
+            "{ print $010 }",
+            "{ print\n $1 }",
+        ] {
+            assert_eq!(printed_field(program), None, "{program}");
+        }
     }
     #[test]
     fn pure_processing_and_user_functions_have_no_external_effects() {

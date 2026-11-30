@@ -39,6 +39,10 @@ pub enum DerivedInvocationOrigin {
         token_index: usize,
         substitution_index: usize,
     },
+    CommandNameSubstitutionBody {
+        parent_node_id: String,
+        substitution_index: usize,
+    },
     CommandSubstitutionMaterialization {
         parent_node_id: String,
         command_index: usize,

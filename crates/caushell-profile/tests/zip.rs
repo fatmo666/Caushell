@@ -11,7 +11,9 @@ fn resolve(command: &str) -> ResolveInvocationArtifactResult {
         REGISTRY.get_or_init(|| ProfileRegistry::built_in().unwrap()),
         &parsed.commands[0],
         InvocationRuntimeContext::new(),
-        &SessionBindings::new(),
+        &SessionBindings::new()
+            .with_inherited_exact_scalar("ZIP", "")
+            .with_inherited_exact_scalar("ZIPOPT", ""),
     )
 }
 

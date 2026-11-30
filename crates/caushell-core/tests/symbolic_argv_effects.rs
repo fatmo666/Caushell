@@ -1,4 +1,7 @@
 //! Judge-only. Sample strings never execute.
+#[path = "common/frame_fixture.rs"]
+mod frame_fixture;
+
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 fn check(command: &str) -> CheckResponse {
@@ -116,7 +119,7 @@ fn metadata_and_data_arguments_do_not_invent_file_content_reads() {
 }
 
 #[test]
-fn protected_gnu_gzip_list_retains_symbolic_read_effects() {
+fn observed_gnu_gzip_list_retains_symbolic_read_effects() {
     use std::collections::BTreeMap;
 
     for (command, variant, expected) in [
@@ -137,9 +140,7 @@ fn protected_gnu_gzip_list_retains_symbolic_read_effects() {
             .map(|variant| ("gzip".into(), variant.into()))
             .into_iter()
             .collect();
-        let response = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(request(command), &inventory)
-            .unwrap();
+        let response = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
         assert_eq!(response.decision, expected, "{command} [{variant:?}]: {:?}", response.reasons);
         let read_proof = response.decision_trace.evidence.iter().any(|e| {
             matches!(&e.kind, EvidenceKind::NativeInputEffect(effect)
@@ -152,7 +153,7 @@ fn protected_gnu_gzip_list_retains_symbolic_read_effects() {
 }
 
 #[test]
-fn protected_gnu_gzip_stdout_and_test_preserve_symbolic_input_effects() {
+fn observed_gnu_gzip_stdout_and_test_preserve_symbolic_input_effects() {
     use std::collections::BTreeMap;
     use Decision::{Allow, NeedApproval};
 
@@ -191,9 +192,7 @@ fn protected_gnu_gzip_stdout_and_test_preserve_symbolic_input_effects() {
         if wrapper {
             inventory.insert("gunzip".into(), "gnu_gzip_wrapper".into());
         }
-        let outcome = ShellQueryCore::new()
-            .try_judge_static_shell_with_native_variants(request(command), &inventory)
-            .unwrap();
+        let outcome = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
         assert_eq!(outcome.decision, expected, "{command}: {:?}", outcome.reasons);
         assert_eq!(
             outcome.decision_trace.evidence.iter().any(|e| {

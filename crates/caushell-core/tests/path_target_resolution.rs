@@ -112,7 +112,7 @@ fn unknown_command_and_compound_redirects_keep_target_obligations() {
 fn unzip_default_directory_follows_an_observed_cwd_link() {
     let view = Arc::new(MemoryFilesystem::default());
     view.link("/workspace/linked", "/outside");
-    let response = core(view).check(request(1, "cd linked && unzip archive.zip"));
+    let response = core(view).check(unzip_path_request("cd linked && unzip archive.zip"));
     assert_eq!(response.decision, Decision::NeedApproval, "{response:#?}");
 }
 
@@ -120,8 +120,16 @@ fn unzip_default_directory_follows_an_observed_cwd_link() {
 fn unzip_explicit_directory_follows_an_observed_destination_link() {
     let view = Arc::new(MemoryFilesystem::default());
     view.link("/workspace/linked", "/outside");
-    let response = core(view).check(request(1, "unzip archive.zip -d linked"));
+    let response = core(view).check(unzip_path_request("unzip archive.zip -d linked"));
     assert_eq!(response.decision, Decision::NeedApproval, "{response:#?}");
+}
+
+fn unzip_path_request(command: &str) -> CheckRequest {
+    let mut input = request(1, command);
+    input.shell_state_before = input.shell_state_before
+        .with_environment_observation("UNZIP", ShellEnvironmentValue::Absent)
+        .with_environment_observation("UNZIPOPT", ShellEnvironmentValue::Absent);
+    input
 }
 
 #[test]

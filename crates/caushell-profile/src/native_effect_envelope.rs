@@ -266,30 +266,227 @@ fn native_surface_is_direct(profile: &CommandProfile) -> bool {
         && profile.selection_failure_effects.is_empty()
 }
 
-pub fn is_attested_info_zip_listing(profile: &CommandProfile, variant: Option<&str>) -> bool {
-    profile.primary_name() == "zipinfo"
-        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
-        && variant == Some("info_zip_3_0_debian")
+fn has_only_argument_ownership_gap(bound: &crate::BoundInvocation) -> bool {
+    use crate::{ResidualKind, ResidualSurface};
+    bound.operation_semantics_unresolved
+        && bound.payload_projections.is_empty()
+        && matches!(bound.residuals.as_slice(), [gap]
+            if gap.kind == ResidualKind::UnboundControlSurface
+                && gap.surface == ResidualSurface::Control
+                && gap.reason == crate::bind::ARGUMENT_REGION_OWNERSHIP_GAP
+                && gap.slot.is_none())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeRejection {
+    ReadOnlyOption,
+    OptionWithOperands,
+    PositionalScript { prefix_len: usize },
+    Bzip2ShortOption,
+}
+
+impl NativeRejection {
+    pub(crate) fn prefix_len(self) -> usize {
+        match self {
+            Self::ReadOnlyOption | Self::OptionWithOperands => 1,
+            Self::PositionalScript { prefix_len } => prefix_len,
+            Self::Bzip2ShortOption => 0,
+        }
+    }
+
+    fn requires_operand_tail(self) -> bool {
+        matches!(self, Self::OptionWithOperands | Self::PositionalScript { .. })
+    }
+}
+
+pub(crate) fn bzip2_short_option_rejected(
+    profile: &CommandProfile,
+    argv: &crate::ProjectedInvocation,
+    environment: &crate::ExecutionEnvironment<'_>,
+) -> bool {
+    let Some(input) = &profile.option_environment else {
+        return false;
+    };
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || input.syntax != crate::OptionEnvironmentSyntax::Bzip2
+        || input.names().any(|name| {
+            matches!(
+                environment.observation(name).value,
+                caushell_types::ShellEnvironmentValue::Unknown
+            )
+        })
+    {
+        return false;
+    }
+
+    // Upstream bzip2 and the Debian build share this closed short-option
+    // alphabet. An invalid member terminates the short pass, before either
+    // build can open input or output files.
+    const SHORT_OPTIONS: &[u8] = b"cdzftksq123456789VLvh";
+    for argument in &argv.args {
+        if argument.implicit_input_source.is_some() {
+            return false;
+        }
+        let shape = crate::argument_structure(argument);
+        let Some(word) = shape.exact_value() else {
+            return false;
+        };
+        if word == "--" {
+            break;
+        }
+        if let Some(short) = word.strip_prefix('-').filter(|s| !s.starts_with('-'))
+            && short.bytes().any(|flag| !SHORT_OPTIONS.contains(&flag))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn native_rejected_first_option(
+    profile: &CommandProfile,
+    variant: &str,
+    first: &str,
+) -> Option<NativeRejection> {
+    if !first.starts_with("--") {
+        return None;
+    }
+    let contract = profile.extensions.get("caushell.profile/native_rejected_first_long_option")?;
+    if contract.get("variant")?.as_str()? != variant || contract.get("option")?.as_str()? != first {
+        return None;
+    }
+    match contract.get("tail")?.as_str()? {
+        "read_only" => Some(NativeRejection::ReadOnlyOption),
+        "operands" => Some(NativeRejection::OptionWithOperands),
+        _ => None,
+    }
+}
+
+pub(crate) fn native_rejection(
+    profile: &CommandProfile,
+    variant: &str,
+    mut argv: impl Iterator<Item = Option<String>>,
+) -> Option<NativeRejection> {
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_surface_is_direct(profile)
+    {
+        return None;
+    }
+    let first = argv.next()??;
+    if let Some(rejection) = native_rejected_first_option(profile, variant, &first) {
+        return Some(rejection);
+    }
+
+    let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
+    if contract.as_str()? != variant || first != "-i" {
+        return None;
+    }
+
+    // GNU sed accepts the optional short -i suffix only in the same word.
+    // With no -e/-f, a dot in the first byte of the script is rejected before
+    // compilation can open any files. -E changes regex syntax only.
+    let script = argv.next()??;
+    if !script.starts_with('.') {
+        return None;
+    }
+    let prefix_len = 2 + usize::from(argv.next().flatten().as_deref() == Some("-E"));
+    Some(NativeRejection::PositionalScript { prefix_len })
+}
+
+/// An operand-only rejection may depend on a certified native argv producer.
+pub fn native_rejection_requires_operand_tail(
+    profile: &CommandProfile,
+    variant: &str,
+    argv: impl Iterator<Item = Option<String>>,
+) -> bool {
+    native_rejection(profile, variant, argv).is_some_and(NativeRejection::requires_operand_tail)
+}
+
+pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
+
+/// A separated empty script followed by a literal directory-spelled operand.
+pub fn gnu_sed_directory_operand_prefix(
+    profile: &CommandProfile,
+    variant: &str,
+    mut argv: impl Iterator<Item = Option<String>>,
+) -> Option<usize> {
+    if profile.primary_name() != "sed"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || variant != "gnu_sed_4_9"
+        || !native_surface_is_direct(profile)
+        || argv.next()?.as_deref() != Some("-i")
+        || argv.next()?.as_deref() != Some("")
+    {
+        return None;
+    }
+    let mut directory = argv.next()??;
+    let extended_regex = directory == "-E";
+    if extended_regex {
+        directory = argv.next()??;
+    }
+    // The specialized form models relative directory spellings. Other
+    // pathname modes retain the ordinary path and dialect checks.
+    (!directory.starts_with(['-', '/', '~'])
+        && !directory.contains('\0')
+        && directory.ends_with('/')
+        && !directory.split('/').any(|component| component == ".."))
+        .then_some(3 + usize::from(extended_regex))
+}
+
+pub fn select_gnu_sed_directory_operands<'a>(
+    profile: &'a CommandProfile,
+    argv: &crate::ProjectedInvocation,
+    bindings: &crate::SessionBindings,
+    variant: &str,
+) -> Option<crate::InvocationSelection<'a>> {
+    let prefix = gnu_sed_directory_operand_prefix(profile, variant, argv.args.iter().map(|arg| {
+        if arg.implicit_input_source.is_some() {
+            return None;
+        }
+        crate::argument_structure(arg).exact_value().map(str::to_owned)
+    }))?;
+    if !argv.args[prefix..].iter().all(|arg| {
+        let shape = crate::argument_structure(arg);
+        !shape.may_start_with("-")
+            && (arg.implicit_input_source != Some(caushell_types::ImplicitInputSource::DispatchOutput)
+                || bindings.native_variant("find") == Some("gnu_findutils_4_9_0"))
+            && (shape.fields == crate::ArgumentFieldCount::ExactlyOne
+                || arg.node_kind == "runtime_argument_list")
+    }) {
+        return None;
+    }
+    // GNU getopt may stop at the empty script. A later -E can therefore be
+    // an ordinary file operand, even when POSIXLY_CORRECT is set to empty.
+    let (binding_variant, policy) = if prefix == 4
+        && bindings.environment_value("POSIXLY_CORRECT") != crate::EnvironmentValueRef::Absent
+    {
+        ("gnu_sed_directory_operand_posix_possible", crate::OptionScopePolicy::LeadingOptions)
+    } else {
+        ("gnu_sed_directory_operand", crate::OptionScopePolicy::PermutedOptions)
+    };
+    crate::bind::select_invocation_with_option_scope(profile, argv, Some(binding_variant), policy)
+        .ok()
+}
+
+pub fn is_info_zip_listing_profile(profile: &CommandProfile) -> bool {
+    profile.primary_name() == "zipinfo" && profile.trust.source == crate::ProfileSourceKind::BuiltIn
 }
 
 pub(crate) fn bind_info_zip_listing<'a>(
     profile: &'a CommandProfile,
     materialized: &crate::MaterializedProjectedInvocation,
-    variant: Option<&str>,
     environment_may_supply_args: bool,
 ) -> Option<(crate::InvocationSelection<'a>, crate::BoundInvocation)> {
     use crate::*;
-    // Only the protected listing persona fixes the complete native effect
-    // class. Startup words are parsed after persona selection by this build.
-    if !is_attested_info_zip_listing(profile, variant)
-        || materialized.shell_expansion_unresolved
-    {
+    // Startup words are parsed after selection of the documented ZipInfo
+    // listing persona. Preserve their possible read and input effects.
+    if !is_info_zip_listing_profile(profile) || materialized.shell_expansion_unresolved {
         return None;
     }
     let argv = &materialized.invocation;
     let mut usage = argv.clone();
     usage.args.clear();
-    let selection = crate::bind::select_invocation_for_native_variant(profile, &usage, variant).ok()?;
+    let selection = crate::select_invocation(profile, &usage).ok()?;
     let mut bound = bind_invocation(profile, &usage, &selection);
     let archive = SlotName::new("possible_archive_inputs");
     let mut paths = BoundParameter::new(
@@ -358,7 +555,6 @@ impl GnuGzipReadMode {
 
     /// Recover just argv ownership for the selected nonmutating form.
     pub fn owns_argv_gap(self, bound: &crate::BoundInvocation) -> bool {
-        use crate::{ResidualKind, ResidualSurface};
         let known_form = match self {
             Self::List => matches!(
                 bound.form_id.as_str(),
@@ -370,14 +566,7 @@ impl GnuGzipReadMode {
                 "decompress_stdout_files" | "decompress_stdout_stdin"
             ),
         };
-        known_form
-            && bound.operation_semantics_unresolved
-            && bound.payload_projections.is_empty()
-            && matches!(bound.residuals.as_slice(), [gap]
-                if gap.kind == ResidualKind::UnboundControlSurface
-                    && gap.surface == ResidualSurface::Control
-                    && gap.reason == crate::bind::ARGUMENT_REGION_OWNERSHIP_GAP
-                    && gap.slot.is_none())
+        known_form && has_only_argument_ownership_gap(bound)
     }
 }
 
@@ -431,6 +620,50 @@ pub fn gnu_gzip_read_mode(
     } else {
         None
     }
+}
+
+/// GNU date consumes a required operand after the leading query flag. If the
+/// operand vanishes, getopt either consumes the next field or reports an error.
+/// After choosing a date string, the native parser rejects all clock-setting
+/// forms and conflicting query modes before performing their effects.
+pub(crate) fn retain_gnu_date_query_effects(
+    profile: &CommandProfile,
+    materialized: &crate::MaterializedProjectedInvocation,
+    variant: Option<&str>,
+    bound: &mut crate::BoundInvocation,
+) {
+    use crate::argument_structure;
+
+    let [flag, tail @ ..] = materialized.invocation.args.as_slice() else {
+        return;
+    };
+    let contract = NativeArgvEffectEnvelope::ContentRead.union(NativeArgvEffectEnvelope::MetadataQuery);
+    if variant != Some("gnu_coreutils_9_1")
+        || profile.primary_name() != "date"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_surface_is_direct(profile)
+        || materialized.invocation.shell_kind != caushell_types::ShellKind::Bash
+        || materialized.shell_expansion_unresolved
+        || flag.runtime_data
+        || flag.implicit_input_source.is_some()
+        || !matches!(argument_structure(flag).exact_value(), Some("-d" | "--date"))
+        || tail.iter().any(|arg| arg.implicit_input_source.is_some())
+        || !matches!(
+            bound.form_id.as_str(),
+            "print_or_parse_date" | "print_numeric_date" | "print_native_numeric_date"
+        )
+        || !has_only_argument_ownership_gap(bound)
+        || bound.effects.iter().any(|effect| !native_effect_contract_allows_effect(contract, effect))
+    {
+        return;
+    }
+
+    bound.operation_semantics_unresolved = false;
+    bound.residuals.clear();
+    bound.native_argv_effect_envelope = Some(contract);
+    // A fixed query mode does not fix the format or certify numeric output.
+    // The bound arguments, read effects and original stream routing are kept.
+    discard_output_shape(bound);
 }
 
 /// A fixed batch switch and process filter stay noninteractive when a
@@ -1102,13 +1335,7 @@ pub fn retain_symbolic_argv_stream_contract(
 ) {
     use crate::*;
     bound.native_argv_effect_envelope = Some(contract);
-    bound.stdout_records = None;
-    bound.stdout_growth = None;
-    bound.stdout_scalar = None;
-    bound.stdout_scalar_inputs.clear();
-    bound.stdout_scalar_native_variant = None;
-    bound.stdout_scalar_complete = false;
-    bound.stdout_growth_complete = false;
+    discard_output_shape(bound);
     bound.stream_contract = Some(StreamContract {
         stdin_mode: StreamInputMode::DataOptional,
         stdout_mode: StreamOutputMode::Data,
@@ -1117,6 +1344,16 @@ pub fn retain_symbolic_argv_stream_contract(
         stderr_dependency: caushell_types::StreamDataDependency::Inputs,
         stdout_from_payload: false,
     });
+}
+
+fn discard_output_shape(bound: &mut crate::BoundInvocation) {
+    bound.stdout_records = None;
+    bound.stdout_growth = None;
+    bound.stdout_scalar = None;
+    bound.stdout_scalar_inputs.clear();
+    bound.stdout_scalar_native_variant = None;
+    bound.stdout_scalar_complete = false;
+    bound.stdout_growth_complete = false;
 }
 
 /// Certify the exact prefix before symbolic argv. Both selection recovery and

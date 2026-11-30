@@ -1,0 +1,59 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: gost, aliases: []}
+trust: {tier: tier_a, source: built_in}
+platform: {os_families: [posix, linux], shell_families: [], requires_features: []}
+option_scope: leading_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector:
+      kind: all
+      items:
+        - {kind: has_modifier, modifier: information}
+        - {kind: not, item: {kind: has_modifier, modifier: service}}
+        - {kind: no_positional_args}
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: independent}
+  - id: socks_proxy_service
+    selector:
+      kind: all
+      items:
+        - kind: has_modifier_parameter_matching
+          modifier: service
+          parameter: service_address
+          matcher: {kind: regex_pattern, pattern: '\Asocks5://[A-Za-z0-9.-]*:[0-9]{1,5}\z'}
+        - {kind: not, item: {kind: has_modifier, modifier: information}}
+        - {kind: no_positional_args}
+    effects:
+      - {kind: state_operation, state_operation: {domain: remote_access, operation: control}, target: {kind: none}}
+      - kind: listen_network
+        target:
+          kind: network_listener
+          host: {slot: bind_host, default_value: '0.0.0.0'}
+          port: {slot: bind_port}
+    extensions: {caushell.form/explicit_path_network_effects: true}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -V]}}
+  - id: service
+    matcher: {kind: any_flag, flags: [-L]}
+    parameters:
+      - name: service_address
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_one
+        structured_projection:
+          separator: ':'
+          branches:
+            - matcher: {kind: regex_capture, pattern: '\A//([A-Za-z0-9.-]+)\z', group: 1}
+              target: {name: bind_host, semantic: {kind: plain_value}}
+            - matcher: {kind: regex_capture, pattern: '\A([0-9]{1,5})\z', group: 1}
+              target: {name: bind_port, semantic: {kind: plain_value}}
+
+extensions:
+  caushell.profile/explicit_path_network_effects: true
+  caushell.profile/source_research:
+    - https://gost.run/en/getting-started/quick-start/
+    - https://github.com/go-gost/gost/blob/master/cmd/gost/main.go

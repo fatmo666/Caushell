@@ -1,7 +1,7 @@
 use caushell_profile::{
     ArgumentBindingSource, BoundInvocation, EffectKind, ResolveInvocationArtifactResult,
 };
-use caushell_runner::{ExecutionUnitOriginKind, ExecutionUnitResolveRecord};
+use caushell_runner::ExecutionUnitResolveRecord;
 use caushell_types::{
     DerivedPathRule, DerivedPathUnresolvedReason, PathResolution, PathTargetFact,
     PathTargetOperation,
@@ -12,8 +12,7 @@ pub(crate) fn ordinary_extraction(record: &ExecutionUnitResolveRecord) -> Option
         return None;
     };
     let bound = &resolved.bound;
-    (record.origin_kind == ExecutionUnitOriginKind::TopLevel
-        && resolved.normalized_command_name == "unzip"
+    (resolved.normalized_command_name == "unzip"
         && bound.command_name.as_str() == "unzip"
         && bound.form_id.as_str() == "extract_archive"
         && !bound.operation_semantics_unresolved

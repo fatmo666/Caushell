@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use caushell_parse::ParsedCommandArtifact;
-use caushell_runner::ExecutionUnitResolveRecord;
+use caushell_runner::{ExecutionUnitOriginKind, ExecutionUnitResolveRecord};
 use caushell_types::PathNamespaceEffect;
 
 use super::{Input, directory_setup::guarded_by_success};
@@ -19,7 +19,11 @@ pub(super) fn completes_before_unzip(
     let Some(extraction) = records.get(writer.fact.source_node_id.as_str()) else {
         return false;
     };
-    if !unzip::ordinary_extraction(extraction).is_some_and(unzip::has_explicit_directory) {
+    // A derived node can represent repeated invocations. Ordering its
+    // directory setup before its own writes does not order those invocations.
+    if extraction.origin_kind != ExecutionUnitOriginKind::TopLevel
+        || !unzip::ordinary_extraction(extraction).is_some_and(unzip::has_explicit_directory)
+    {
         return false;
     }
     if target.fact.source_node_id == writer.fact.source_node_id {

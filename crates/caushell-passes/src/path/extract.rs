@@ -122,7 +122,6 @@ pub(crate) struct MutationTargetCandidate {
     pub slot_name: String,
     pub resolution: PathResolution,
     pub cwd_dependent: bool,
-    pub terminal_operand_spelling: Option<String>,
     pub implicit_incidental_cache: bool,
     pub metadata_mutation: Option<PathMetadataMutation>,
 }
@@ -574,7 +573,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                     slot_name: effect_paths_slot(bound, effect_index),
                     resolution: effect_path_scope(effect, bound, resolution),
                     cwd_dependent,
-                    terminal_operand_spelling: None,
                     implicit_incidental_cache: false,
                     metadata_mutation: metadata_mutation.clone(),
                 }
@@ -591,7 +589,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                         slot_name: format!("configured_path_{effect_index}"),
                         resolution: effect_path_scope(effect, bound, path.resolution),
                         cwd_dependent: path.cwd_dependent,
-                        terminal_operand_spelling: None,
                         implicit_incidental_cache: path.implicit_incidental_cache,
                     });
                 }
@@ -616,24 +613,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                         }
                         let (resolution, cwd_dependent) =
                             semantic_path_resolution(value, resolved, cwd, home);
-                        // Use this operand's own spelling. Multiple operands
-                        // in the same slot can normalize to the same path.
-                        let terminal_operand_spelling = if effect.kind == EffectKind::WritePath
-                            && effect.path_access == Some(caushell_profile::PathAccessKind::ContentOpen)
-                            && !cwd_dependent
-                            && resolution.concrete_path()
-                                == Some(caushell_query::IoTargetQuery::CONTROLLING_TERMINAL_PATH)
-                        {
-                            match caushell_profile::project_semantic_value(
-                                &caushell_profile::ValueProjection::Identity,
-                                value,
-                            ) {
-                                Some(SemanticValueResolution::Known(text)) => Some(text),
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
                         targets.push(MutationTargetCandidate {
                             effect_index,
                             metadata_mutation: metadata_mutation.clone(),
@@ -641,7 +620,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                             operation: effect.kind,
                             slot_name: slot.as_str().to_string(),
                             cwd_dependent,
-                            terminal_operand_spelling,
                             resolution: effect_path_scope(effect, bound, resolution),
                         });
                     }
@@ -661,7 +639,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                         effect, bound, resolve_tool_convention_path(target, cwd),
                     ),
                     cwd_dependent: !target.path.starts_with('/'),
-                    terminal_operand_spelling: None,
                 });
             }
             EffectTarget::DerivedPath(target) => {
@@ -688,7 +665,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                     slot_name: path.slot_name,
                     resolution: path.resolution,
                     cwd_dependent: path.cwd_dependent,
-                    terminal_operand_spelling: None,
                 }));
             }
             EffectTarget::MutationScope(scope) => {
@@ -714,7 +690,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                     operation: effect.kind,
                     slot_name,
                     resolution,
-                    terminal_operand_spelling: None,
                     cwd_dependent: resolved
                         .map(|resolved| {
                             projected_mutation_scope_depends_on_cwd(scope, resolved, cwd, home)
@@ -740,7 +715,6 @@ pub(crate) fn collect_invocation_mutation_targets(
                     text: format!("unresolved mutation target for {:?}", effect.kind),
                 },
                 cwd_dependent: true,
-                terminal_operand_spelling: None,
             });
         }
     }
@@ -1958,6 +1932,14 @@ fn suffix_transform(text: &str, rule: &DerivedPathRule) -> Option<String> {
         DerivedPathRule::ReplaceSuffix { from, to } => {
             text.strip_suffix(from).map(|stem| format!("{stem}{to}"))
         }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            Some(
+                replacements
+                    .iter()
+                    .find_map(|(from, to)| text.strip_suffix(from).map(|stem| format!("{stem}{to}")))
+                    .unwrap_or_else(|| format!("{text}{otherwise_append}")),
+            )
+        }
         _ => None,
     }
 }
@@ -1982,6 +1964,7 @@ fn derive_path_resolution_from_spelling(
             DerivedPathRule::AppendSuffix { .. }
                 | DerivedPathRule::StripSuffix { .. }
                 | DerivedPathRule::ReplaceSuffix { .. }
+                | DerivedPathRule::RewriteSuffix { .. }
         )
     {
         return match suffix_transform(spelling, rule).filter(|output| !output.is_empty()) {
@@ -2076,6 +2059,15 @@ fn derive_bounded_path_resolution(
     {
         return unresolved();
     }
+    if !may_escape && *rule == DerivedPathRule::ArchiveMembers {
+        // A bounded archive operand identifies the source of the writes.
+        // The archive path gives no bound on the member targets.
+        return PathResolution::DerivedUnresolved {
+            basis,
+            rule: rule.clone(),
+            reason: DerivedPathUnresolvedReason::UnknownArchiveMembers,
+        };
+    }
     if matches!(rule, DerivedPathRule::LexicalAncestors) {
         return ancestor_path_bounds(roots, may_escape, cwd);
     }
@@ -2097,6 +2089,16 @@ fn derive_bounded_path_resolution(
         DerivedPathRule::StripSuffix { suffix } if component(suffix) && !suffix.is_empty() => false,
         DerivedPathRule::ReplaceSuffix { from, to }
             if component(from) && !from.is_empty() && component(to) =>
+        {
+            false
+        }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append }
+            if !replacements.is_empty()
+                && !otherwise_append.is_empty()
+                && component(otherwise_append)
+                && replacements.iter().all(|(from, to)| {
+                    !from.is_empty() && component(from) && component(to)
+                }) =>
         {
             false
         }
@@ -2190,13 +2192,14 @@ fn derive_path_resolution_from_concrete_source(
                 reason: DerivedPathUnresolvedReason::UnsupportedOperandShape,
             },
         },
-        DerivedPathRule::ReplaceSuffix { from, to } => match source_path.strip_suffix(from) {
-            Some(stripped) => PathResolution::DerivedConcrete {
-                path: normalize_shell_path(&format!("{stripped}{to}")),
+        DerivedPathRule::ReplaceSuffix { .. } | DerivedPathRule::RewriteSuffix { .. } =>
+            match suffix_transform(source_path, rule) {
+            Some(output) if !output.is_empty() => PathResolution::DerivedConcrete {
+                path: normalize_shell_path(&output),
                 basis,
                 rule: rule.clone(),
             },
-            None => PathResolution::DerivedUnresolved {
+            _ => PathResolution::DerivedUnresolved {
                 basis,
                 rule: rule.clone(),
                 reason: DerivedPathUnresolvedReason::UnsupportedOperandShape,
@@ -3171,6 +3174,9 @@ fn derived_path_rule_id_suffix(rule: &DerivedPathRule) -> String {
         DerivedPathRule::StripSuffix { suffix } => format!("strip-suffix:{suffix}"),
         DerivedPathRule::ReplaceSuffix { from, to } => {
             format!("replace-suffix:{from}:{to}")
+        }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            format!("rewrite-suffix:{replacements:?}:{otherwise_append}")
         }
         DerivedPathRule::UrlBasename => "url-basename".to_string(),
         DerivedPathRule::Basename => "basename".to_string(),

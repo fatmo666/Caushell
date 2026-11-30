@@ -26,6 +26,8 @@ pub enum IoTarget {
     UnknownDescriptor {
         descriptor: String,
     },
+    /// A pipe installed by the Shell for this pipeline stage.
+    Pipeline,
     Closed,
     Discard,
     /// A content write to the calling process's Linux controlling terminal.

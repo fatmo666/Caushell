@@ -99,6 +99,17 @@ impl NativePathOutputPlan {
         self.expression.needs_case_locale()
     }
 
+    /// Classify the possible emitted entries without fixing unobserved
+    /// predicates, including case-sensitive and insensitive name selection.
+    pub fn outputs_only_regular_files(&self) -> bool {
+        use caushell_types::DirectoryEntryKind::{Directory, Other, Symlink};
+
+        !self.expression.follows_symlinks()
+            && [Directory, Symlink, Other].into_iter().all(|kind| {
+                !self.expression.output_reachability_for_kind(Some(kind)).1
+            })
+    }
+
     /// A completed observation only short-circuited these metadata tests.
     /// It did not establish the metadata needed for the producer's full domain.
     pub fn contains_metadata_test(&self) -> bool {

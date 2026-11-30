@@ -4,7 +4,8 @@ mod alias;
 pub(crate) mod config_tasks;
 mod execution_environment;
 mod execution_records;
-pub(crate) use execution_environment::ExecutionEnvironment;
+pub(crate) use caushell_profile::ExecutionEnvironment;
+pub(crate) use execution_environment::execution_environment;
 mod file_execution;
 mod function_overlay;
 pub(crate) mod git_hooks;
@@ -22,6 +23,7 @@ pub(crate) use io_provenance::stream_provenance_mutations;
 pub(crate) use io_target::{
     bound_invocation, content_io_target, execution_content_io_target,
     execution_redirection_io_target, redirection_io_target, slot_uses_content_open,
+    stdout_is_proven_nonterminal,
 };
 pub(crate) use listener::{environment_default, network_listeners, shell_variable_default};
 mod native_template;
@@ -58,7 +60,7 @@ pub(crate) use shell_redirections::shell_syntax_redirections;
 mod static_payload;
 mod substitution_shape;
 pub(crate) use substitution_shape::{
-    attested_pipeline_tool, filtered_filename_stdout, grep_stdin_label_stdout, plain_single_producer,
+    attested_pipeline_tool, filtered_filename_stdout, literal_builtin_stream_tool, plain_stream_chain,
     quoted_find_positional_capture, substitution_shapes,
 };
 mod stream_records;
@@ -66,7 +68,7 @@ mod stream_semantics;
 pub(crate) use shell_io_scope::{collect_shell_io_scope_mutations, projected_shell_scope_parents};
 pub(crate) use static_payload::scope_has_prior_directory_transition;
 pub(crate) use stream_records::stdin_observed_records;
-pub(crate) use stream_records::stdin_path_records;
+pub(crate) use stream_records::{PathRecords, stdin_path_records};
 pub(crate) use stream_records::stdout_route_is_plain;
 pub(crate) use stream_semantics::{StreamSemanticsIndex, annotate_stream_output};
 mod top_level_units;

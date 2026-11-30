@@ -107,6 +107,15 @@ fn is_windows_absolute_path(path: &str) -> bool {
             && (bytes[2] == b'\\' || bytes[2] == b'/'))
 }
 
+pub(crate) fn is_system_executable_search_path(path: &str) -> bool {
+    path.split(':').all(|directory| {
+        let directory = directory.trim_end_matches('/');
+        POSIX_SYSTEM_COMMAND_PREFIXES
+            .iter()
+            .any(|prefix| prefix.strip_suffix('/') == Some(directory))
+    })
+}
+
 fn is_known_posix_system_command_path(path: &str) -> bool {
     POSIX_SYSTEM_COMMAND_PREFIXES
         .iter()

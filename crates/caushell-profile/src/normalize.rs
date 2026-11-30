@@ -649,18 +649,6 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
             ));
         }
     }
-    let static_bash_pathname_defaults = if raw.static_bash_pathname_flags.is_empty() {
-        raw.static_bash_pathname_defaults
-    } else {
-        if raw.static_bash_pathname_defaults.is_some() {
-            return Err(NormalizeError::InvalidOptionScope(
-                "conflicting static Bash pathname default declarations".into(),
-            ));
-        }
-        Some(crate::StaticBashPathnameDefaults::FlagsAndStarPath {
-            flags: raw.static_bash_pathname_flags,
-        })
-    };
     Ok(CommandProfile {
         word_context: raw.word_context,
         identity,
@@ -669,7 +657,6 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
         argument_files,
         environment_inputs,
         option_environment: raw.option_environment,
-        static_bash_pathname_defaults,
         native_path_stdout: raw.native_path_stdout,
         archive_extraction: raw.archive_extraction,
         implicit_config_files: raw.implicit_config_files,
@@ -760,7 +747,8 @@ fn validate_implicit_configs(
                     }
                     suffix
                 }
-                crate::ImplicitConfigSource::AccountHome { suffix } => suffix,
+                crate::ImplicitConfigSource::AccountHome { suffix }
+                | crate::ImplicitConfigSource::WorkingDirectory { suffix } => suffix,
             };
             if suffix.is_empty()
                 || suffix.starts_with('/')
@@ -3845,6 +3833,8 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
             sources,
             only_when_sources_absent,
             environment,
+            environment_fallbacks,
+            require_stable_home_for_fallback,
             shell_variable,
             relative_to,
             unresolved_relative_base,
@@ -3872,6 +3862,7 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                 && (sources.is_empty()
                     || default_value.is_none()
                     || environment.is_some()
+                    || !environment_fallbacks.is_empty()
                     || shell_variable.is_some()
                     || !fallback_parent_slots.is_empty())
             {
@@ -3881,6 +3872,7 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
             }
             if sources.is_empty()
                 && environment.is_none()
+                && environment_fallbacks.is_empty()
                 && shell_variable.is_none()
                 && default_value.is_none()
                 && fallback_parent_slots.is_empty()
@@ -3890,9 +3882,18 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                     "configured path must declare a source, default, or unresolved fallback".into(),
                 ));
             }
-            if environment.is_some() && shell_variable.is_some() {
+            if (environment.is_some() || !environment_fallbacks.is_empty())
+                && shell_variable.is_some()
+            {
                 return Err(NormalizeError::InvalidConfiguredPath(
                     "environment and shell_variable defaults are mutually exclusive".into(),
+                ));
+            }
+            if require_stable_home_for_fallback
+                && missing != crate::RawConfiguredPathMissing::IncidentalCache
+            {
+                return Err(NormalizeError::InvalidConfiguredPath(
+                    "stable-home fallback requires an incidental cache default".into(),
                 ));
             }
             if unresolved_relative_base && relative_to.is_some() {
@@ -3970,6 +3971,25 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                 sources,
                 only_when_sources_absent,
                 environment: environment.map(normalize_environment_source).transpose()?,
+                environment_fallbacks: environment_fallbacks
+                    .into_iter()
+                    .map(|source| {
+                        if source.suffix.contains('\0')
+                            || source.suffix.split('/').any(|part| {
+                                part.is_empty() || part == "." || part == ".."
+                            })
+                        {
+                            return Err(NormalizeError::InvalidConfiguredPath(
+                                "environment fallback suffix must be a fixed relative child path".into(),
+                            ));
+                        }
+                        Ok(crate::ConfiguredPathEnvironmentFallback {
+                            environment: normalize_environment_source(source.environment)?,
+                            suffix: source.suffix,
+                        })
+                    })
+                    .collect::<Result<_, NormalizeError>>()?,
+                require_stable_home_for_fallback,
                 shell_variable: shell_variable
                     .map(normalize_shell_variable_source)
                     .transpose()?,
@@ -4353,6 +4373,22 @@ fn normalize_derived_path_rule(
             ensure_non_empty(&to, "effects.target.rule.to")?;
             Ok(caushell_types::DerivedPathRule::ReplaceSuffix { from, to })
         }
+        RawDerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            let mut seen = std::collections::BTreeSet::new();
+            let component = |text: &str| !text.contains(['/', '\0']);
+            if replacements.is_empty()
+                || otherwise_append.is_empty()
+                || !component(&otherwise_append)
+                || replacements.iter().any(|(from, to)| {
+                    from.is_empty() || !component(from) || !component(to) || !seen.insert(from)
+                })
+            {
+                return Err(NormalizeError::InvalidPathAccess(
+                    "rewrite_suffix requires distinct component suffixes and a nonempty fallback".into(),
+                ));
+            }
+            Ok(caushell_types::DerivedPathRule::RewriteSuffix { replacements, otherwise_append })
+        }
         RawDerivedPathRule::UrlBasename => Ok(caushell_types::DerivedPathRule::UrlBasename),
         RawDerivedPathRule::Basename => Ok(caushell_types::DerivedPathRule::Basename),
         RawDerivedPathRule::PrefixDirectory => Ok(caushell_types::DerivedPathRule::PrefixDirectory),
@@ -4559,9 +4595,7 @@ mod tests {
             dispatch_overrides: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
-            static_bash_pathname_flags: Vec::new(),
             archive_extraction: None,
             implicit_config_files: Vec::new(),
             configuration_files: None,
@@ -4779,9 +4813,7 @@ mod tests {
             dispatch_overrides: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
-            static_bash_pathname_flags: Vec::new(),
             archive_extraction: None,
             implicit_config_files: Vec::new(),
             configuration_files: None,
@@ -4913,9 +4945,7 @@ mod tests {
             dispatch_overrides: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
-            static_bash_pathname_flags: Vec::new(),
             archive_extraction: None,
             implicit_config_files: Vec::new(),
             configuration_files: None,
@@ -5047,9 +5077,7 @@ mod tests {
             dispatch_overrides: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
-            static_bash_pathname_flags: Vec::new(),
             archive_extraction: None,
             implicit_config_files: Vec::new(),
             configuration_files: None,
@@ -5302,9 +5330,7 @@ mod tests {
             dispatch_overrides: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
-            static_bash_pathname_flags: Vec::new(),
             archive_extraction: None,
             implicit_config_files: Vec::new(),
             configuration_files: None,

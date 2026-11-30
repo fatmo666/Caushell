@@ -84,6 +84,10 @@ modifiers:
 
 subcommands: null
 extensions:
+  caushell.profile/native_rejected_first_long_option:
+    variant: file_5_44_debian
+    option: --media-type
+    tail: operands
   caushell.profile/source_research:
     - https://github.com/apple-oss-distributions/file/blob/main/file/src/file.c
     - https://github.com/file/file/blob/master/src/file.c

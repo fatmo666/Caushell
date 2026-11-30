@@ -15,10 +15,7 @@ pub struct RawCommandProfile {
     pub argument_files: Vec<RawArgumentFileRule>,
     pub environment_inputs: Vec<RawEnvironmentInput>,
     pub option_environment: Option<crate::OptionEnvironment>,
-    pub static_bash_pathname_defaults: Option<crate::StaticBashPathnameDefaults>,
     pub native_path_stdout: Option<crate::NativePathStdout>,
-    // Accept Profiles authored before the pathname shapes were generalized.
-    pub static_bash_pathname_flags: Vec<String>,
     pub archive_extraction: Option<crate::ArchiveExtraction>,
     pub implicit_config_files: Vec<crate::ImplicitConfigFile>,
     pub configuration_files: Option<crate::ConfigurationFileContract>,
@@ -1136,6 +1133,7 @@ pub enum RawDerivedPathRule {
     AppendSuffix { suffix: String },
     StripSuffix { suffix: String },
     ReplaceSuffix { from: String, to: String },
+    RewriteSuffix { replacements: Vec<(String, String)>, otherwise_append: String },
     UrlBasename,
     Basename,
     PrefixDirectory,
@@ -1181,6 +1179,10 @@ pub enum RawEffectTarget {
         only_when_sources_absent: bool,
         #[serde(default)]
         environment: Option<RawEnvironmentValueSource>,
+        #[serde(default)]
+        environment_fallbacks: Vec<RawConfiguredPathEnvironmentFallback>,
+        #[serde(default)]
+        require_stable_home_for_fallback: bool,
         #[serde(default)]
         shell_variable: Option<RawShellVariableValueSource>,
         #[serde(default)]
@@ -1342,6 +1344,13 @@ impl Default for RawEffectTarget {
     fn default() -> Self {
         Self::None
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawConfiguredPathEnvironmentFallback {
+    pub environment: RawEnvironmentValueSource,
+    pub suffix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

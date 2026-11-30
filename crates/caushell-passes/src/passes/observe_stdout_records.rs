@@ -311,13 +311,9 @@ fn observe(
         return Err("producer stdout terminal mode is unobserved".into());
     }
     let case_fold_proven = if plan.needs_case_locale() {
-        let mut bindings = record.bindings().clone();
-        for (name, value) in
-            caushell_profile::materialize_prefix_environment(command, record.bindings())
-        {
-            bindings.set_child_environment_value(&name, value);
-        }
-        observe_locale(&bindings, output).is_ok()
+        let environment =
+            caushell_profile::ExecutionEnvironment::for_command(record.bindings(), command);
+        observe_locale(&environment, output).is_ok()
     } else {
         false
     };
@@ -688,27 +684,14 @@ fn namespace_changes(
 }
 
 fn observe_locale(
-    bindings: &caushell_profile::SessionBindings,
+    environment: &caushell_profile::ExecutionEnvironment<'_>,
     output: &mut StdoutRecordsEvidence,
 ) -> Result<(), String> {
-    use caushell_profile::{EnvironmentValueRef as E, SessionValue};
-    use caushell_types::{ShellEnvironmentSnapshot, ShellEnvironmentValue as V};
+    use caushell_types::ShellEnvironmentValue as V;
     for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        let value = match bindings.environment_value(name) {
-            E::Absent => V::Absent,
-            E::Present(
-                SessionValue::ExactScalar(value) | SessionValue::RuntimeProduced { value, .. },
-            ) => V::Present {
-                value: value.clone(),
-            },
-            _ => V::Unknown,
-        };
-        output
-            .environment_observations
-            .push(ShellEnvironmentSnapshot {
-                name: name.into(),
-                value: value.clone(),
-            });
+        let observation = environment.observation(name);
+        let value = observation.value.clone();
+        output.environment_observations.push(observation);
         match value {
             V::Absent => {}
             V::Present { value } if value.is_empty() => {}

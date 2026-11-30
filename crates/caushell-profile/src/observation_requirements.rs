@@ -15,6 +15,13 @@ pub fn execution_frame_requirements<'a>(
         pathname: true,
     };
     for profile in profiles {
+        if profile.primary_name() == "grep" && profile.trust.source == crate::ProfileSourceKind::BuiltIn {
+            requirements.environment_names.extend(
+                crate::text_records::GREP_STDIN_LABEL_ENVIRONMENT
+                    .iter()
+                    .map(|(name, _)| (*name).to_owned()),
+            );
+        }
         if profile.native_configuration == Some(NativeConfigurationSyntax::Pip25_3Linux) {
             requirements.environment_names.extend(
                 crate::PIP_CONFIGURATION_ENVIRONMENT
@@ -47,6 +54,13 @@ pub fn execution_frame_requirements<'a>(
         }
         if let Some(options) = &profile.option_environment {
             requirements.environment_names.extend(options.names().map(str::to_owned));
+            if options.syntax == crate::OptionEnvironmentSyntax::GnuTar
+                && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+            {
+                requirements.environment_names.extend(
+                    crate::archive::ARCHIVE_LOOKUP_ENVIRONMENT.iter().map(|name| (*name).into()),
+                );
+            }
         }
         for input in &profile.environment_inputs {
             requirements
@@ -105,10 +119,11 @@ fn add_effect_inputs(effect: &crate::Effect, requirements: &mut ExecutionFrameRe
     match &effect.target {
         EffectTarget::ConfiguredPath(path) => {
             names.extend(path.environment.iter().map(|e| e.name.clone()));
+            names.extend(path.environment_fallbacks.iter().map(|e| e.environment.name.clone()));
             if let Some(anchor) = &path.relative_to {
                 names.extend(anchor.environment.iter().map(|e| e.name.clone()));
             }
-            if path.expand_user {
+            if path.expand_user || path.require_stable_home_for_fallback {
                 names.insert("HOME".into());
             }
         }

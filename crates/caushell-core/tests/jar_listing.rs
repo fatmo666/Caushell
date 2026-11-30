@@ -40,7 +40,7 @@ fn table_mode_models_the_archive_read_and_retains_unknown_jvm_startup() {
         assert_eq!(result.bound.form_id.as_str(), "list_archive_members");
         assert!(result.bound.operation_semantics_unresolved);
         assert!(result.proven_stream_contract().is_none());
-        for name in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"] {
+        for name in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_ALTERNATE_VM"] {
             assert!(
                 result
                     .bound

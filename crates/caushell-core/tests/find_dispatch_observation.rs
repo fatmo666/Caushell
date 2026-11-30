@@ -291,6 +291,7 @@ fn leading_x_requires_a_current_apple_find_variant() {
                 variables: Vec::new(),
                 variable_values: Vec::new(),
                 integer_variables: Default::default(),
+                archive_defaults: Default::default(),
                 native_variants: [("find".into(), variant.into())].into(),
             });
         }

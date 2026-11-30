@@ -10,7 +10,9 @@ fn resolve(command: &str) -> BoundInvocation {
         REGISTRY.get_or_init(|| ProfileRegistry::built_in().unwrap()),
         &parsed.commands[0],
         InvocationRuntimeContext::new(),
-        &SessionBindings::new(),
+        &SessionBindings::new()
+            .with_inherited_exact_scalar("UNZIP", "")
+            .with_inherited_exact_scalar("UNZIPOPT", ""),
     ) {
         ResolveInvocationArtifactResult::Resolved(r) => {
             assert!(!r.bound.operation_semantics_unresolved, "{command}: {r:#?}");

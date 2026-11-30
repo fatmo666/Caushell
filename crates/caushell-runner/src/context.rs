@@ -185,6 +185,14 @@ pub struct ExecutionUnitInheritedScope {
     /// Descriptor routing established by a native launcher, separate from the
     /// data it placed in argv. Absence is uncertainty, never inherited EOF.
     pub native_stdin_route: Option<NativeStdinRoute>,
+    /// Proof for the immediate child of one bounded xargs append invocation.
+    pub xargs_append_batch: Option<XargsAppendBatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XargsAppendBatch {
+    Empty,
+    Nonempty { regular_files_only: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,6 +427,11 @@ pub enum ExecutionUnitOriginLocator {
         token_index: usize,
         substitution_index: usize,
     },
+    CommandNameSubstitutionBody {
+        substitution_index: usize,
+        expression: String,
+        body: String,
+    },
     CommandSubstitutionAssignmentValue {
         /// Namespace of an assignment-bearing nested source scope. This is
         /// provenance identity, not a request/runtime observation.
@@ -459,8 +472,6 @@ pub enum ShellSourceCwdAnchor {
 // Proposals preserve per-pass judgments; final_decision is set only by the
 // final decision phase after earlier passes have contributed evidence.
 pub struct RunnerContext {
-    assume_protected_defaults: bool,
-    protected_native_variants: std::collections::BTreeMap<String, String>,
     module_contract_scope: Option<crate::ModuleContractScope>,
     resource_authority: Option<crate::ResourceAuthoritySnapshot>,
     filesystem: crate::filesystem::FilesystemViewHandle,
@@ -503,8 +514,6 @@ impl RunnerContext {
 
     pub fn with_policy(request: CheckRequest, policy: PolicyConfig) -> Self {
         Self {
-            assume_protected_defaults: false,
-            protected_native_variants: Default::default(),
             module_contract_scope: None,
             resource_authority: None,
             filesystem: Default::default(),
@@ -540,26 +549,6 @@ impl RunnerContext {
 
     pub fn request(&self) -> &CheckRequest {
         &self.request
-    }
-
-    pub fn set_protected_defaults_for_static_judgment(&mut self) {
-        self.assume_protected_defaults = true;
-    }
-
-    pub fn set_protected_native_variants_for_static_judgment(
-        &mut self,
-        native_variants: std::collections::BTreeMap<String, String>,
-    ) {
-        self.set_protected_defaults_for_static_judgment();
-        self.protected_native_variants = native_variants;
-    }
-
-    pub fn assumes_protected_defaults(&self) -> bool {
-        self.assume_protected_defaults
-    }
-
-    pub fn protected_native_variants(&self) -> &std::collections::BTreeMap<String, String> {
-        &self.protected_native_variants
     }
 
     pub fn set_module_contract_scope(&mut self, scope: crate::ModuleContractScope) {

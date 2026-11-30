@@ -1,7 +1,7 @@
 use crate::{
-    CommandProfile, EnvironmentValueRef, MaterializedProjectedInvocation, ProjectedArg,
-    OptionEnvironmentSyntax, ProjectedArgKind, SessionBindings, SessionValue, ValueMaterialization,
-    argument_structure,
+    ArgumentFieldCount, CommandProfile, EnvironmentValueRef, ExecutionEnvironment,
+    MaterializedProjectedInvocation, OptionEnvironmentSyntax, ProjectedArg, ProjectedArgKind,
+    SessionBindings, SessionValue, ValueMaterialization, argument_structure,
 };
 
 pub fn option_environment_observation(
@@ -10,8 +10,8 @@ pub fn option_environment_observation(
     bindings: &SessionBindings,
 ) -> Option<(caushell_types::ShellEnvironmentSnapshot, bool)> {
     let input = profile.option_environment.as_ref()?;
-    let prefix = crate::materialize_prefix_environment(command, bindings);
-    Some(observe(&input.name, &prefix, bindings))
+    let environment = ExecutionEnvironment::for_command(bindings, command);
+    Some((environment.observation(&input.name), environment.prefix_value(&input.name).is_some()))
 }
 
 pub fn option_environment_observations(
@@ -22,58 +22,29 @@ pub fn option_environment_observations(
     let Some(input) = &profile.option_environment else {
         return Vec::new();
     };
-    let prefix = crate::materialize_prefix_environment(command, bindings);
-    input.names().map(|name| observe(name, &prefix, bindings)).collect()
+    let environment = ExecutionEnvironment::for_command(bindings, command);
+    input.names().map(|name| {
+        (environment.observation(name), environment.prefix_value(name).is_some())
+    }).collect()
 }
 
-fn observe(
-    name: &str,
-    prefix: &[(String, SessionValue)],
-    bindings: &SessionBindings,
-) -> (caushell_types::ShellEnvironmentSnapshot, bool) {
-    let from_prefix = prefix.iter().rev().find(|(key, _)| key == name);
-    let value = from_prefix
-        .map(|(_, v)| EnvironmentValueRef::Present(v))
-        .unwrap_or_else(|| bindings.environment_value(name));
-    let value = match value {
-        EnvironmentValueRef::Absent => caushell_types::ShellEnvironmentValue::Absent,
-        EnvironmentValueRef::Present(SessionValue::ExactScalar(value))
-        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value, .. }) => {
-            caushell_types::ShellEnvironmentValue::Present {
-                value: value.clone(),
-            }
-        }
-        _ => caushell_types::ShellEnvironmentValue::Unknown,
-    };
-    (
-        caushell_types::ShellEnvironmentSnapshot {
-            name: name.into(),
-            value,
-        },
-        from_prefix.is_some(),
-    )
-}
-
-pub(crate) fn prepend(
+pub(crate) fn prepare(
     profile: &CommandProfile,
     command: &caushell_parse::CommandFact,
-    bindings: &SessionBindings,
+    environment: &ExecutionEnvironment<'_>,
     projection: &mut MaterializedProjectedInvocation,
 ) -> Result<(), String> {
     let Some(input) = &profile.option_environment else {
         return Ok(());
     };
-    let prefix = crate::materialize_prefix_environment(command, bindings);
     if input.syntax == OptionEnvironmentSyntax::Bzip2 {
         let mut args = Vec::new();
         for name in input.names() {
-            let (observation, _) = observe(name, &prefix, bindings);
+            let observation = environment.observation(name);
             match observation.value {
                 caushell_types::ShellEnvironmentValue::Absent => continue,
                 caushell_types::ShellEnvironmentValue::Unknown => {
-                    if prefix.iter().any(|(key, _)| key == name)
-                        || bindings.environment_names().contains(name)
-                    {
+                    if environment.names().any(|key| key == name) {
                         return Err(format!("{name} option bytes are unresolved"));
                     }
                 }
@@ -122,65 +93,76 @@ pub(crate) fn prepend(
         projection.arg_resolutions = resolutions;
         return Ok(());
     }
-    let value = prefix
-        .iter()
-        .rev()
-        .find(|(name, _)| name == &input.name)
-        .map(|(_, value)| EnvironmentValueRef::Present(value))
-        .unwrap_or_else(|| bindings.environment_value(&input.name));
-    let text = match value {
-        EnvironmentValueRef::Absent | EnvironmentValueRef::Unknown => return Ok(()),
+    let words = match environment.value(&input.name) {
+        EnvironmentValueRef::Absent | EnvironmentValueRef::Unknown => Vec::new(),
         EnvironmentValueRef::Present(SessionValue::ExactScalar(text))
-        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value: text, .. }) => text,
+        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value: text, .. }) => {
+            let words = crate::dispatch_string::gnu_wordsplit(text).ok_or_else(|| {
+                format!(
+                    "{} option syntax is unresolved or exceeds its budget",
+                    input.name
+                )
+            })?;
+            if text.contains("$(") || text.contains('`') {
+                return Err("native environment command substitution is unsupported".into());
+            }
+            words
+        }
         _ => return Err(format!("{} option bytes are unresolved", input.name)),
     };
-    let words = crate::dispatch_string::gnu_wordsplit(text).ok_or_else(|| {
-        format!(
-            "{} option syntax is unresolved or exceeds its budget",
-            input.name
-        )
-    })?;
-    if text.contains("$(") || text.contains('`') {
-        return Err("native environment command substitution is unsupported".into());
-    }
-    if words.is_empty() {
+
+    let explicit = &projection.invocation.args;
+    let first = explicit.first().map(argument_structure);
+    if words.is_empty()
+        && first.as_ref().is_none_or(|word| {
+            word.fields == ArgumentFieldCount::ExactlyOne && word.static_prefix.starts_with('-')
+        })
+    {
         return Ok(());
     }
-    let mut environment_invocation = projection.invocation.clone();
-    environment_invocation.args = words
-        .iter()
-        .map(|text| native_arg(text, &command.span))
-        .collect();
-    let ownership = crate::root_option_ownership(profile, &environment_invocation)
-        .ok_or("environment option grammar is not declared")?;
-    if ownership.ownership_unresolved
-        || ownership.error.is_some()
-        || ownership.terminator.is_some()
-        || ownership
-            .positionals
-            .as_ref()
-            .is_some_and(|positions| !positions.is_empty())
-        || !ownership.additional_positionals.is_empty()
-    {
-        return Err(format!(
-            "{} has incomplete option ownership or non-option arguments",
-            input.name
-        ));
+    if !words.is_empty() {
+        let mut environment_invocation = projection.invocation.clone();
+        environment_invocation.args = words
+            .iter()
+            .map(|text| native_arg(text, &command.span))
+            .collect();
+        let ownership = crate::root_option_ownership(profile, &environment_invocation)
+            .ok_or("environment option grammar is not declared")?;
+        if ownership.ownership_unresolved
+            || ownership.error.is_some()
+            || ownership.terminator.is_some()
+            || ownership
+                .positionals
+                .as_ref()
+                .is_some_and(|positions| !positions.is_empty())
+            || !ownership.additional_positionals.is_empty()
+        {
+            return Err(format!(
+                "{} has incomplete option ownership or non-option arguments",
+                input.name
+            ));
+        }
+        if explicit
+            .iter()
+            .any(|arg| argument_structure(arg).exact_value().is_none())
+        {
+            return Err("environment options require complete explicit argv".into());
+        }
     }
-    let argv = projection
-        .invocation
-        .args
-        .iter()
-        .map(|arg| argument_structure(arg).exact_value().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| "environment options require complete explicit argv".to_string())?;
-    let fields = modern_tar_fields(&argv)
+
+    // Old-style letters own the following argv words before those words can
+    // take part in the regular option scan, even without TAR_OPTIONS.
+    let first = first
+        .as_ref()
+        .map(|word| word.exact_value().ok_or("tar option style is unresolved"))
+        .transpose()?;
+    let fields = modern_tar_fields(first, explicit.len())
         .ok_or_else(|| "old-style option ownership is unresolved".to_string())?;
     if words.len() + fields.len() > 4096
         || words
             .iter()
-            .chain(argv.iter())
             .map(String::len)
+            .chain(explicit.iter().map(|arg| arg.text.len()))
             .sum::<usize>()
             > 65_536
     {
@@ -235,19 +217,19 @@ fn native_arg(text: &str, span: &caushell_parse::SourceSpan) -> ProjectedArg {
 /// are prepended. Other old grammars remain unproved, never positional data.
 pub(crate) fn modern_tar_argv(argv: &[String]) -> Option<Vec<String>> {
     Some(
-        modern_tar_fields(argv)?
+        modern_tar_fields(argv.first().map(String::as_str), argv.len())?
             .into_iter()
             .map(|(index, replacement)| replacement.unwrap_or_else(|| argv[index].clone()))
             .collect(),
     )
 }
 
-fn modern_tar_fields(argv: &[String]) -> Option<Vec<(usize, Option<String>)>> {
-    let Some(first) = argv.first() else {
+fn modern_tar_fields(first: Option<&str>, argc: usize) -> Option<Vec<(usize, Option<String>)>> {
+    let Some(first) = first else {
         return Some(Vec::new());
     };
     if first.starts_with('-') {
-        return Some((0..argv.len()).map(|index| (index, None)).collect());
+        return Some((0..argc).map(|index| (index, None)).collect());
     }
     if first.is_empty() || !first.bytes().all(|c| b"cxtrudAvphOPzjJSfC".contains(&c)) {
         return None;
@@ -257,11 +239,13 @@ fn modern_tar_fields(argv: &[String]) -> Option<Vec<(usize, Option<String>)>> {
     for letter in first.chars() {
         result.push((0, Some(format!("-{letter}"))));
         if matches!(letter, 'f' | 'C') {
-            argv.get(operand)?;
+            if operand >= argc {
+                return None;
+            }
             result.push((operand, None));
             operand += 1;
         }
     }
-    result.extend((operand..argv.len()).map(|index| (index, None)));
+    result.extend((operand..argc).map(|index| (index, None)));
     Some(result)
 }

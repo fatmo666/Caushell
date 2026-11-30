@@ -29,6 +29,11 @@ pub struct ResolvedInvocationArtifact {
 }
 
 impl ResolvedInvocationArtifact {
+    /// True when the resolver identified the actual built-in GNU find variant.
+    pub fn has_attested_gnu_find(&self) -> bool {
+        self.bound.gnu_find_identity_verified
+    }
+
     /// Close effects of a standalone symbolic link. The caller has checked
     /// request structure, redirections, and shell execution boundaries. A
     /// supplied span identifies a quoted source capture known to produce one
@@ -44,6 +49,16 @@ impl ResolvedInvocationArtifact {
             &mut self.bound,
             positional_capture,
         );
+    }
+
+    /// A bounded path producer and whether every successful layout emits NUL
+    /// records. Mixed encodings require an independently verified decoder.
+    pub fn find_name_glob_record_root(&self) -> Option<(&str, bool)> {
+        let output = self.bound.find_name_glob_output.as_ref()?;
+        if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
+            return None;
+        }
+        Some((&output.root, !output.line_stream))
     }
 
     /// Positive scalar contract; only explicitly declared shape inputs may
@@ -222,6 +237,7 @@ pub enum ResolveInvocationResult<'a> {
         normalized_command_name: String,
         gap_kind: ResolveGapKind,
         executable_word: Option<ExecutableWord>,
+        approval_network_effects: Option<Box<BoundInvocation>>,
     },
     Resolved(ResolvedInvocation<'a>),
     SelectionError {
@@ -241,6 +257,9 @@ pub enum ResolveInvocationArtifactResult {
         normalized_command_name: String,
         gap_kind: ResolveGapKind,
         executable_word: Option<ExecutableWord>,
+        /// Supplemental effects from a recognized CLI signature. The filename
+        /// still follows the unprofiled executable path and authority checks.
+        approval_network_effects: Option<Box<BoundInvocation>>,
     },
     Resolved(ResolvedInvocationArtifact),
     SelectionError {
@@ -261,10 +280,12 @@ impl<'a> ResolveInvocationResult<'a> {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             } => ResolveInvocationArtifactResult::NoProfile {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             },
             Self::Resolved(resolved) => {
                 ResolveInvocationArtifactResult::Resolved(resolved.into_artifact())
@@ -350,6 +371,19 @@ pub fn resolve_invocation_artifact_with_stdout_proofs(
     .into_artifact()
 }
 
+/// Apply an invocation-local option boundary proved by the caller's analysis
+/// of the executable and its environment and argv provenance.
+pub fn resolve_invocation_artifact_with_leading_options(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    context: InvocationRuntimeContext,
+    bindings: &SessionBindings,
+    executable: &'static str,
+) -> ResolveInvocationArtifactResult {
+    resolve_invocation_with_proofs(registry, command, context, bindings,
+        bindings.command_lookup_domain(), &[], &[], false, Some(executable)).into_artifact()
+}
+
 pub fn resolve_invocation_in_namespace_with_stdout_proofs<'a>(
     registry: &'a ProfileRegistry,
     command: &CommandFact,
@@ -382,7 +416,7 @@ pub fn resolve_invocation_in_lookup_domain_with_stdout_proofs<'a>(
     domain: &crate::CommandLookupDomain,
     proofs: &[(caushell_parse::SourceSpan, crate::SubstitutionOutputProof)],
 ) -> ResolveInvocationResult<'a> {
-    resolve_invocation_with_proofs(registry, command, context, bindings, domain, proofs, &[], false)
+    resolve_invocation_with_proofs(registry, command, context, bindings, domain, proofs, &[], false, None)
 }
 
 /// Resolve a source Bash builtin after the caller owns each operand's shell
@@ -394,7 +428,7 @@ pub fn resolve_source_let_artifact(
     bindings: &SessionBindings,
 ) -> ResolveInvocationArtifactResult {
     resolve_invocation_with_proofs(
-        registry, command, context, bindings, bindings.command_lookup_domain(), &[], &[], true,
+        registry, command, context, bindings, bindings.command_lookup_domain(), &[], &[], true, None,
     )
     .into_artifact()
 }
@@ -410,7 +444,61 @@ pub fn resolve_invocation_artifact_with_argument_proofs(
     fields: &[crate::ArgumentFieldsProof],
 ) -> ResolveInvocationArtifactResult {
     resolve_invocation_with_proofs(registry, command, context, bindings,
-        bindings.command_lookup_domain(), shapes, fields, false).into_artifact()
+        bindings.command_lookup_domain(), shapes, fields, false, None).into_artifact()
+}
+
+fn bind_explicit_path_network_effects(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    context: InvocationRuntimeContext,
+    bindings: &SessionBindings,
+) -> Option<Box<BoundInvocation>> {
+    use crate::{EffectKind, ProfileSourceKind};
+    use caushell_types::{StateOperationDomain, StateOperationKind};
+
+    let (_, basename) = command.command_name.as_deref()?.rsplit_once('/')?;
+    let profile = registry.lookup_in_domain(basename, true, &crate::CommandLookupDomain::External).profile?;
+    if profile.trust.source != ProfileSourceKind::BuiltIn
+        || profile.extensions.get("caushell.profile/explicit_path_network_effects")
+            .and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return None;
+    }
+
+    let projection = project_invocation(command, context);
+    let materialized = crate::materialize_projected_invocation(&projection, bindings);
+    if materialized.shell_expansion_unresolved {
+        return None;
+    }
+    let argv = &materialized.invocation;
+    let selection = select_invocation_for_native_variant(profile, argv, None).ok()?;
+    if selection.form.extensions.get("caushell.form/explicit_path_network_effects")
+        .and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return None;
+    }
+    let mut bound = bind_invocation(profile, argv, &selection);
+    if bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || bound.effects.is_empty()
+        || !bound.effects.iter().all(|effect| {
+            effect.kind == EffectKind::ListenNetwork
+                || effect.kind == EffectKind::StateOperation
+                    && effect.state_operation.is_some_and(|operation| {
+                        matches!(
+                            (operation.domain, operation.operation),
+                            (StateOperationDomain::RemoteAccess, StateOperationKind::Control)
+                                | (StateOperationDomain::RemoteResource, StateOperationKind::Mutate)
+                        )
+                    })
+        })
+    {
+        return None;
+    }
+    // The filename and bound argv provide a possible network effect. They give
+    // no identity or completeness proof and confer no authority to execute it.
+    bound.operation_semantics_unresolved = true;
+    Some(Box::new(bound))
 }
 
 fn resolve_invocation_with_proofs<'a>(
@@ -422,6 +510,7 @@ fn resolve_invocation_with_proofs<'a>(
     proofs: &[(caushell_parse::SourceSpan, crate::SubstitutionOutputProof)],
     fields: &[crate::ArgumentFieldsProof],
     source_let_arithmetic_owned: bool,
+    leading_options_executable: Option<&'static str>,
 ) -> ResolveInvocationResult<'a> {
     let dialect;
     let bindings = if bindings.shell_kind() != context.shell_kind {
@@ -508,10 +597,18 @@ fn resolve_invocation_with_proofs<'a>(
             || profile.primary_name() != "let"
             || profile.identity.execution_domain != crate::ProfileExecutionDomain::ShellBuiltin
     }) else {
+        let approval_network_effects = if !candidate_argv_only
+            && matches!(lookup_domain, crate::CommandLookupDomain::External)
+        {
+            bind_explicit_path_network_effects(registry, command, context, bindings)
+        } else {
+            None
+        };
         return ResolveInvocationResult::NoProfile {
             normalized_command_name,
             gap_kind: ResolveGapKind::NoProfile,
             executable_word: executable_word(),
+            approval_network_effects,
         };
     };
 
@@ -625,9 +722,13 @@ fn resolve_invocation_with_proofs<'a>(
         crate::materialize::materialize_projected_invocation_with_argument_fields(
             &projection, bindings, fields, supports_region_alternatives,
         );
-    if let Err(reason) =
-        crate::option_environment::prepend(profile, command, bindings, &mut materialized_projection)
-    {
+    let environment = crate::ExecutionEnvironment::for_command(bindings, command);
+    if let Err(reason) = crate::option_environment::prepare(
+        profile,
+        command,
+        &environment,
+        &mut materialized_projection,
+    ) {
         return ResolveInvocationResult::SelectionError {
             normalized_command_name: normalized_command_name.clone(),
             gap_kind: ResolveGapKind::OpaqueInvocation,
@@ -666,33 +767,120 @@ fn resolve_invocation_with_proofs<'a>(
     // resolved, exact argv[0] there can identify the ZipInfo persona without
     // treating its data-derived spelling as shell syntax. Shell aliases,
     // functions and assignments that can change lookup retain their checks.
-    let info_zip_variant = (command_name == "zipinfo"
+    let info_zip = crate::is_info_zip_listing_profile(profile);
+    if info_zip
+        && !(executable_spelling == Some(profile.primary_name())
+            && bindings.ordinary_native_lookup_available()
+            && (matches!(lookup_domain, crate::CommandLookupDomain::External)
+                || literal_executable == Some(command_name)
+                    && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
+                    && !bindings.profile_has_alias_shadow(command_name)
+                    && bindings.function_binding(command_name).is_none())
+            && command.prefix_assignments.iter().all(|assignment| {
+                matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
+            }))
+    {
+        return ResolveInvocationResult::SelectionError {
+            normalized_command_name: normalized_command_name.clone(),
+            gap_kind: ResolveGapKind::OpaqueInvocation,
+            error: BindError::UnsupportedProfileFeature {
+                command_name: normalized_command_name,
+                reason: "ZipInfo executable lookup is outside the standard profile".into(),
+            },
+            partial_bound: None,
+        };
+    }
+    // Like the ordinary protected lookup, an external dispatch may identify
+    // its exact argv[0] without reinterpreting it as shell source.
+    let dispatched_variant = (matches!(lookup_domain, crate::CommandLookupDomain::External)
         && executable_spelling == Some(command_name)
-        && (matches!(lookup_domain, crate::CommandLookupDomain::External)
-            || literal_executable == Some(command_name)
-            && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
-            && !bindings.profile_has_alias_shadow(command_name)
-            && bindings.function_binding(command_name).is_none())
-        && command.prefix_assignments.iter().all(|assignment| {
-            matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
-        }))
+        && command_name == profile.primary_name()
+        && command.prefix_assignments.is_empty())
         .then(|| bindings.native_variant(command_name))
-        .flatten()
-        .filter(|variant| crate::is_attested_info_zip_listing(profile, Some(variant)));
-    let native_variant = info_zip_variant.or(native_variant);
-    let original_selection =
-        select_invocation_for_native_variant(profile, original_projection, native_variant);
-    if info_zip_variant.is_some() && !candidate_argv_only {
-        let prefix = crate::materialize_prefix_environment(command, bindings);
+        .flatten();
+    let leading_options = leading_options_executable == Some(command_name) && !candidate_argv_only
+        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+        && matches!(lookup_domain, crate::CommandLookupDomain::External)
+        && executable_spelling == Some(command_name)
+        && profile.primary_name() == command_name
+        && command.prefix_assignments.is_empty();
+    let patterns_do_not_disappear = context.entry_pathname_options
+        && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
+        && literal_executable == Some(profile.primary_name())
+        && command.prefix_assignments.is_empty()
+        && !bindings.profile_has_alias_shadow(command_name)
+        && bindings.function_binding(command_name).is_none()
+        && bindings.ordinary_native_lookup_available()
+        && bindings.pathname_options().is_some_and(|options| !options.nullglob);
+    if !candidate_argv_only
+        && let Some((selection, bound)) = crate::find_name_glob::bind_find_name_globs(
+            profile, original_projection, native_variant, patterns_do_not_disappear,
+        )
+    {
+        return ResolveInvocationResult::Resolved(ResolvedInvocation {
+            normalized_command_name,
+            profile,
+            projection,
+            materialized_projection,
+            selection,
+            bound,
+        });
+    }
+    let directory_operand_selection = (!candidate_argv_only
+        && !materialized_projection.shell_expansion_unresolved)
+        .then(|| {
+            if let Some(variant) = native_variant.or(dispatched_variant) {
+                return crate::select_gnu_sed_directory_operands(
+                    profile, original_projection, bindings, variant,
+                );
+            }
+            // This assignment changes getopt mode without changing executable lookup.
+            if command_name != "sed"
+                || literal_executable != Some(command_name)
+                || lookup_domain != crate::CommandLookupDomain::Shell
+                || bindings.profile_has_alias_shadow(command_name)
+                || bindings.function_binding(command_name).is_some()
+                || !command.prefix_assignments.iter().all(|assignment| {
+                    assignment.name.as_str() == "POSIXLY_CORRECT"
+                })
+                || command.prefix_assignments.is_empty()
+            {
+                return None;
+            }
+            let variant = bindings.native_variant(command_name)?;
+            let child = environment.projected_bindings();
+            crate::select_gnu_sed_directory_operands(profile, original_projection, &child, variant)
+        })
+        .flatten();
+    let original_selection = if let Some(selection) = directory_operand_selection {
+        Ok(selection)
+    } else if leading_options {
+        crate::bind::select_invocation_with_option_scope(
+            profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
+        )
+    } else {
+        select_invocation_for_native_variant(profile, original_projection, native_variant)
+    };
+    if !candidate_argv_only
+        && let Some((selection, bound)) =
+            bind_native_option_rejection(
+                profile, &materialized_projection, bindings,
+                native_variant.or(dispatched_variant), &environment,
+            )
+    {
+        return ResolveInvocationResult::Resolved(ResolvedInvocation {
+            normalized_command_name,
+            profile,
+            projection,
+            materialized_projection,
+            selection,
+            bound,
+        });
+    }
+    if info_zip && !candidate_argv_only {
         let environment_may_supply_args = ["ZIPINFO", "ZIPINFOOPT"].iter().any(|name| {
             use crate::{EnvironmentValueRef, SessionValue};
-            let value = prefix
-                .iter()
-                .rev()
-                .find(|(key, _)| key == name)
-                .map_or_else(|| bindings.environment_value(name), |(_, value)| {
-                    EnvironmentValueRef::Present(value)
-                });
+            let value = environment.value(name);
             !matches!(value, EnvironmentValueRef::Absent)
                 && !matches!(value, EnvironmentValueRef::Present(SessionValue::ExactScalar(text)) if text.is_empty())
         });
@@ -704,7 +892,7 @@ fn resolve_invocation_with_proofs<'a>(
             });
         if !precisely_bound
             && let Some((selection, bound)) = crate::native_effect_envelope::bind_info_zip_listing(
-                profile, &materialized_projection, info_zip_variant, environment_may_supply_args,
+                profile, &materialized_projection, environment_may_supply_args,
             )
         {
             return ResolveInvocationResult::Resolved(ResolvedInvocation {
@@ -744,9 +932,26 @@ fn resolve_invocation_with_proofs<'a>(
                 bound,
                 command,
                 bindings,
+                &environment,
                 selected_native_variant,
             );
             let mut bound = attach_argument_file_effects(profile, &materialized_projection, bound);
+            if profile.primary_name() == "tar"
+                && lookup_domain == crate::CommandLookupDomain::Shell
+                && literal_executable == Some(command_name)
+                && !command.command_name_runtime_data
+                && !bindings.profile_has_alias_shadow(command_name)
+                && bindings.function_binding(command_name).is_none()
+                && command.prefix_assignments.iter().all(|assignment| {
+                    matches!(assignment.name.as_str(), "TAPE" | "TAR_OPTIONS")
+                })
+                && !materialized_projection.shell_expansion_unresolved
+                && let Some(observation) = bindings.observed_archive_default(command_name)
+            {
+                crate::archive::bind_default_archive_output(
+                    profile, &environment, &observation.archive, &mut bound,
+                );
+            }
             let known_printf_format = crate::native_variable_writes::attach(
                 profile, &projection, &materialized_projection, &lookup_domain,
                 context.shell_kind, bindings, &mut bound,
@@ -843,6 +1048,9 @@ fn resolve_invocation_with_proofs<'a>(
                 }
             }
             if !candidate_argv_only && !materialized_projection.shell_expansion_unresolved {
+                crate::native_effect_envelope::retain_gnu_date_query_effects(
+                    profile, &materialized_projection, native_variant, &mut bound,
+                );
                 crate::native_effect_envelope::retain_pv_read_effects_for_split_rate(
                     profile, command, &projection, &selection, bindings, &mut bound,
                 );
@@ -889,6 +1097,8 @@ fn resolve_invocation_with_proofs<'a>(
                 bound.stdout_scalar = None;
                 bound.stdout_scalar_complete = false;
             }
+            bound.gnu_find_identity_verified = command_name == "find"
+                && native_variant == Some("gnu_findutils_4_9_0");
             ResolveInvocationResult::Resolved(ResolvedInvocation {
                 normalized_command_name,
                 profile,
@@ -957,6 +1167,7 @@ fn resolve_invocation_with_proofs<'a>(
                             ),
                             command,
                             bindings,
+                            &environment,
                             None,
                         ),
                     )
@@ -964,12 +1175,120 @@ fn resolve_invocation_with_proofs<'a>(
                     attach_argument_file_effects(
                         profile,
                         &materialized_projection,
-                        crate::environment_inputs::attach(profile, bound, command, bindings, None),
+                        crate::environment_inputs::attach(profile, bound, command, bindings, &environment, None),
                     )
                 }
             }),
         },
     }
+}
+
+fn bind_native_option_rejection<'a>(
+    profile: &'a CommandProfile,
+    materialized: &MaterializedProjectedInvocation,
+    bindings: &SessionBindings,
+    variant: Option<&str>,
+    environment: &crate::ExecutionEnvironment<'_>,
+) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
+    use crate::native_effect_envelope::{
+        NativeRejection, bzip2_short_option_rejected, close_symbolic_shell_argv, native_rejection,
+        symbolic_shell_argv_prefix,
+    };
+    use crate::{
+        ArgumentFieldCount, FormId, NativeArgvEffectEnvelope, StreamContract, StreamInputMode,
+        StreamOutputMode, argument_structure, native_effect_contract_allows_effect,
+        native_effect_contract_is_closed, retain_symbolic_argv_stream_contract,
+    };
+    use caushell_types::{ImplicitInputSource, StreamDataDependency};
+
+    if materialized.shell_expansion_unresolved {
+        return None;
+    }
+    let args = &materialized.invocation.args;
+    let proof = if bzip2_short_option_rejected(profile, &materialized.invocation, environment) {
+        NativeRejection::Bzip2ShortOption
+    } else {
+        native_rejection(profile, variant?, args.iter().map(|arg| {
+            if arg.implicit_input_source.is_some() {
+                return None;
+            }
+            argument_structure(arg).exact_value().map(str::to_owned)
+        }))?
+    };
+    let mut remaining = materialized.clone();
+    let contract = match proof {
+        NativeRejection::ReadOnlyOption => {
+            remaining.invocation.args.remove(0);
+            remaining.arg_resolutions.remove(0);
+            let contract = profile.native_argv_effect_envelope?;
+            if contract.queries_network() || !native_effect_contract_is_closed(profile, contract) {
+                return None;
+            }
+            contract
+        }
+        NativeRejection::OptionWithOperands | NativeRejection::PositionalScript { .. } => {
+            // A parser can handle options before acting on an earlier error.
+            // Only proven operand fields make this branch diagnostics-only.
+            if !args[proof.prefix_len()..].iter().all(|arg| {
+                let shape = argument_structure(arg);
+                !shape.may_start_with("-")
+                    && (shape.fields == ArgumentFieldCount::ExactlyOne
+                        || arg.implicit_input_source == Some(ImplicitInputSource::StdinData)
+                            && arg.node_kind == "runtime_argument_list")
+            }) {
+                return None;
+            }
+            let retained = match proof {
+                NativeRejection::PositionalScript { .. } => proof.prefix_len(),
+                _ => 0,
+            };
+            remaining.invocation.args.truncate(retained);
+            remaining.arg_resolutions.truncate(retained);
+            NativeArgvEffectEnvelope::DataOnly
+        }
+        NativeRejection::Bzip2ShortOption => {
+            remaining.invocation.args.clear();
+            remaining.arg_resolutions.clear();
+            NativeArgvEffectEnvelope::DataOnly
+        }
+    };
+    let prefix = symbolic_shell_argv_prefix(profile, &remaining);
+    let projection = prefix.as_ref().unwrap_or(&remaining.invocation);
+    let selection = select_invocation_for_native_variant(profile, projection, variant).ok()?;
+    let mut bound = if matches!(
+        proof, NativeRejection::PositionalScript { .. } | NativeRejection::Bzip2ShortOption
+    ) {
+        // The exact native rejection happens before the ordinary form effects.
+        BoundInvocation::new(profile.identity.canonical_name.clone(), selection.form.id.clone())
+    } else {
+        attach_bound_argument_materialization(
+            bind_invocation(profile, projection, &selection), &remaining, bindings,
+        )
+    };
+    if proof == NativeRejection::ReadOnlyOption {
+        close_symbolic_shell_argv(profile, &remaining, None, &mut bound);
+    }
+    if bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || bound.effects.iter().any(|effect| !native_effect_contract_allows_effect(contract, effect))
+    {
+        return None;
+    }
+    retain_symbolic_argv_stream_contract(&mut bound, contract);
+    if proof != NativeRejection::ReadOnlyOption {
+        // argv is already formed by the launcher. The rejected invocation
+        // does not consume more bytes or classify any of those operands.
+        bound.stream_contract = Some(StreamContract {
+            stdin_mode: StreamInputMode::Ignored,
+            stdout_mode: StreamOutputMode::Data,
+            stderr_mode: StreamOutputMode::Data,
+            stdout_dependency: StreamDataDependency::Independent,
+            stderr_dependency: StreamDataDependency::Independent,
+            stdout_from_payload: false,
+        });
+    }
+    bound.form_id = FormId::new(crate::NATIVE_OPTION_REJECTION_FORM);
+    Some((selection, bound))
 }
 
 /// Split constant arithmetic only when the owning frame supplies IFS and no
@@ -16068,9 +16387,11 @@ mod tests {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             } => {
                 assert_eq!(normalized_command_name, "custom-tool");
                 assert_eq!(gap_kind, ResolveGapKind::NoProfile);
+                assert!(approval_network_effects.is_none());
                 assert_eq!(
                     executable_word,
                     Some(ExecutableWord {
@@ -16682,6 +17003,7 @@ mod tests {
                     text: "unknown-tool".into(),
                     runtime_data: false,
                 }),
+                approval_network_effects: None,
             }
         );
     }

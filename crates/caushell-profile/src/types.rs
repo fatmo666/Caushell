@@ -99,25 +99,13 @@ pub struct OptionEnvironment {
     pub name: String,
     #[serde(default)]
     pub additional_names: Vec<String>,
-    #[serde(default)]
-    pub allow_unreported: bool,
     pub syntax: OptionEnvironmentSyntax,
-    #[serde(default)]
-    pub static_default: Option<StaticOptionEnvironmentDefault>,
 }
 
 impl OptionEnvironment {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.name.as_str()).chain(self.additional_names.iter().map(String::as_str))
     }
-}
-
-/// Default assumed by the independent, non-authorizing static entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StaticOptionEnvironmentDefault {
-    Absent,
-    AbsentForDirectInvocation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -1549,6 +1537,9 @@ pub struct ConfiguredPathTarget {
     /// This effect supplements an absent source, not a present explicit target.
     pub only_when_sources_absent: bool,
     pub environment: Option<EnvironmentValueSource>,
+    pub environment_fallbacks: Vec<ConfiguredPathEnvironmentFallback>,
+    /// Implicit locations are valid only under the request's original home.
+    pub require_stable_home_for_fallback: bool,
     /// A shell builtin's variable default, including unexported shell locals.
     /// Mutually exclusive with the external-process environment default.
     pub shell_variable: Option<ShellVariableValueSource>,
@@ -1563,6 +1554,12 @@ pub struct ConfiguredPathTarget {
     pub fallback_parent_slots: Vec<SlotName>,
     pub fallback_parent_suffix: Option<String>,
     pub purpose: Option<PathPurpose>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredPathEnvironmentFallback {
+    pub environment: EnvironmentValueSource,
+    pub suffix: String,
 }
 
 /// A tool-level default, not shell expansion. Empty-value handling is declared
@@ -2247,6 +2244,8 @@ pub struct BoundInvocation {
     /// Retained after form selection for command-independent stream projection.
     pub stream_contract: Option<StreamContract>,
     pub stdout_growth: Option<StreamGrowthContract>,
+    pub(crate) gnu_find_identity_verified: bool,
+    pub(crate) find_name_glob_output: Option<crate::find_name_glob::FindNameGlobOutput>,
     /// Whole-argv accounting for extent guarantees, not a global risk policy.
     pub stdout_growth_complete: bool,
     pub stdout_records: Option<StdoutRecordContract>,
@@ -2326,6 +2325,8 @@ impl BoundInvocation {
             form_id,
             stream_contract: None,
             stdout_growth: None,
+            gnu_find_identity_verified: false,
+            find_name_glob_output: None,
             stdout_growth_complete: false,
             stdout_records: None,
             stdout_scalar: None,
@@ -2397,8 +2398,6 @@ pub struct CommandProfile {
     pub argument_files: Vec<ArgumentFileRule>,
     pub environment_inputs: Vec<EnvironmentInput>,
     pub option_environment: Option<OptionEnvironment>,
-    /// Shape eligible for pathname defaults in an independent Bash entry.
-    pub static_bash_pathname_defaults: Option<crate::StaticBashPathnameDefaults>,
     /// Deterministic native stdout for the registered single-path grammar.
     pub native_path_stdout: Option<crate::NativePathStdout>,
     pub archive_extraction: Option<ArchiveExtraction>,
@@ -2492,7 +2491,6 @@ impl CommandProfile {
             argument_files: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
             archive_extraction: None,
             implicit_config_files: Vec::new(),
@@ -2577,6 +2575,9 @@ pub struct ImplicitConfigFile {
     pub protected_account_defaults: Option<ProtectedAccountDefaults>,
     #[serde(default)]
     pub disabled_by_first_argument: FirstArgumentDisable,
+    /// The loader reads the input before this invocation can write to it.
+    #[serde(default)]
+    pub before_command_effects: bool,
 }
 
 /// A protected RQ1 account-default input supplied by a reviewed tool profile.
@@ -2628,12 +2629,17 @@ pub enum ImplicitConfigSource {
     EnvironmentDirectory {
         name: String,
         suffix: String,
+        /// Skip this fallback when the named directory is known and nonempty.
         #[serde(default)]
         unless_environment_set: Option<String>,
         #[serde(default)]
         selection_requires_version: bool,
     },
     AccountHome {
+        suffix: String,
+    },
+    /// Startup input relative to the directory inherited by the process.
+    WorkingDirectory {
         suffix: String,
     },
 }

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from .frame_protocol import protocol
 from .native_inventory import LOADER_NAMES, verified_variants
 import select
 import socket
@@ -136,7 +137,7 @@ class ExternalEngine:
         inventory=getattr(self,'native_inventory',{})
         if inventory.get('commands'):
             names=sorted(set(plan['requirements']['environment_names'])|set(LOADER_NAMES))
-            if len(names)<=128:
+            if len(names)<=protocol.MAX_ENVIRONMENT_FIELDS:
                 plan['requirements']['environment_names']=names
                 plan['requirements']['native_command_names']=sorted(inventory['commands'])
         return plan

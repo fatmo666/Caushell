@@ -40,8 +40,18 @@ fn closed_effects(
     let info_zip_listing = resolved.bound.form_id.as_str() == "__info_zip_listing_effect_envelope__"
         && resolved.bound.native_argv_effect_envelope
             == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
-        && caushell_profile::is_attested_info_zip_listing(profile, bindings.native_variant("zipinfo"));
-    if (!effect_profile(profile, contract) && !gzip_inspection && !info_zip_listing)
+        && caushell_profile::is_info_zip_listing_profile(profile);
+    let native_rejection = resolved.bound.form_id.as_str() == caushell_profile::NATIVE_OPTION_REJECTION_FORM
+        && resolved.bound.native_argv_effect_envelope == Some(caushell_types::NativeArgvEffectEnvelope::DataOnly)
+        && bindings.native_variant(profile.primary_name()).is_some_and(|variant| {
+            caushell_profile::native_rejection_requires_operand_tail(
+                profile, variant,
+                resolved.materialized_projection.invocation.args.iter().map(|arg| {
+                    caushell_profile::argument_structure(arg).exact_value().map(str::to_owned)
+                }),
+            )
+        });
+    if (!effect_profile(profile, contract) && !gzip_inspection && !info_zip_listing && !native_rejection)
         || resolved.bound.operation_semantics_unresolved
         || !resolved.bound.residuals.is_empty()
         || resolved
@@ -54,22 +64,30 @@ fn closed_effects(
     }
     if resolved.bound.native_argv_effect_envelope.is_some() {
         return contract == caushell_types::NativeArgvEffectEnvelope::ContentRead
-            || profile.native_argv_effect_envelope == Some(contract);
+            || profile.native_argv_effect_envelope == Some(contract)
+            || native_rejection;
     }
-    strictly_bound_invocation(profile, resolved).is_some_and(|bound| bound.effects.iter().all(|e| caushell_profile::native_effect_contract_allows_effect(contract, e)))
+    strictly_bound_invocation(profile, resolved, bindings).is_some_and(|bound| bound.effects.iter().all(|e| caushell_profile::native_effect_contract_allows_effect(contract, e)))
 }
 
 /// Reuse the same native ownership audit for every selected effect class.
 /// This proves binding, not output bytes, path authority, or execution success.
-pub(super) fn strictly_bound_invocation(profile: &CommandProfile, resolved: &ResolvedInvocationArtifact) -> Option<caushell_profile::BoundInvocation> {
+pub(super) fn strictly_bound_invocation(
+    profile: &CommandProfile,
+    resolved: &ResolvedInvocationArtifact,
+    bindings: &SessionBindings,
+) -> Option<caushell_profile::BoundInvocation> {
     if resolved.bound.operation_semantics_unresolved || !resolved.bound.residuals.is_empty() { return None; }
     let mut audited = profile.clone();
     audited.opaque_on_unresolved = true;
     audited.read_only_control_surface = false;
     let argv = &resolved.materialized_projection.invocation;
-    let Ok(selection) = select_invocation(&audited, argv) else {
-        return None;
-    };
+    let native_selection = bindings.native_variant(profile.primary_name())
+        .and_then(|variant| {
+            caushell_profile::select_gnu_sed_directory_operands(&audited, argv, bindings, variant)
+        })
+        .filter(|selection| selection.form.id == resolved.bound.form_id);
+    let selection = native_selection.or_else(|| select_invocation(&audited, argv).ok())?;
     // A legacy remaining-positionals binder may consume a runtime tail even
     // when its bytes could be options. Require a per-field non-option bound,
     // or an owned native terminator. A textual -- may instead be an option's

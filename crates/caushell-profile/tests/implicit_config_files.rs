@@ -13,7 +13,8 @@ fn normalizes_ordered_sources_without_command_name_rules() {
     disabled_by_first_argument: {words: [--clean], prefixes: [-C]}
     sources:
       - {kind: environment_directory, name: FIXTURE_HOME, suffix: config}
-      - {kind: account_home, suffix: .fixture}"#,
+      - {kind: account_home, suffix: .fixture}
+      - {kind: working_directory, suffix: .fixture-local}"#,
     ))
     .unwrap();
     let input = &profile.implicit_config_files[0];
@@ -24,6 +25,9 @@ fn normalizes_ordered_sources_without_command_name_rules() {
     assert!(
         matches!(&input.sources[1], ImplicitConfigSource::AccountHome { suffix } if suffix == ".fixture")
     );
+    assert!(
+        matches!(&input.sources[2], ImplicitConfigSource::WorkingDirectory { suffix } if suffix == ".fixture-local")
+    );
     assert_eq!(input.disabled_by_first_argument.prefixes, ["-C"]);
 }
 
@@ -33,6 +37,7 @@ fn rejects_invalid_and_unbounded_search_declarations() {
         "  - {id: startup, sources: []}".to_owned(),
         "  - {id: startup, sources: [{kind: account_home, suffix: /absolute}]}".to_owned(),
         "  - {id: startup, sources: [{kind: account_home, suffix: ../escape}]}".to_owned(),
+        "  - {id: startup, sources: [{kind: working_directory, suffix: ../escape}]}".to_owned(),
         "  - {id: startup, sources: [{kind: environment_directory, name: 'X-Y', suffix: rc}]}".to_owned(),
         "  - {id: startup, sources: [{kind: environment_directory, name: X, suffix: rc, unless_environment_set: ''}]}".to_owned(),
         "  - {id: startup, sources: [{kind: account_home, suffix: rc}], disabled_by_first_argument: {prefixes: ['']}}".to_owned(),

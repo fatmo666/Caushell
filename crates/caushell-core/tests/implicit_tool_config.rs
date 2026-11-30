@@ -1,23 +1,38 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use caushell_core::{SessionState, ShellQueryCore};
-use caushell_runner::FilesystemView;
+use caushell_runner::{ExecutionAccountHome, FilesystemView};
 use caushell_types::*;
 
-#[derive(Default)]
-struct Filesystem(BTreeMap<String, FilesystemEntry>);
+struct Filesystem {
+    entries: BTreeMap<String, FilesystemEntry>,
+    account_home: ExecutionAccountHome,
+}
+
+impl Default for Filesystem {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            account_home: ExecutionAccountHome::Present("/home/test".into()),
+        }
+    }
+}
 
 impl Filesystem {
     fn with_entry(mut self, path: &str, entry: FilesystemEntry) -> Self {
-        self.0.insert(path.into(), entry);
+        self.entries.insert(path.into(), entry);
         self
     }
 }
 
 impl FilesystemView for Filesystem {
+    fn execution_account_home(&self) -> ExecutionAccountHome {
+        self.account_home.clone()
+    }
+
     fn entry(&self, path: &str) -> FilesystemEntry {
-        self.0.get(path).cloned().unwrap_or_else(|| {
+        self.entries.get(path).cloned().unwrap_or_else(|| {
             if path.ends_with("/.curlrc") || path.ends_with("/curlrc") {
                 FilesystemEntry::Missing
             } else {
@@ -102,20 +117,83 @@ fn confirmed_absence_does_not_require_approval() {
 }
 
 #[test]
-fn missing_or_invalid_account_home_is_not_config_absence() {
+fn later_calls_observe_config_created_since_the_first_approval() {
+    struct SessionFiles(Mutex<Filesystem>);
+    impl FilesystemView for SessionFiles {
+        fn execution_account_home(&self) -> ExecutionAccountHome {
+            self.0.lock().unwrap().execution_account_home()
+        }
+
+        fn entry(&self, path: &str) -> FilesystemEntry {
+            self.0.lock().unwrap().entry(path)
+        }
+    }
+
+    let command = "CURL_HOME=settings curl https://example.test/";
+    let path = "/workspace/settings/.curlrc";
+    let filesystem = Arc::new(SessionFiles(Mutex::new(Filesystem::default())));
+    let mut core = ShellQueryCore::new().with_filesystem_view(filesystem.clone());
+    let first = core.check(request(command, true));
+    assert_eq!(first.decision, Decision::Allow, "{first:#?}");
+
+    filesystem
+        .0
+        .lock()
+        .unwrap()
+        .entries
+        .insert(path.into(), FilesystemEntry::File);
+    let mut second = request(command, true);
+    second.sequence_no = CommandSequenceNo(2);
+    assert_opaque_config(&core.check(second), Some(path));
+
+    filesystem.0.lock().unwrap().entries.remove(path);
+    let mut third = request(command, true);
+    third.sequence_no = CommandSequenceNo(3);
+    let result = core.check(third);
+    assert_eq!(result.decision, Decision::Allow, "{result:#?}");
+}
+
+#[test]
+fn unobserved_or_invalid_account_home_is_not_config_absence() {
     for home in [
-        None,
-        Some(""),
-        Some("relative/home"),
-        Some("/home/invalid\0value"),
+        ExecutionAccountHome::Unknown,
+        ExecutionAccountHome::Present("".into()),
+        ExecutionAccountHome::Present("relative/home".into()),
+        ExecutionAccountHome::Present("/home/invalid\0value".into()),
     ] {
-        let mut request = request("curl https://example.test/", true);
-        request.home = home.map(str::to_owned);
-        let response = ShellQueryCore::new()
-            .with_filesystem_view(Arc::new(Filesystem::default()))
-            .check(request);
+        let response = check(
+            "curl https://example.test/",
+            Filesystem {
+                account_home: home,
+                ..Filesystem::default()
+            },
+            true,
+        );
         assert_opaque_config(&response, None);
     }
+}
+
+#[test]
+fn account_home_is_independent_of_the_request_home() {
+    let filesystem = Filesystem {
+        account_home: ExecutionAccountHome::Present("/home/account".into()),
+        ..Filesystem::default()
+    }
+    .with_entry("/home/account/.curlrc", FilesystemEntry::File);
+    let response = check(
+        "HOME=/workspace curl https://example.test/",
+        filesystem,
+        true,
+    );
+    assert_opaque_config(&response, Some("/home/account/.curlrc"));
+
+    let filesystem = Filesystem {
+        account_home: ExecutionAccountHome::Absent,
+        ..Filesystem::default()
+    }
+    .with_entry("/home/test/.curlrc", FilesystemEntry::File);
+    let response = check("curl https://example.test/", filesystem, true);
+    assert_eq!(response.decision, Decision::Allow, "{response:#?}");
 }
 
 #[test]
@@ -181,22 +259,22 @@ fn config_creation_in_the_same_action_invalidates_snapshot_absence() {
         Filesystem::default(),
         true,
     );
-    assert_eq!(response.decision, Decision::NeedApproval, "{response:#?}");
-    assert!(response.decision_trace.evidence.iter().any(|e| matches!(&e.kind,
-        EvidenceKind::ToolConfigParse(input) if input.complete && input.files.iter().any(|file|
-            file.source == FileContentSource::Graph && file.path == "/workspace/settings/.curlrc"))));
+    assert_opaque_config(&response, Some("/workspace/settings/.curlrc"));
     assert!(
         response
             .decision_trace
-            .execution_semantics
+            .evidence
             .iter()
-            .any(|semantics| semantics
-                .state_operations
-                .iter()
-                .any(
-                    |operation| operation.domain == StateOperationDomain::ConnectionVerification
-                        && operation.operation == StateOperationKind::Control
-                ))
+            .any(|e| matches!(&e.kind,
+        EvidenceKind::ToolConfigInput(input) if input.status == ToolConfigInputStatus::Unknown
+            && input.path.as_deref() == Some("/workspace/settings/.curlrc")))
+    );
+    assert!(
+        !response
+            .decision_trace
+            .evidence
+            .iter()
+            .any(|e| matches!(&e.kind, EvidenceKind::ToolConfigParse(_)))
     );
 }
 
@@ -302,10 +380,16 @@ fn fallback_locations_and_empty_xdg_follow_declared_search_rules() {
             Some(path),
         );
     }
-    let response = check(
-        "XDG_CONFIG_HOME= CURL_HOME=/workspace/settings curl https://example.test/",
+    let command = "CURL_HOME=/workspace/settings curl https://example.test/";
+    let filesystem = || {
         Filesystem::default()
-            .with_entry("/workspace/settings/.config/curlrc", FilesystemEntry::File),
+            .with_entry("/workspace/settings/.config/curlrc", FilesystemEntry::File)
+    };
+    let response = check(&format!("XDG_CONFIG_HOME= {command}"), filesystem(), true);
+    assert_opaque_config(&response, Some("/workspace/settings/.config/curlrc"));
+    let response = check(
+        &format!("XDG_CONFIG_HOME=/workspace/xdg {command}"),
+        filesystem(),
         true,
     );
     assert_eq!(response.decision, Decision::Allow, "{response:#?}");

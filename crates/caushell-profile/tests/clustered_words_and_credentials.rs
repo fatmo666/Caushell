@@ -9,7 +9,9 @@ fn resolve(command: &str) -> BoundInvocation {
         &registry,
         &parsed.commands[0],
         InvocationRuntimeContext::default(),
-        &SessionBindings::new(),
+        &SessionBindings::new()
+            .with_inherited_exact_scalar("ZIP", "")
+            .with_inherited_exact_scalar("ZIPOPT", ""),
     ) else {
         panic!("{command}");
     };

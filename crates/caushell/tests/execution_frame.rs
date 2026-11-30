@@ -115,6 +115,7 @@ fn rejected_frame_preserves_the_proposal_receipt_and_replays_after_restart() {
         binding,
         variable_values: Vec::new(),
         integer_variables: Default::default(),
+        archive_defaults: Default::default(),
         native_variants: Default::default(),
         variables: Vec::new(),
         environment: vec![ShellEnvironmentSnapshot {
@@ -169,6 +170,7 @@ fn rejected_frame_preserves_the_proposal_receipt_and_replays_after_restart() {
     fresh.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
         variable_values: Vec::new(),
         integer_variables: Default::default(),
+        archive_defaults: Default::default(),
         native_variants: Default::default(),
         binding: ExecutionFrameBinding::for_request(
             &fresh.clone().into_check_request(CommandSequenceNo(3)),

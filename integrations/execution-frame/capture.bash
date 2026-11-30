@@ -50,7 +50,8 @@ caushell_frame_declaration() (
 
 caushell_frame_capture() (
     # $1 is a private correlation nonce, remaining arguments are planned names.
-    [[ $1 =~ ^[a-f0-9]{32}$ && $# -le 129 ]] || exit 64
+    # Up to 512 exported names, matching the decoder and frame validator.
+    [[ $1 =~ ^[a-f0-9]{32}$ && $# -le 513 ]] || exit 64
     # Validation uses positional iteration below, in a separate subshell so a
     # requested environment variable named "name" is not shadowed by scratch.
     (
@@ -91,7 +92,7 @@ caushell_frame_capture() (
 # nonce, environment count, environment names, then partial shell scalar names.
 # The separate channel must never promote unexported values into child env.
 caushell_frame_capture_plan() (
-    [[ $2 =~ ^[0-9]+$ && $2 -le 128 && $# -ge $((2+$2)) && $# -le $((130+$2)) ]] || exit 64
+    [[ $2 =~ ^[0-9]+$ && $2 -le 512 && $# -ge $((2+$2)) && $# -le $((130+$2)) ]] || exit 64
     caushell_frame_capture "$1" "${@:3:$2}" || exit 64
     shift "$((2+$2))"
     if (( $# )); then
@@ -119,7 +120,7 @@ caushell_frame_capture_plan() (
 # Builtin type reads this owning frame's functions, aliases, hash table and PATH;
 # it never executes the selected program. Missing/relative/ambiguous lookup is unknown.
 caushell_frame_capture_extended() (
-    [[ $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ && $4 =~ ^[0-9]+$ && $2 -le 128 && $3 -le 128 && $4 -le 16 && $# -eq $((4+$2+$3+$4)) ]] || exit 64
+    [[ $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ && $4 =~ ^[0-9]+$ && $2 -le 512 && $3 -le 128 && $4 -le 16 && $# -eq $((4+$2+$3+$4)) ]] || exit 64
     caushell_frame_capture_plan "$1" "$2" "${@:5:$(( $2+$3 ))}" || exit 64
     shift "$((4+$2+$3))"
     builtin printf 'caushell-native-executables-v1\0'

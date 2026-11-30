@@ -57,62 +57,35 @@ fn stdout_and_test_never_declare_file_mutations() {
     }
 }
 #[test]
-fn native_decode_suffixes_are_not_misclassified_as_compression() {
+fn bzip_landed_outputs_declare_modifier_gated_erasure() {
+    use caushell_profile::HostRiskSemanticClass;
     use caushell_types::DerivedPathRule;
-    for (command, expected) in [
-        (
-            "bzip2 -d x.bz2",
-            DerivedPathRule::StripSuffix {
-                suffix: ".bz2".into(),
-            },
-        ),
-        (
-            "bzip2 -dk x.bz",
-            DerivedPathRule::StripSuffix {
-                suffix: ".bz".into(),
-            },
-        ),
-        (
-            "bzip2 -d x.tbz2",
-            DerivedPathRule::ReplaceSuffix {
-                from: ".tbz2".into(),
-                to: ".tar".into(),
-            },
-        ),
-        (
-            "bzip2 -dk x.tbz",
-            DerivedPathRule::ReplaceSuffix {
-                from: ".tbz".into(),
-                to: ".tar".into(),
-            },
-        ),
-        (
-            "gunzip x.gz",
-            DerivedPathRule::StripSuffix {
-                suffix: ".gz".into(),
-            },
-        ),
-        (
-            "compress -d x.Z",
-            DerivedPathRule::StripSuffix {
-                suffix: ".Z".into(),
-            },
-        ),
-    ] {
+    for command in ["bzip2 -k file", "bzip2 -dk file.bz2 other.tbz plain"] {
+        let b = bound(command);
+        assert!(!has(&b, EffectKind::DeletePath));
+        let write = b.effects.iter().find(|effect| effect.kind == EffectKind::WritePath).unwrap();
+        assert_eq!(write.host_risk.semantic_class, Some(HostRiskSemanticClass::FileContentErasureTarget));
+        assert_eq!(write.host_risk.required_modifiers.len(), 1);
+        assert_eq!(write.host_risk.required_modifiers[0].as_str(), "force");
+        if command.contains("-dk") {
+            assert!(matches!(&write.target, EffectTarget::DerivedPath(t)
+                if matches!(&t.rule, DerivedPathRule::RewriteSuffix { otherwise_append, .. }
+                    if otherwise_append == ".out")));
+        }
+    }
+}
+
+#[test]
+fn other_native_decode_suffixes_are_not_misclassified_as_compression() {
+    use caushell_types::DerivedPathRule;
+    for (command, suffix) in [("gunzip x.gz", ".gz"), ("compress -d x.Z", ".Z")] {
         let b = bound(command);
         assert!(
-            b.effects
-                .iter()
-                .any(|e| matches!(&e.target, EffectTarget::DerivedPath(t) if t.rule == expected)),
+            b.effects.iter().any(|effect| matches!(&effect.target, EffectTarget::DerivedPath(t)
+                if t.rule == DerivedPathRule::StripSuffix { suffix: suffix.into() })),
             "{command}: {b:?}"
         );
     }
-}
-#[test]
-fn bzip_unknown_decode_names_use_native_sibling_family_not_fake_bz2_output() {
-    use caushell_types::DerivedPathRule;
-    let b = bound("bzip2 -d arbitrary");
-    assert!(b.effects.iter().any(|e| matches!(&e.target, EffectTarget::DerivedPath(t) if t.rule == DerivedPathRule::SiblingFiles)));
 }
 #[test]
 fn no_file_inputs_use_stdin_and_stdout_without_a_dash_file() {
@@ -155,15 +128,11 @@ fn explicit_gunzip_stdin_and_file_inputs_keep_both_effects() {
     assert!(!has(&bound("gunzip -"), EffectKind::WritePath));
 }
 #[test]
-fn unknown_options_and_conflicting_bzip_modes_keep_analysis_gap() {
+fn unknown_options_and_opaque_dash_operands_keep_analysis_gap() {
     for command in [
         "bzip2 --unknown file",
         "gunzip --unknown file.gz",
         "compress --unknown file",
-        "bzip2 -dt file.bz2",
-        "bzip2 -td file.bz2",
-        "bzip2 -dz file.bz2",
-        "bzip2 -tc file.bz2",
         "bzip2 -- -",
     ] {
         let parsed = parse_command(command, ShellKind::Bash).unwrap();

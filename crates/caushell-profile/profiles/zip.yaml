@@ -10,9 +10,11 @@ opaque_on_unresolved: true
 environment_inputs:
   - name: startup_options
     environment: {name: ZIPOPT, empty_is_unset: true}
+    require_observation: true
     semantic: &native_options {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
   - name: alternate_startup_options
     environment: {name: ZIP, empty_is_unset: true}
+    require_observation: true
     semantic: *native_options
 
 forms:

@@ -165,6 +165,9 @@ fn ordinary_unzip_member_in_workspace(
             && directories.all(|target| workspace_write(policy, &target.resolution));
     }
 
+    if record.inherited_scope.static_input_cwd_unproven {
+        return false;
+    }
     let Some(cwd) = ctx
         .execution_cwd_for_node(&record.source_node_id)
         .and_then(EffectiveCwd::as_known)

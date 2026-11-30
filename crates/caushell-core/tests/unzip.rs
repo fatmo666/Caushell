@@ -14,7 +14,9 @@ fn request(command: &str) -> CheckRequest {
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
         shell_kind: ShellKind::Bash,
-        shell_state_before: ShellStateSnapshot::new("/workspace"),
+        shell_state_before: ShellStateSnapshot::new("/workspace")
+            .with_environment_observation("UNZIP", ShellEnvironmentValue::Absent)
+            .with_environment_observation("UNZIPOPT", ShellEnvironmentValue::Absent),
         home: Some("/home/alice".into()),
         workspace_root: Some("/workspace".into()),
         runtime: RuntimeMetadata {
@@ -22,6 +24,68 @@ fn request(command: &str) -> CheckRequest {
             tool_name: None,
             shell_runtime_capabilities: ShellRuntimeCapabilities::persistent_shell(),
         },
+    }
+}
+#[test]
+fn default_options_require_observed_empty_or_absent_values() {
+    let command = "unzip -l archive.zip";
+    let mut core = ShellQueryCore::new();
+    let mut judge = |input| {
+        core.try_check_with_intent(input, CheckIntent::JudgeOnly)
+            .unwrap()
+            .response
+    };
+    assert_eq!(judge(request(command)).decision, Decision::Allow);
+    for name in ["UNZIP", "UNZIPOPT"] {
+        for (index, (value, expected)) in [
+            (None, Decision::NeedApproval),
+            (Some(ShellEnvironmentValue::Unknown), Decision::NeedApproval),
+            (
+                Some(ShellEnvironmentValue::Present { value: "-q".into() }),
+                Decision::NeedApproval,
+            ),
+            (
+                Some(ShellEnvironmentValue::Present {
+                    value: String::new(),
+                }),
+                Decision::Allow,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = request(command);
+            input.session_id = SessionId::new(format!("unzip-default-{name}-{index}"));
+            input
+                .shell_state_before
+                .environment
+                .retain(|entry| entry.name != name);
+            if let Some(value) = value {
+                input.shell_state_before = input
+                    .shell_state_before
+                    .with_environment_observation(name, value);
+            }
+            let result = judge(input);
+            assert_eq!(result.decision, expected, "{name}: {result:#?}");
+        }
+    }
+}
+
+#[test]
+fn option_observations_follow_effective_child_environment() {
+    for command in [
+        "UNZIP=-q unzip -l archive.zip",
+        "export UNZIPOPT=-q; unzip -l archive.zip",
+        "UNZIPOPT=\"$unknown\" unzip -l archive.zip",
+    ] {
+        check(command, Decision::NeedApproval);
+    }
+    for command in [
+        "UNZIP=-q; unzip -l archive.zip",
+        "export UNZIPOPT=-q; unset UNZIPOPT; unzip -l archive.zip",
+        "UNZIP=-q env -u UNZIP unzip -l archive.zip",
+    ] {
+        check(command, Decision::Allow);
     }
 }
 fn check(command: &str, expected: Decision) -> CheckResponse {
@@ -99,7 +163,11 @@ fn shell_effects_and_ordinary_extraction_remain_guarded() {
         "cd /opt && unzip archive.zip -l",
         "cd /opt && unzip archive.zip -h",
         "UNZIPOPT='-d /opt/out' unzip archive.zip",
-        "find . -name '*.zip' -exec unzip {} \\;",
+        "find . -name '*.zip' -execdir /usr/bin/unzip {} \\;",
+        "find . -name '*.zip' -exec unzip -d ./out {} \\;",
+        "find . -name '*.zip' -exec unzip -d /opt/out {} \\;",
+        "find . -name '*.zip' -exec unzip {} \\; > /opt/out",
+        "xargs -0 -n 1 unzip -n",
         "unzip -l archive.zip; touch /opt/out",
     ] {
         check(command, Decision::NeedApproval);
@@ -120,6 +188,8 @@ fn workspace_default_extraction_retains_unknown_member_paths() {
         "unzip archive.zip",
         "unzip -o -- archive.zip",
         "cd videos_backup && unzip archive.zip",
+        "env unzip -n archive.zip",
+        "find . -name '*.zip' -exec unzip {} \\;",
     ] {
         let result = check(command, Decision::Allow);
         assert!(

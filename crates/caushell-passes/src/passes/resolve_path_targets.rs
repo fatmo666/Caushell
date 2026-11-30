@@ -3,7 +3,7 @@ use caushell_profile::{
     BoundArgumentMaterialization, EffectKind, EffectTarget, FilesystemNamespaceImpact,
     SemanticValueRef, SemanticValueResolution,
 };
-use caushell_query::{IoTarget, IoTargetQuery};
+use caushell_query::IoTarget;
 use caushell_runner::{PendingMutation, RunnerContext, SessionTransformPass, SessionView};
 use caushell_types::{
     PathNamespaceEffect, PathResolution, PathTargetAccess, PathTargetFact, PathTargetOperation, SemanticGapKind,
@@ -47,7 +47,6 @@ struct Input {
     fact: PathTargetFact,
     namespace_write: bool,
     pending_resolution: bool,
-    direct_content_output: bool,
     cwd_dependent: bool,
     directory_anchor: Option<String>,
     namespace_effect: Option<caushell_types::PathNamespaceEffect>,
@@ -160,19 +159,23 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             baselines.push((resolution, observations));
         }
         let closed_tree = namespace_operations_complete(ctx, true);
+        let append_batches = closed_tree.then(|| {
+            entry_relocation::preserve_regular_file_batches(&mut inputs, &baselines, &records)
+        }).flatten();
         let backup_groups = entry_relocation::closed_backup_groups(&inputs, &baselines);
         let ordered_transfers = if closed_tree {
             tree_evidence.extend(entry_relocation::close_families(
                 &mut inputs, &mut baselines, &mut resolver,
                 ctx.filesystem_view(), &mut tree_budget,
                 ctx.request().shell_state_before.cwd(),
-                |node| ctx.parsed_command().is_some_and(|parsed| {
-                    records.get(node).is_some_and(|record| {
-                        directory_setup::foreground_command(parsed, record).is_some()
-                    }) && parsed.commands.iter().all(|command| {
-                        command.terminator != Some(caushell_parse::StatementTerminator::Background)
-                    })
-                }),
+                |node| append_batches.as_ref().and_then(|pair| pair.empty.as_deref()) == Some(node)
+                    || ctx.parsed_command().is_some_and(|parsed| {
+                        records.get(node).is_some_and(|record| {
+                            directory_setup::foreground_command(parsed, record).is_some()
+                        }) && parsed.commands.iter().all(|command| {
+                            command.terminator != Some(caushell_parse::StatementTerminator::Background)
+                        })
+                    }),
             ));
             directory_setup::prove_transfers(
                 ctx, &inputs, &mut baselines, &records, &mut resolver, &mut tree_budget,
@@ -208,6 +211,10 @@ impl SessionTransformPass for ResolvePathTargetsPass {
         let mut comparisons = 0usize;
         let completes_before_writer = |target: &Input, writer: &Input| {
             entry_relocation::same_backup_operation(target, writer, &backup_groups)
+                || append_batches.as_ref().is_some_and(|pair| {
+                    target.fact.source_node_id == pair.nonempty
+                        && pair.empty.as_ref() == Some(&writer.fact.source_node_id)
+                })
                 || unzip_setup::completes_before_unzip(
                 target,
                 writer,
@@ -231,7 +238,6 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             // It cannot participate in a closed abstract namespace proof.
             std::collections::BTreeSet::new()
         };
-        let mut terminal_device = None;
         for index in 0..inputs.len() {
             if !inputs[index].pending_resolution {
                 continue;
@@ -304,27 +310,6 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     SemanticGapKind::UnresolvedOperation,
                     "directory family cannot be closed over opaque action semantics",
                 );
-            }
-            let input = &inputs[index];
-            if input.direct_content_output
-                && !input.cwd_dependent
-                && ctx.assumes_protected_defaults()
-                && let Some(spelling) = input.fact.spelling.as_deref()
-                && spelling == IoTargetQuery::CONTROLLING_TERMINAL_PATH
-                && let SemanticResolution::Resolved { value } = &resolution
-                && let Some(IoTarget::ControllingTerminal) =
-                    IoTargetQuery::controlling_terminal_output(
-                        spelling,
-                        value,
-                        *terminal_device.get_or_insert_with(|| {
-                            ctx.filesystem_view().has_controlling_terminal_device()
-                        }),
-                    )
-            {
-                resolution = SemanticResolution::NotApplicable {
-                    reason: "content output to the verified Linux controlling-terminal device"
-                        .into(),
-                };
             }
             // Keep the existing directory-scope resolution for callers.
             // The lexical fact retains the basename family used above to
@@ -496,7 +481,6 @@ fn new_input(
             && operation != PathTargetOperation::Metadata
             && access != PathTargetAccess::Follow,
         pending_resolution: true,
-        direct_content_output: false,
         cwd_dependent: false,
         directory_anchor: None,
         namespace_effect: None,
@@ -562,22 +546,6 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                         );
                         let mut spelling =
                             target_spelling(record, &target.slot_name, &lexical, base, home);
-                        let direct_content_output = operation == PathTargetOperation::Write
-                            && access == PathTargetAccess::Follow
-                            && !archive_members
-                            && effect.namespace_effect.is_none()
-                            && effect.path_access == Some(caushell_profile::PathAccessKind::ContentOpen)
-                            && matches!(&effect.target, EffectTarget::Slot(_))
-                            && matches!(
-                                record.result(),
-                                caushell_profile::ResolveInvocationArtifactResult::Resolved(_)
-                            );
-                        if ctx.assumes_protected_defaults()
-                            && direct_content_output
-                            && lexical.concrete_path() == Some(IoTargetQuery::CONTROLLING_TERMINAL_PATH)
-                        {
-                            spelling = target.terminal_operand_spelling.clone();
-                        }
                         let mut not_applicable = false;
                         if access == PathTargetAccess::Follow
                             && lexical.concrete_path().is_some_and(|p| {
@@ -636,7 +604,6 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                                 text: "backup beside the effective move destination".into(),
                             };
                         }
-                        input.direct_content_output = direct_content_output;
                         input.fact.metadata_mutation = target.metadata_mutation.clone();
                         // A plugin/config/wrapper may execute arbitrary logic;
                         // its declaration is not a closed namespace transformer.
@@ -837,11 +804,6 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                         reason: "redirection uses a non-filesystem channel".into(),
                     };
                 }
-                input.direct_content_output = path
-                    .fact
-                    .operator
-                    .as_deref()
-                    .is_some_and(is_file_write_redirection_operator);
                 input.cwd_dependent = path.cwd_dependent;
                 inputs.push(input);
             }
@@ -889,12 +851,6 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                 reason: "redirection uses a non-filesystem channel".into(),
             };
         }
-        input.direct_content_output = syntax
-            .path
-            .fact
-            .operator
-            .as_deref()
-            .is_some_and(is_file_write_redirection_operator);
         input.cwd_dependent = cwd_dependent;
         inputs.push(input);
     }
