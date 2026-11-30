@@ -282,6 +282,7 @@ pub(crate) enum NativeRejection {
     ReadOnlyOption,
     OptionWithOperands,
     PositionalScript { prefix_len: usize },
+    Bzip2ShortOption,
 }
 
 impl NativeRejection {
@@ -289,12 +290,57 @@ impl NativeRejection {
         match self {
             Self::ReadOnlyOption | Self::OptionWithOperands => 1,
             Self::PositionalScript { prefix_len } => prefix_len,
+            Self::Bzip2ShortOption => 0,
         }
     }
 
     fn requires_operand_tail(self) -> bool {
-        self != Self::ReadOnlyOption
+        matches!(self, Self::OptionWithOperands | Self::PositionalScript { .. })
     }
+}
+
+pub(crate) fn bzip2_short_option_rejected(
+    profile: &CommandProfile,
+    argv: &crate::ProjectedInvocation,
+    environment: &crate::ExecutionEnvironment<'_>,
+) -> bool {
+    let Some(input) = &profile.option_environment else {
+        return false;
+    };
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || input.syntax != crate::OptionEnvironmentSyntax::Bzip2
+        || input.names().any(|name| {
+            matches!(
+                environment.observation(name).value,
+                caushell_types::ShellEnvironmentValue::Unknown
+            )
+        })
+    {
+        return false;
+    }
+
+    // Upstream bzip2 and the Debian build share this closed short-option
+    // alphabet. An invalid member terminates the short pass, before either
+    // build can open input or output files.
+    const SHORT_OPTIONS: &[u8] = b"cdzftksq123456789VLvh";
+    for argument in &argv.args {
+        if argument.implicit_input_source.is_some() {
+            return false;
+        }
+        let shape = crate::argument_structure(argument);
+        let Some(word) = shape.exact_value() else {
+            return false;
+        };
+        if word == "--" {
+            break;
+        }
+        if let Some(short) = word.strip_prefix('-').filter(|s| !s.starts_with('-'))
+            && short.bytes().any(|flag| !SHORT_OPTIONS.contains(&flag))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn native_rejected_first_option(

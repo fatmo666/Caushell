@@ -1133,6 +1133,7 @@ pub enum RawDerivedPathRule {
     AppendSuffix { suffix: String },
     StripSuffix { suffix: String },
     ReplaceSuffix { from: String, to: String },
+    RewriteSuffix { replacements: Vec<(String, String)>, otherwise_append: String },
     UrlBasename,
     Basename,
     PrefixDirectory,

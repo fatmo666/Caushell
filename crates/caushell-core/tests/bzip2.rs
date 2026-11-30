@@ -1,4 +1,6 @@
 //! Static Graph and guard checks; none of the sample commands are executed.
+use std::collections::BTreeSet;
+
 use caushell_core::ShellQueryCore;
 use caushell_graph::{GraphNode, NodeKind, SessionGraph, SessionRead};
 use caushell_passes::{
@@ -241,4 +243,57 @@ fn proven_native_rejections_do_not_erase_shell_or_other_file_effects() {
     let result = check("bzip2 -z ./a.bz2 ./b", Decision::NeedApproval);
     assert!(has(&result, RuleId::FileDeletion));
     check("bzip2 -z ./${unbound}.bz2", Decision::NeedApproval);
+}
+
+#[test]
+fn decompression_derives_a_destination_for_each_operand() {
+    let command = "bzip2 -dk current.bz2 legacy.bz bundle.tbz2 old.tbz plain";
+    let writes: BTreeSet<String> = graph(command)
+        .into_iter()
+        .filter_map(|node| match node.kind {
+            NodeKind::PathFact { role: ResolvedPathRole::Write, resolution, .. } => {
+                resolution.concrete_path().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        ["/workspace/current", "/workspace/legacy", "/workspace/bundle.tar",
+         "/workspace/old.tar", "/workspace/plain.out"]
+            .into_iter().map(str::to_owned).collect()
+    );
+    let outside = check("bzip2 -dk current.bz2 /opt/plain", Decision::NeedApproval);
+    assert!(has(&outside, RuleId::OutsideWorkspaceMutation));
+}
+
+#[test]
+fn forced_disk_output_is_an_independent_erasure_effect() {
+    let forced = check("bzip2 -df input.bz2", Decision::NeedApproval);
+    assert!(has(&forced, RuleId::FileDeletion));
+    assert!(has(&forced, RuleId::FileContentErasure));
+
+    let ordinary = check("bzip2 -d input.bz2", Decision::NeedApproval);
+    assert!(has(&ordinary, RuleId::FileDeletion));
+    assert!(!has(&ordinary, RuleId::FileContentErasure));
+
+    for command in ["bzip2 -dfc input.bz2", "bzip2 -zf input.bz2", "bzip2 -tf input.bz2"] {
+        let result = check(command, Decision::Allow);
+        assert!(!has(&result, RuleId::FileContentErasure));
+    }
+}
+
+#[test]
+fn invalid_native_short_flags_end_before_file_effects() {
+    for command in ["bzip2 -t -X example.bz2", "bzip2 -tX example.bz2"] {
+        let result = check(command, Decision::Allow);
+        assert!(result.decision_trace.execution_semantics.iter().any(|fact|
+            fact.form_id == caushell_profile::NATIVE_OPTION_REJECTION_FORM));
+    }
+    let unknown = ShellQueryCore::new().check(request("bzip2 -t -X example.bz2"));
+    assert_eq!(unknown.decision, Decision::NeedApproval);
+    let operand = check("bzip2 -- -X", Decision::NeedApproval);
+    assert!(has(&operand, RuleId::FileDeletion));
+    let redirected = check("bzip2 -tX example.bz2 > /opt/out", Decision::NeedApproval);
+    assert!(has(&redirected, RuleId::OutsideWorkspaceMutation));
 }

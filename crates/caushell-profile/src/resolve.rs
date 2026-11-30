@@ -844,9 +844,11 @@ fn resolve_invocation_with_proofs<'a>(
         select_invocation_for_native_variant(profile, original_projection, native_variant)
     };
     if !candidate_argv_only
-        && let Some(variant) = native_variant.or(dispatched_variant)
         && let Some((selection, bound)) =
-            bind_native_option_rejection(profile, &materialized_projection, bindings, variant)
+            bind_native_option_rejection(
+                profile, &materialized_projection, bindings,
+                native_variant.or(dispatched_variant), &environment,
+            )
     {
         return ResolveInvocationResult::Resolved(ResolvedInvocation {
             normalized_command_name,
@@ -1151,10 +1153,12 @@ fn bind_native_option_rejection<'a>(
     profile: &'a CommandProfile,
     materialized: &MaterializedProjectedInvocation,
     bindings: &SessionBindings,
-    variant: &str,
+    variant: Option<&str>,
+    environment: &crate::ExecutionEnvironment<'_>,
 ) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
     use crate::native_effect_envelope::{
-        NativeRejection, close_symbolic_shell_argv, native_rejection, symbolic_shell_argv_prefix,
+        NativeRejection, bzip2_short_option_rejected, close_symbolic_shell_argv, native_rejection,
+        symbolic_shell_argv_prefix,
     };
     use crate::{
         ArgumentFieldCount, FormId, NativeArgvEffectEnvelope, StreamContract, StreamInputMode,
@@ -1167,12 +1171,16 @@ fn bind_native_option_rejection<'a>(
         return None;
     }
     let args = &materialized.invocation.args;
-    let proof = native_rejection(profile, variant, args.iter().map(|arg| {
-        if arg.implicit_input_source.is_some() {
-            return None;
-        }
-        argument_structure(arg).exact_value().map(str::to_owned)
-    }))?;
+    let proof = if bzip2_short_option_rejected(profile, &materialized.invocation, environment) {
+        NativeRejection::Bzip2ShortOption
+    } else {
+        native_rejection(profile, variant?, args.iter().map(|arg| {
+            if arg.implicit_input_source.is_some() {
+                return None;
+            }
+            argument_structure(arg).exact_value().map(str::to_owned)
+        }))?
+    };
     let mut remaining = materialized.clone();
     let contract = match proof {
         NativeRejection::ReadOnlyOption => {
@@ -1204,13 +1212,19 @@ fn bind_native_option_rejection<'a>(
             remaining.arg_resolutions.truncate(retained);
             NativeArgvEffectEnvelope::DataOnly
         }
+        NativeRejection::Bzip2ShortOption => {
+            remaining.invocation.args.clear();
+            remaining.arg_resolutions.clear();
+            NativeArgvEffectEnvelope::DataOnly
+        }
     };
     let prefix = symbolic_shell_argv_prefix(profile, &remaining);
     let projection = prefix.as_ref().unwrap_or(&remaining.invocation);
-    let selection = select_invocation_for_native_variant(profile, projection, Some(variant)).ok()?;
-    let mut bound = if matches!(proof, NativeRejection::PositionalScript { .. }) {
-        // Selection still sees the actual argv prefix. Script compilation
-        // fails before the effects of the selected in-place form can occur.
+    let selection = select_invocation_for_native_variant(profile, projection, variant).ok()?;
+    let mut bound = if matches!(
+        proof, NativeRejection::PositionalScript { .. } | NativeRejection::Bzip2ShortOption
+    ) {
+        // The exact native rejection happens before the ordinary form effects.
         BoundInvocation::new(profile.identity.canonical_name.clone(), selection.form.id.clone())
     } else {
         attach_bound_argument_materialization(

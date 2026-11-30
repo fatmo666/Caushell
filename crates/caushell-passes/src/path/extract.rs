@@ -1932,6 +1932,14 @@ fn suffix_transform(text: &str, rule: &DerivedPathRule) -> Option<String> {
         DerivedPathRule::ReplaceSuffix { from, to } => {
             text.strip_suffix(from).map(|stem| format!("{stem}{to}"))
         }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            Some(
+                replacements
+                    .iter()
+                    .find_map(|(from, to)| text.strip_suffix(from).map(|stem| format!("{stem}{to}")))
+                    .unwrap_or_else(|| format!("{text}{otherwise_append}")),
+            )
+        }
         _ => None,
     }
 }
@@ -1956,6 +1964,7 @@ fn derive_path_resolution_from_spelling(
             DerivedPathRule::AppendSuffix { .. }
                 | DerivedPathRule::StripSuffix { .. }
                 | DerivedPathRule::ReplaceSuffix { .. }
+                | DerivedPathRule::RewriteSuffix { .. }
         )
     {
         return match suffix_transform(spelling, rule).filter(|output| !output.is_empty()) {
@@ -2074,6 +2083,16 @@ fn derive_bounded_path_resolution(
         {
             false
         }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append }
+            if !replacements.is_empty()
+                && !otherwise_append.is_empty()
+                && component(otherwise_append)
+                && replacements.iter().all(|(from, to)| {
+                    !from.is_empty() && component(from) && component(to)
+                }) =>
+        {
+            false
+        }
         DerivedPathRule::SiblingFiles | DerivedPathRule::FileNamePrefix => false,
         DerivedPathRule::ChildUnder { relative_path }
             if !relative_path.starts_with('/')
@@ -2164,13 +2183,14 @@ fn derive_path_resolution_from_concrete_source(
                 reason: DerivedPathUnresolvedReason::UnsupportedOperandShape,
             },
         },
-        DerivedPathRule::ReplaceSuffix { from, to } => match source_path.strip_suffix(from) {
-            Some(stripped) => PathResolution::DerivedConcrete {
-                path: normalize_shell_path(&format!("{stripped}{to}")),
+        DerivedPathRule::ReplaceSuffix { .. } | DerivedPathRule::RewriteSuffix { .. } =>
+            match suffix_transform(source_path, rule) {
+            Some(output) if !output.is_empty() => PathResolution::DerivedConcrete {
+                path: normalize_shell_path(&output),
                 basis,
                 rule: rule.clone(),
             },
-            None => PathResolution::DerivedUnresolved {
+            _ => PathResolution::DerivedUnresolved {
                 basis,
                 rule: rule.clone(),
                 reason: DerivedPathUnresolvedReason::UnsupportedOperandShape,
@@ -3145,6 +3165,9 @@ fn derived_path_rule_id_suffix(rule: &DerivedPathRule) -> String {
         DerivedPathRule::StripSuffix { suffix } => format!("strip-suffix:{suffix}"),
         DerivedPathRule::ReplaceSuffix { from, to } => {
             format!("replace-suffix:{from}:{to}")
+        }
+        DerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            format!("rewrite-suffix:{replacements:?}:{otherwise_append}")
         }
         DerivedPathRule::UrlBasename => "url-basename".to_string(),
         DerivedPathRule::Basename => "basename".to_string(),

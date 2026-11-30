@@ -104,6 +104,12 @@ pub enum DerivedPathRule {
         from: String,
         to: String,
     },
+    /// Try each suffix in order on each operand, appending the fallback if
+    /// none matches. An empty replacement removes its matched suffix.
+    RewriteSuffix {
+        replacements: Vec<(String, String)>,
+        otherwise_append: String,
+    },
     UrlBasename,
     /// The final lexical path component, relocated to the execution cwd.
     /// Operates on complete argv data, never on normalized source spelling.

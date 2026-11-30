@@ -8,7 +8,8 @@ option_environment: {name: BZIP2, additional_names: [BZIP], syntax: bzip2}
 opaque_on_unresolved: true
 forms:
   - id: information
-    # Native -V/-L print information, then continue the requested operation.
+    # Upstream -V/-L can continue after printing. Debian exits at that flag.
+    # The shared profile retains file effects whenever continuation is possible.
     selector: &help {kind: has_modifier, modifier: help}
     parameters: [{name: ignored_arguments, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}]
     stream_contract: &quiet {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
@@ -109,7 +110,11 @@ forms:
     parameters: *inputs
     effects:
       - *read
-      - &write_compressed {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: append_suffix, suffix: '.bz2'}, purpose: generic_operand}}
+      - &write_compressed
+        kind: write_path
+        target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: append_suffix, suffix: '.bz2'}, purpose: generic_operand}
+        # Native force unlinks an existing destination before opening output.
+        host_risk: &forced_replacement {semantic_class: file_content_erasure_target, required_modifiers: [force]}
       - &delete {kind: delete_path, target: {kind: slot, name: input_paths}}
       - *compress_transform
     stream_contract: *quiet
@@ -124,63 +129,33 @@ forms:
     parameters: *inputs
     effects: [*read]
     stream_contract: *quiet
-  - id: decompress_bz2
-    selector: {kind: all, items: [*file_operation, *decode, *not_keep, &suffix_bz2 {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\.bz2$'}}]}
+  - id: decompress_files
+    selector: {kind: all, items: [*file_operation, *decode, *not_keep]}
     parameters: *inputs
-    effects: [*read, &write_bz2 {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: strip_suffix, suffix: '.bz2'}, purpose: generic_operand}}, *delete, *decode_transform]
+    effects:
+      - *read
+      - &write_decompressed
+        kind: write_path
+        target:
+          kind: derived_path
+          source: {kind: slot, name: input_paths}
+          rule:
+            kind: rewrite_suffix
+            replacements:
+              - ['.bz2', '']
+              - ['.bz', '']
+              - ['.tbz2', '.tar']
+              - ['.tbz', '.tar']
+            otherwise_append: '.out'
+          purpose: generic_operand
+        host_risk: *forced_replacement
+      - *delete
+      - *decode_transform
     stream_contract: *quiet
-  - id: decompress_bz2_keep
-    selector: {kind: all, items: [*file_operation, *decode, *keep, *suffix_bz2]}
+  - id: decompress_files_keep
+    selector: {kind: all, items: [*file_operation, *decode, *keep]}
     parameters: *inputs
-    effects: [*read, *write_bz2, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_bz
-    selector: {kind: all, items: [*file_operation, *decode, *not_keep, &suffix_bz {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\.bz$'}}]}
-    parameters: *inputs
-    effects: [*read, &write_bz {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: strip_suffix, suffix: '.bz'}, purpose: generic_operand}}, *delete, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_bz_keep
-    selector: {kind: all, items: [*file_operation, *decode, *keep, *suffix_bz]}
-    parameters: *inputs
-    effects: [*read, *write_bz, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_tbz2
-    selector: {kind: all, items: [*file_operation, *decode, *not_keep, &suffix_tbz2 {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\.tbz2$'}}]}
-    parameters: *inputs
-    effects: [*read, &write_tbz2 {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: replace_suffix, from: '.tbz2', to: '.tar'}, purpose: generic_operand}}, *delete, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_tbz2_keep
-    selector: {kind: all, items: [*file_operation, *decode, *keep, *suffix_tbz2]}
-    parameters: *inputs
-    effects: [*read, *write_tbz2, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_tbz
-    selector: {kind: all, items: [*file_operation, *decode, *not_keep, &suffix_tbz {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\.tbz$'}}]}
-    parameters: *inputs
-    effects: [*read, &write_tbz {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: replace_suffix, from: '.tbz', to: '.tar'}, purpose: generic_operand}}, *delete, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_tbz_keep
-    selector: {kind: all, items: [*file_operation, *decode, *keep, *suffix_tbz]}
-    parameters: *inputs
-    effects: [*read, *write_tbz, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_other_name
-    selector:
-      kind: all
-      items:
-        - *file_operation
-        - *decode
-        - *not_keep
-        - &other_name {kind: not, item: {kind: any, items: [*suffix_bz2, *suffix_bz, *suffix_tbz2, *suffix_tbz]}}
-    parameters: *inputs
-    # Includes unknown runtime names: native bzip2 derives sibling outputs for
-    # all decode suffixes, including its '.out' fallback. Do not invent a name.
-    effects: [*read, &sibling_write {kind: write_path, target: {kind: derived_path, source: {kind: slot, name: input_paths}, rule: {kind: sibling_files}, purpose: generic_operand}}, *delete, *decode_transform]
-    stream_contract: *quiet
-  - id: decompress_other_name_keep
-    selector: {kind: all, items: [*file_operation, *decode, *keep, *other_name]}
-    parameters: *inputs
-    effects: [*read, *sibling_write, *decode_transform]
+    effects: [*read, *write_decompressed, *decode_transform]
     stream_contract: *quiet
 modifiers:
   - {id: stdout, matcher: {kind: any_flag, flags: [-c, --stdout]}}
@@ -200,6 +175,8 @@ extensions:
   caushell.profile/source_research: [https://sourceware.org/bzip2/manual/manual.html, https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz]
   caushell.profile/known_limitations:
     - Native 1.0.8 CLI semantics. Supplied BZIP2 and BZIP options enter argv before the command line. Unsupported environment layouts retain an unresolved operation.
-    - Conflicting mode flags and mixed stdin/file mutation forms remain opaque. No last-option precedence or runtime filesystem/header probing is assumed.
+    - Complete option ownership is required to apply native mode precedence. Mixed stdin/file forms and incomplete option layouts remain opaque.
+    - A proven invalid short option before the terminator is diagnostic-only. Unknown long options remain unresolved.
     - Explicit dash operands remain opaque because the native CLI ignores a bare dash before -- and treats it as a filename after --; no false stdin provenance is assigned.
-    - Mixed decode suffix lists may retain unresolved targets for operands not matching the selected suffix form. The fallback is a bounded sibling family, not a guessed concrete .out file.
+    - The suffix table applies separately to each operand. Runtime operands retain conservative bounds when their names are not known.
+    - Force marks possible destination erasure. The profile does not prove that the output is absent.

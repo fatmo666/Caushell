@@ -4340,6 +4340,22 @@ fn normalize_derived_path_rule(
             ensure_non_empty(&to, "effects.target.rule.to")?;
             Ok(caushell_types::DerivedPathRule::ReplaceSuffix { from, to })
         }
+        RawDerivedPathRule::RewriteSuffix { replacements, otherwise_append } => {
+            let mut seen = std::collections::BTreeSet::new();
+            let component = |text: &str| !text.contains(['/', '\0']);
+            if replacements.is_empty()
+                || otherwise_append.is_empty()
+                || !component(&otherwise_append)
+                || replacements.iter().any(|(from, to)| {
+                    from.is_empty() || !component(from) || !component(to) || !seen.insert(from)
+                })
+            {
+                return Err(NormalizeError::InvalidPathAccess(
+                    "rewrite_suffix requires distinct component suffixes and a nonempty fallback".into(),
+                ));
+            }
+            Ok(caushell_types::DerivedPathRule::RewriteSuffix { replacements, otherwise_append })
+        }
         RawDerivedPathRule::UrlBasename => Ok(caushell_types::DerivedPathRule::UrlBasename),
         RawDerivedPathRule::Basename => Ok(caushell_types::DerivedPathRule::Basename),
         RawDerivedPathRule::PrefixDirectory => Ok(caushell_types::DerivedPathRule::PrefixDirectory),
