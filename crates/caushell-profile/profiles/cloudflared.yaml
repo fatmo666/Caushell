@@ -1,0 +1,58 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: cloudflared, aliases: []}
+trust: {tier: tier_a, source: built_in}
+platform: {os_families: [posix, linux], shell_families: [], requires_features: []}
+option_scope: leading_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info
+      kind: all
+      items:
+        - {kind: has_modifier, modifier: information}
+        - {kind: no_positional_args}
+    stream_contract: &information_stream {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: independent}
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, --version]}}
+
+subcommands:
+  roots:
+    - name: tunnel
+      option_scope: leading_options
+      forms:
+        - id: tunnel_help
+          selector:
+            kind: all
+            items:
+              - *info
+              - {kind: not, item: {kind: has_modifier, modifier: origin}}
+          stream_contract: *information_stream
+        - id: forward_origin
+          selector:
+            kind: all
+            items:
+              - {kind: has_modifier, modifier: origin}
+              - {kind: not, item: {kind: has_modifier, modifier: information}}
+              - {kind: no_positional_args}
+          effects:
+            - {kind: state_operation, state_operation: {domain: remote_access, operation: control}, target: {kind: none}}
+          extensions: {caushell.form/explicit_path_network_effects: true}
+      modifiers:
+        - {id: information, matcher: {kind: any_flag, flags: [-h, --help]}}
+        - id: origin
+          matcher: {kind: any_flag, flags: [--url]}
+          parameters:
+            - name: origin_address
+              semantic: {kind: plain_value}
+              binding: {kind: following_matched_flag, operand_mode: next_arg}
+              cardinality: required_one
+      default_behavior: reject_unknown
+
+extensions:
+  caushell.profile/explicit_path_network_effects: true
+  caushell.profile/source_research:
+    - https://developers.cloudflare.com/tunnel/concepts/
+    - https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/

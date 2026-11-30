@@ -222,6 +222,7 @@ pub enum ResolveInvocationResult<'a> {
         normalized_command_name: String,
         gap_kind: ResolveGapKind,
         executable_word: Option<ExecutableWord>,
+        approval_network_effects: Option<Box<BoundInvocation>>,
     },
     Resolved(ResolvedInvocation<'a>),
     SelectionError {
@@ -241,6 +242,9 @@ pub enum ResolveInvocationArtifactResult {
         normalized_command_name: String,
         gap_kind: ResolveGapKind,
         executable_word: Option<ExecutableWord>,
+        /// Supplemental effects from a recognized CLI signature. The filename
+        /// still follows the unprofiled executable path and authority checks.
+        approval_network_effects: Option<Box<BoundInvocation>>,
     },
     Resolved(ResolvedInvocationArtifact),
     SelectionError {
@@ -261,10 +265,12 @@ impl<'a> ResolveInvocationResult<'a> {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             } => ResolveInvocationArtifactResult::NoProfile {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             },
             Self::Resolved(resolved) => {
                 ResolveInvocationArtifactResult::Resolved(resolved.into_artifact())
@@ -426,6 +432,57 @@ pub fn resolve_invocation_artifact_with_argument_proofs(
         bindings.command_lookup_domain(), shapes, fields, false, None).into_artifact()
 }
 
+fn bind_explicit_path_network_effects(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    context: InvocationRuntimeContext,
+    bindings: &SessionBindings,
+) -> Option<Box<BoundInvocation>> {
+    use crate::{EffectKind, ProfileSourceKind};
+    use caushell_types::{StateOperationDomain, StateOperationKind};
+
+    let (_, basename) = command.command_name.as_deref()?.rsplit_once('/')?;
+    let profile = registry.lookup_in_domain(basename, true, &crate::CommandLookupDomain::External).profile?;
+    if profile.trust.source != ProfileSourceKind::BuiltIn
+        || profile.extensions.get("caushell.profile/explicit_path_network_effects")
+            .and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return None;
+    }
+
+    let projection = project_invocation(command, context);
+    let materialized = crate::materialize_projected_invocation(&projection, bindings);
+    if materialized.shell_expansion_unresolved {
+        return None;
+    }
+    let argv = &materialized.invocation;
+    let selection = select_invocation_for_native_variant(profile, argv, None).ok()?;
+    if selection.form.extensions.get("caushell.form/explicit_path_network_effects")
+        .and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return None;
+    }
+    let mut bound = bind_invocation(profile, argv, &selection);
+    if bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || bound.effects.is_empty()
+        || !bound.effects.iter().all(|effect| {
+            effect.kind == EffectKind::ListenNetwork
+                || effect.kind == EffectKind::StateOperation
+                    && effect.state_operation.is_some_and(|operation| {
+                        operation.domain == StateOperationDomain::RemoteAccess
+                            && operation.operation == StateOperationKind::Control
+                    })
+        })
+    {
+        return None;
+    }
+    // The filename and bound argv provide a possible network effect. They give
+    // no identity or completeness proof and confer no authority to execute it.
+    bound.operation_semantics_unresolved = true;
+    Some(Box::new(bound))
+}
+
 fn resolve_invocation_with_proofs<'a>(
     registry: &'a ProfileRegistry,
     command: &CommandFact,
@@ -522,10 +579,18 @@ fn resolve_invocation_with_proofs<'a>(
             || profile.primary_name() != "let"
             || profile.identity.execution_domain != crate::ProfileExecutionDomain::ShellBuiltin
     }) else {
+        let approval_network_effects = if !candidate_argv_only
+            && matches!(lookup_domain, crate::CommandLookupDomain::External)
+        {
+            bind_explicit_path_network_effects(registry, command, context, bindings)
+        } else {
+            None
+        };
         return ResolveInvocationResult::NoProfile {
             normalized_command_name,
             gap_kind: ResolveGapKind::NoProfile,
             executable_word: executable_word(),
+            approval_network_effects,
         };
     };
 
@@ -16206,9 +16271,11 @@ mod tests {
                 normalized_command_name,
                 gap_kind,
                 executable_word,
+                approval_network_effects,
             } => {
                 assert_eq!(normalized_command_name, "custom-tool");
                 assert_eq!(gap_kind, ResolveGapKind::NoProfile);
+                assert!(approval_network_effects.is_none());
                 assert_eq!(
                     executable_word,
                     Some(ExecutableWord {
@@ -16820,6 +16887,7 @@ mod tests {
                     text: "unknown-tool".into(),
                     runtime_data: false,
                 }),
+                approval_network_effects: None,
             }
         );
     }

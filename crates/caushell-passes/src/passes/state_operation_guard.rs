@@ -26,6 +26,9 @@ impl SessionAnalysisPass for StateOperationGuardPass {
         let candidate = ctx.execution_unit_resolve_records().iter().any(|record| {
             let bound = match &record.result {
                 ResolveInvocationArtifactResult::Resolved(resolved) => &resolved.bound,
+                ResolveInvocationArtifactResult::NoProfile {
+                    approval_network_effects: Some(bound), ..
+                } => bound,
                 ResolveInvocationArtifactResult::SelectionError {
                     partial_bound: Some(bound),
                     ..

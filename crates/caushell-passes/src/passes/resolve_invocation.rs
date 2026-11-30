@@ -4200,6 +4200,7 @@ fn collect_execution_unit_resolve_records(
                 normalized_command_name: scope.function_name.clone(),
                 gap_kind: caushell_types::ResolveGapKind::NoProfile,
                 executable_word: None,
+                approval_network_effects: None,
             },
             shell_kind: request.shell_kind,
             root_command_index: scope.source_command_index,
@@ -4767,6 +4768,7 @@ fn collect_execution_unit_resolve_records(
                     normalized_command_name: name.clone(),
                     gap_kind: caushell_types::ResolveGapKind::NoProfile,
                     executable_word: None,
+                    approval_network_effects: None,
                 }
             };
             if reason.is_none() {

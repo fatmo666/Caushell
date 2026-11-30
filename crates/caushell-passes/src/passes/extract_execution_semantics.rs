@@ -54,7 +54,12 @@ fn project_execution_semantics_mutation(
 ) -> Option<PendingMutation> {
     let (name, bound) = match record.result() {
         ResolveInvocationArtifactResult::Resolved(resolved) => {
-            (&resolved.normalized_command_name, &resolved.bound)
+            (resolved.normalized_command_name.as_str(), &resolved.bound)
+        }
+        ResolveInvocationArtifactResult::NoProfile {
+            approval_network_effects: Some(bound), ..
+        } => {
+            (bound.command_name.as_str(), bound.as_ref())
         }
         ResolveInvocationArtifactResult::SelectionError {
             normalized_command_name,
@@ -71,7 +76,7 @@ fn project_execution_semantics_mutation(
                 )
             }) =>
         {
-            (normalized_command_name, bound)
+            (normalized_command_name.as_str(), bound)
         }
         _ => return None,
     };

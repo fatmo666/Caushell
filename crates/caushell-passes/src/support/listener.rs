@@ -125,17 +125,20 @@ fn known(value: Option<SemanticValueResolution>) -> Option<String> {
 }
 
 pub(crate) fn network_listeners(record: ExecutionResolveRecordRef<'_>) -> Vec<NetworkListener> {
-    let caushell_profile::ResolveInvocationArtifactResult::Resolved(resolved) = record.result()
-    else {
-        return Vec::new();
+    use caushell_profile::ResolveInvocationArtifactResult;
+    let bound = match record.result() {
+        ResolveInvocationArtifactResult::Resolved(resolved) => &resolved.bound,
+        ResolveInvocationArtifactResult::NoProfile {
+            approval_network_effects: Some(bound), ..
+        } => bound,
+        _ => return Vec::new(),
     };
-    resolved
-        .bound
+    bound
         .effects
         .iter()
         .filter_map(|effect| {
             if let EffectTarget::NetworkListener(target) = &effect.target {
-                Some(resolve_listener(target, &resolved.bound, record))
+                Some(resolve_listener(target, bound, record))
             } else {
                 None
             }

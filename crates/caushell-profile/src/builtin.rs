@@ -7,6 +7,14 @@ struct BuiltInProfileSource {
 
 const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
+        profile_id: "cloudflared",
+        content: include_str!("../profiles/cloudflared.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "gost",
+        content: include_str!("../profiles/gost.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "security",
         content: include_str!("../profiles/security.yaml"),
     },
