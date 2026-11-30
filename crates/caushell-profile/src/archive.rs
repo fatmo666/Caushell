@@ -92,3 +92,58 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
         directories,
     })
 }
+use crate::{
+    BoundInvocation, CommandProfile, EffectKind, EffectTarget, ExecutionEnvironment,
+    OptionEnvironmentSyntax, ProfileSourceKind,
+};
+
+pub(crate) const ARCHIVE_LOOKUP_ENVIRONMENT: &[&str] = &[
+    "TAPE", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+];
+
+/// Resolve only the archive operand omitted in the create forms. Explicit
+/// operands, member inputs, external compression and all other effects have
+/// already gone through normal binding and keep their own checks.
+pub(crate) fn bind_default_archive_output(
+    profile: &CommandProfile,
+    environment: &ExecutionEnvironment<'_>,
+    compiled_default: &str,
+    bound: &mut BoundInvocation,
+) {
+    if profile.trust.source != ProfileSourceKind::BuiltIn
+        || !profile.option_environment.as_ref().is_some_and(|options| {
+            options.syntax == OptionEnvironmentSyntax::GnuTar
+        })
+        || !matches!(bound.form_id.as_str(), "create_default_archive" | "create_default_archive_old_style")
+        || bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || ARCHIVE_LOOKUP_ENVIRONMENT[1..].iter().any(|name| {
+            !matches!(environment.scalar(name), Ok(None | Some("")))
+        })
+    {
+        return;
+    }
+    let Ok(tape) = environment.scalar("TAPE") else {
+        return;
+    };
+    let archive = tape.unwrap_or(compiled_default);
+    // Preserve the unresolved output for unsupported names and devices.
+    // An empty TAPE is present and does not select the compiled fallback.
+    if archive.is_empty() || archive.contains([':', '\0', '\n', '\r']) {
+        return;
+    }
+    bound.effects.retain_mut(|effect| {
+        if effect.kind == EffectKind::WritePath
+            && let EffectTarget::ConfiguredPath(target) = &mut effect.target
+            && target.sources.is_empty()
+            && target.default_value.is_none()
+        {
+            if archive == "-" {
+                return false;
+            }
+            target.default_value = Some(archive.into());
+            effect.path_access = Some(crate::PathAccessKind::ContentOpen);
+        }
+        true
+    });
+}

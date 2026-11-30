@@ -54,6 +54,13 @@ pub fn execution_frame_requirements<'a>(
         }
         if let Some(options) = &profile.option_environment {
             requirements.environment_names.extend(options.names().map(str::to_owned));
+            if options.syntax == crate::OptionEnvironmentSyntax::GnuTar
+                && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+            {
+                requirements.environment_names.extend(
+                    crate::archive::ARCHIVE_LOOKUP_ENVIRONMENT.iter().map(|name| (*name).into()),
+                );
+            }
         }
         for input in &profile.environment_inputs {
             requirements

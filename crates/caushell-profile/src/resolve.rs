@@ -927,6 +927,22 @@ fn resolve_invocation_with_proofs<'a>(
                 selected_native_variant,
             );
             let mut bound = attach_argument_file_effects(profile, &materialized_projection, bound);
+            if profile.primary_name() == "tar"
+                && lookup_domain == crate::CommandLookupDomain::Shell
+                && literal_executable == Some(command_name)
+                && !command.command_name_runtime_data
+                && !bindings.profile_has_alias_shadow(command_name)
+                && bindings.function_binding(command_name).is_none()
+                && command.prefix_assignments.iter().all(|assignment| {
+                    matches!(assignment.name.as_str(), "TAPE" | "TAR_OPTIONS")
+                })
+                && !materialized_projection.shell_expansion_unresolved
+                && let Some(observation) = bindings.observed_archive_default(command_name)
+            {
+                crate::archive::bind_default_archive_output(
+                    profile, &environment, &observation.archive, &mut bound,
+                );
+            }
             let known_printf_format = crate::native_variable_writes::attach(
                 profile, &projection, &materialized_projection, &lookup_domain,
                 context.shell_kind, bindings, &mut bound,

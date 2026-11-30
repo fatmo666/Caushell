@@ -25,6 +25,7 @@ fn judge(command: &str, native_grep: bool) -> CheckResponse {
             variables: Vec::new(),
             variable_values: Vec::new(),
             integer_variables: Default::default(),
+            archive_defaults: Default::default(),
             native_variants: [("grep".into(), "gnu_grep_3_5_or_newer".into())].into(),
         });
     }

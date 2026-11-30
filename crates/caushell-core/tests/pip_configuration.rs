@@ -205,6 +205,7 @@ fn request(command: &str, extra: &[(&str, &str)]) -> CheckRequest {
         variables: Vec::new(),
         variable_values: Vec::new(),
         integer_variables: BTreeSet::new(),
+        archive_defaults: Default::default(),
         native_variants: [
             ("pip".into(), PIP_25_3_LINUX_VARIANT.into()),
             ("pip3".into(), PIP_25_3_LINUX_VARIANT.into()),

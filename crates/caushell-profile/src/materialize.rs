@@ -50,6 +50,7 @@ pub struct ShellVariableFacts {
 #[derive(Debug, Clone, Default)]
 pub struct SessionBindings {
     native_variants: BTreeMap<String, String>,
+    archive_defaults: BTreeMap<String, caushell_types::ExecutableArchiveDefault>,
     // A request can explicitly invalidate its entry lookup even when it
     // never received a per-executable native variant.
     native_lookup_invalidated: bool,
@@ -113,6 +114,7 @@ impl PartialEq for SessionBindings {
         }
         same!(
             native_variants,
+            archive_defaults,
             native_lookup_invalidated,
             pathname_options,
             pathname_fields,
@@ -284,6 +286,8 @@ impl SessionBindings {
         });
         self.native_variants
             .retain(|name, value| other.native_variants.get(name) == Some(value));
+        self.archive_defaults
+            .retain(|name, value| other.archive_defaults.get(name) == Some(value));
         if environment_differs {
             // A missing export is not a proved absence. Do not let a safe
             // environment on one path hide configuration on the other.
@@ -386,7 +390,23 @@ impl SessionBindings {
     }
     pub fn forget_native_variants(&mut self) {
         self.native_variants.clear();
+        self.archive_defaults.clear();
         self.native_lookup_invalidated = true;
+    }
+
+    pub(crate) fn observed_archive_default(
+        &self,
+        name: &str,
+    ) -> Option<&caushell_types::ExecutableArchiveDefault> {
+        let observation = self.archive_defaults.get(name)?;
+        let same_lookup = match self.environment_value("PATH") {
+            EnvironmentValueRef::Present(SessionValue::ExactScalar(path)) => {
+                path == &observation.search_path
+            }
+            EnvironmentValueRef::Unknown => !self.child_environment.overrides("PATH"),
+            _ => false,
+        };
+        (!self.native_lookup_invalidated && same_lookup).then_some(observation)
     }
 
     pub(crate) fn ordinary_native_lookup_available(&self) -> bool {
@@ -843,6 +863,7 @@ impl SessionBindings {
                 }
             }
             bindings.native_variants = frame.native_variants.clone();
+            bindings.archive_defaults = frame.archive_defaults.clone();
         }
         bindings.pathname_options = crate::pathname::snapshot(shell_state);
 

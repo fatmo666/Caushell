@@ -12,6 +12,7 @@ pub fn with_native_observation(
     if !native_variants.is_empty() {
         request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
             binding: ExecutionFrameBinding::for_request(&request, "native-fixture"),
+            archive_defaults: Default::default(),
             native_variants,
             environment: Vec::new(),
             pathname: None,

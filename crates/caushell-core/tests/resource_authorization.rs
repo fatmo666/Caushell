@@ -78,6 +78,7 @@ fn request(sequence: u64, command: &str) -> CheckRequest {
     request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
         variable_values: Vec::new(),
         integer_variables: Default::default(),
+        archive_defaults: Default::default(),
         native_variants: Default::default(),
         binding: ExecutionFrameBinding::for_request(&request, owner().executor_instance_id),
         variables: Vec::new(),

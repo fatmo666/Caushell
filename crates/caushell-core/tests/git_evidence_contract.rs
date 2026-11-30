@@ -345,6 +345,7 @@ fn default_system_layout_requires_both_current_identity_and_private_inventory() 
         variable_values: vec![],
         integer_variables: Default::default(),
         pathname: None,
+        archive_defaults: Default::default(),
         native_variants: BTreeMap::from([("git".into(), GIT_2_39_5_VARIANT.into())]),
     });
     assert_eq!(run(req.clone(), None).decision, Decision::NeedApproval);
@@ -378,6 +379,7 @@ fn held_git_snapshot_does_not_override_a_write_in_the_current_action() {
         variable_values: vec![],
         integer_variables: Default::default(),
         pathname: None,
+        archive_defaults: Default::default(),
         native_variants: BTreeMap::from([("git".into(), GIT_2_47_3_VARIANT.into())]),
     });
     let layout = GitRuntimeLayout {

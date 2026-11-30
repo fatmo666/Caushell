@@ -48,6 +48,7 @@ fn observed(
         } else {
             Default::default()
         },
+        archive_defaults: Default::default(),
         native_variants: variant
             .map(|v| [("date".into(), v.into())].into())
             .unwrap_or_default(),

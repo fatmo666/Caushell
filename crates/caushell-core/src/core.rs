@@ -608,6 +608,7 @@ impl ShellQueryCore {
                     binding,
                     variable_values: Vec::new(),
                     integer_variables: Default::default(),
+                    archive_defaults: Default::default(),
                     native_variants: Default::default(),
                     variables: Vec::new(),
                     environment: request.shell_state_before.environment.clone(),
