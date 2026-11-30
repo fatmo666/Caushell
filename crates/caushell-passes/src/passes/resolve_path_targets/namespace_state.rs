@@ -384,7 +384,7 @@ pub(super) fn scope_preservation(
     if matches!(&consumer_state.0, SemanticResolution::Resolved {
         value: PathResolution::BoundedPathSet { roots, may_escape: false }
     } if !roots.is_empty() && roots.iter().any(|root| caushell_query::path_is_within_root(&path, root)))
-        && ordinary_leaf(&path, &writer_state.1)
+        && regular_write_leaf(writer, &path, &writer_state.1)
         && !consumer_state.1.is_empty()
         && consumer_state.1.iter().all(|o| {
             matches!(
@@ -407,7 +407,9 @@ pub(super) fn scope_preservation(
     if concrete(&consumer_state.0)? != path {
         return None;
     }
-    if !ordinary_leaf(&path, &writer_state.1) || !ordinary_leaf(&path, &consumer_state.1) {
+    if !regular_write_leaf(writer, &path, &writer_state.1)
+        || !regular_write_leaf(consumer, &path, &consumer_state.1)
+    {
         return None;
     }
     Some(PathNamespaceProof {
@@ -418,6 +420,24 @@ pub(super) fn scope_preservation(
         additional_paths: Vec::new(),
         same_iteration_success: false,
     })
+}
+
+fn regular_write_leaf(input: &Input, path: &str, observations: &[FilesystemObservation]) -> bool {
+    if ordinary_leaf(path, observations) {
+        return true;
+    }
+    // A missing parent can remain missing or be replaced by a regular file.
+    // Neither state introduces a traversable directory or link. Use only
+    // the observed chain of the original spelling, including its absent leaf.
+    // A spelling ending in '/' requires a directory and cannot use this proof.
+    input.fact.spelling.as_deref() == Some(path)
+        && observations.iter().any(|observation| {
+            observation.path == path && observation.entry == FilesystemEntry::Missing
+        })
+        && observations.iter().all(|observation| {
+            caushell_query::path_is_within_root(path, &observation.path)
+                && matches!(observation.entry, FilesystemEntry::Directory | FilesystemEntry::Missing)
+        })
 }
 
 pub(super) fn ordinary_leaf(path: &str, observations: &[FilesystemObservation]) -> bool {

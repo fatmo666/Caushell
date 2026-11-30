@@ -191,6 +191,49 @@ fn bounded_writes_use_existing_targets_without_claiming_input_bytes() {
 }
 
 #[test]
+fn closed_regular_writes_keep_the_scope_of_an_operand_with_missing_parents() {
+    let command = "find . -type f -print0 | xargs -0 sed -i '' 's/seed/other/g'";
+    let result = check(command, Namespace::ordinary());
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+
+    let native = proofs(&result);
+    let [proof] = native.as_slice() else {
+        panic!("expected the xargs effect proof");
+    };
+    let bound = proof.bound_effects.as_ref().unwrap();
+    assert!(bound.argument_ownership_complete);
+    let writes = result.decision_trace.path_targets.iter()
+        .filter(|fact| fact.operation == PathTargetOperation::Write)
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 2);
+    assert!(writes.iter().all(|fact| {
+        matches!(fact.resolution, SemanticResolution::Resolved { .. })
+            && !fact.namespace_proofs.is_empty()
+            && bound.path_targets.iter().any(|reference| {
+                reference.source_node_id == fact.source_node_id
+                    && reference.effect_key == fact.effect_key
+                    && reference.slot_name == fact.slot_name
+            })
+    }));
+    assert!(writes.iter().any(|fact| {
+        matches!(&fact.resolution, SemanticResolution::Resolved {
+            value: PathResolution::Concrete { path }
+        } if path == "/workspace/s/seed/other/g")
+            && fact.observations.iter().any(|observation| {
+                observation.path == "/workspace/s" && observation.entry == FilesystemEntry::Missing
+            })
+    }));
+
+    let outside = Namespace::ordinary().set(
+        "/workspace/s",
+        FilesystemEntry::Symlink { target: "/outside".into() },
+    );
+    let guarded = check(command, outside);
+    assert_eq!(guarded.decision, Decision::NeedApproval, "{:?}", guarded.reasons);
+    assert!(proofs(&guarded).is_empty());
+}
+
+#[test]
 fn bounded_permission_and_owner_changes_use_the_staged_metadata_targets() {
     for (command, operand, kind, recursive) in [
         (
