@@ -1,86 +1,18 @@
 use std::path::{Component, Path};
 
 use caushell_profile::{
-    CommandProfile, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource, ProfileRegistry,
-    ProfileSourceKind, ProtectedAccountDefaults, StaticOptionEnvironmentDefault,
+    CommandProfile, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource, ProfileSourceKind,
+    ProtectedAccountDefaults,
 };
 use caushell_runner::RunnerContext;
 use caushell_types::{
-    CheckRequest, DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemObservation,
-    PathResolution, PathTargetAccess, RuleId, SemanticResolution, SessionSummary,
-    ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellKind, ShellRuntimeCapabilities,
-    ShellStateKnowledge, ToolConfigInputEvidence, ToolConfigInputStatus,
+    DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemObservation, PathResolution,
+    PathTargetAccess, RuleId, SemanticResolution, ShellKind, ToolConfigInputEvidence,
+    ToolConfigInputStatus,
 };
 
 use crate::path::namespace::NamespaceResolver;
 use crate::support::ExecutionEnvironment;
-
-pub(super) fn seed_option_environment_defaults(
-    registry: &ProfileRegistry,
-    summary: &SessionSummary,
-    ctx: &mut RunnerContext,
-    request: &mut CheckRequest,
-) {
-    let state = &mut request.shell_state_before;
-    if !ctx.assumes_protected_defaults()
-        || request.shell_kind != ShellKind::Bash
-        || request.runtime.shell_runtime_capabilities != ShellRuntimeCapabilities::request_only()
-        || state.observability.variables != ShellStateKnowledge::Unknown
-        || summary.shell_state_uncertainty().is_some()
-    {
-        return;
-    }
-
-    let direct = ctx.parsed_command().and_then(|parsed| {
-        let [command] = parsed.commands.as_slice() else {
-            return None;
-        };
-        if request.sequence_no != caushell_types::CommandSequenceNo(1)
-            || summary.last_sequence_no().is_some()
-            || parsed.status != caushell_parse::ParseStatus::Complete
-            || command.command_name_runtime_data
-            || command.shell_scope_span.is_some()
-            || command.text.trim() != parsed.raw_command.trim()
-        {
-            return None;
-        }
-        let name = command.command_name.as_deref()?;
-        registry.lookup(name).profile.map(CommandProfile::primary_name)
-    });
-    for profile in registry.profiles() {
-        if profile.trust.source != ProfileSourceKind::BuiltIn {
-            continue;
-        }
-        let Some(input) = &profile.option_environment else {
-            continue;
-        };
-        match input.static_default {
-            Some(StaticOptionEnvironmentDefault::Absent) => {}
-            Some(StaticOptionEnvironmentDefault::AbsentForDirectInvocation)
-                if direct == Some(profile.primary_name()) => {}
-            _ => continue,
-        }
-        for name in input.names() {
-            if summary.variable_binding(name).is_some()
-                || state.environment.iter().any(|entry| entry.name == name)
-                || state.variables.iter().any(|entry| entry.name == name)
-            {
-                continue;
-            }
-            // The entry assumption belongs to the private binding view.
-            // Request-local assignments and observed state take precedence.
-            state.environment.push(ShellEnvironmentSnapshot {
-                name: name.into(),
-                value: ShellEnvironmentValue::Absent,
-            });
-            ctx.add_evidence(Evidence {
-                rule_id: RuleId::SelectionError,
-                summary: format!("offline entry model assumes no inherited {name}"),
-                kind: EvidenceKind::StaticOptionEnvironmentDefault { name: name.into() },
-            });
-        }
-    }
-}
 
 pub(super) fn registered_defaults<'a>(
     profile: &CommandProfile,

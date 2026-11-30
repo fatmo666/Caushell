@@ -26,10 +26,20 @@ fn request(command: &str) -> CheckRequest {
     }
 }
 fn check(command: &str, expected: Decision) -> CheckResponse {
-    let r = ShellQueryCore::new().check(request(command));
+    let r = ShellQueryCore::new().check(without_option_environment(command));
     assert_eq!(r.decision, expected, "{command}: {r:#?}");
     r
 }
+
+fn without_option_environment(command: &str) -> CheckRequest {
+    let mut input = request(command);
+    input.shell_state_before = input
+        .shell_state_before
+        .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent)
+        .with_environment_observation("BZIP", ShellEnvironmentValue::Absent);
+    input
+}
+
 fn has(r: &CheckResponse, rule: RuleId) -> bool {
     r.decision_trace.findings.iter().any(|f| f.rule_id == rule)
 }
@@ -44,13 +54,33 @@ fn graph(command: &str) -> Vec<GraphNode> {
     runner.register_session_transform_pass(ExtractPathFactsPass);
     let base = SessionGraph::new();
     let summary = SessionSummary::new();
-    let mut ctx = RunnerContext::new(request(command));
+    let mut ctx = RunnerContext::new(without_option_environment(command));
     runner.run(SessionView::new(&base, &summary), &mut ctx);
     StagedSession::new(&base, ctx.request(), &summary, ctx.pending_mutations())
         .graph()
         .nodes()
         .cloned()
         .collect()
+}
+
+#[test]
+fn unknown_option_variables_require_independent_evidence() {
+    let command = "bzip2 -t input.bz2";
+    let input = request(command);
+    let unobserved = ShellQueryCore::new().check(input.clone());
+    assert_eq!(unobserved.decision, Decision::NeedApproval);
+    assert!(unobserved.reasons.iter().any(|r| r.contains("BZIP2 option environment is not observed")));
+    assert!(unobserved.reasons.iter().any(|r| r.contains("BZIP option environment is not observed")));
+
+    let mut partial = input;
+    partial.shell_state_before = partial
+        .shell_state_before
+        .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent);
+    assert_eq!(ShellQueryCore::new().check(partial).decision, Decision::NeedApproval);
+    check(command, Decision::Allow);
+
+    let explicit = ShellQueryCore::new().check(request("BZIP2= BZIP= bzip2 -t input.bz2"));
+    assert_eq!(explicit.decision, Decision::Allow);
 }
 
 #[test]

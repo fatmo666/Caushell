@@ -9,7 +9,8 @@ use caushell_profile::ProfileRegistry;
 use caushell_runner::{PassRunner, RunnerContext, SessionView, StagedSession};
 use caushell_types::{
     CheckRequest, CommandSequenceNo, Decision, PathResolution, ResolvedPathRole, RuntimeMetadata,
-    SessionId, SessionSummary, ShellKind, ShellRuntimeCapabilities, ShellStateSnapshot,
+    SessionId, SessionSummary, ShellEnvironmentValue, ShellKind, ShellRuntimeCapabilities,
+    ShellStateSnapshot,
 };
 
 fn request(command: &str) -> CheckRequest {
@@ -17,7 +18,9 @@ fn request(command: &str) -> CheckRequest {
         session_id: SessionId::new("compression-completion"),
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
-        shell_state_before: ShellStateSnapshot::new("/tmp/project"),
+        shell_state_before: ShellStateSnapshot::new("/tmp/project")
+            .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent)
+            .with_environment_observation("BZIP", ShellEnvironmentValue::Absent),
         shell_kind: ShellKind::Bash,
         runtime: RuntimeMetadata {
             runtime_name: "static-test".into(),

@@ -35,7 +35,7 @@ mod materialize;
 mod observation_requirements;
 mod pathname;
 pub use observation_requirements::execution_frame_requirements;
-pub use pathname::{PathnameComponent, PathnamePattern, StaticBashPathnameDefaults};
+pub use pathname::{PathnameComponent, PathnamePattern};
 mod diff_pagination;
 mod native_effect_envelope;
 pub use native_effect_envelope::{
@@ -101,7 +101,6 @@ pub use types::DispatchOverride;
 pub use types::{
     FirstArgumentDisable, ImplicitConfigFile, ImplicitConfigSource, ProtectedAccountDefaults,
 };
-pub use types::StaticOptionEnvironmentDefault;
 pub use types::{GeneratedEnvironment, GeneratedEnvironmentValue};
 mod value_projection;
 mod value_shape;

@@ -99,25 +99,13 @@ pub struct OptionEnvironment {
     pub name: String,
     #[serde(default)]
     pub additional_names: Vec<String>,
-    #[serde(default)]
-    pub allow_unreported: bool,
     pub syntax: OptionEnvironmentSyntax,
-    #[serde(default)]
-    pub static_default: Option<StaticOptionEnvironmentDefault>,
 }
 
 impl OptionEnvironment {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.name.as_str()).chain(self.additional_names.iter().map(String::as_str))
     }
-}
-
-/// Default assumed by the independent, non-authorizing static entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StaticOptionEnvironmentDefault {
-    Absent,
-    AbsentForDirectInvocation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -2401,8 +2389,6 @@ pub struct CommandProfile {
     pub argument_files: Vec<ArgumentFileRule>,
     pub environment_inputs: Vec<EnvironmentInput>,
     pub option_environment: Option<OptionEnvironment>,
-    /// Shape eligible for pathname defaults in an independent Bash entry.
-    pub static_bash_pathname_defaults: Option<crate::StaticBashPathnameDefaults>,
     /// Deterministic native stdout for the registered single-path grammar.
     pub native_path_stdout: Option<crate::NativePathStdout>,
     pub archive_extraction: Option<ArchiveExtraction>,
@@ -2496,7 +2482,6 @@ impl CommandProfile {
             argument_files: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,
-            static_bash_pathname_defaults: None,
             native_path_stdout: None,
             archive_extraction: None,
             implicit_config_files: Vec::new(),

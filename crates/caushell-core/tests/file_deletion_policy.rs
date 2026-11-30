@@ -8,7 +8,9 @@ fn request(command: &str) -> CheckRequest {
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
         shell_state_before: ShellStateSnapshot::new("/workspace")
-            .with_environment_observation("TAR_OPTIONS", ShellEnvironmentValue::Absent),
+            .with_environment_observation("TAR_OPTIONS", ShellEnvironmentValue::Absent)
+            .with_environment_observation("BZIP2", ShellEnvironmentValue::Absent)
+            .with_environment_observation("BZIP", ShellEnvironmentValue::Absent),
         shell_kind: ShellKind::Bash,
         home: Some("/home/alice".into()),
         workspace_root: Some("/workspace".into()),

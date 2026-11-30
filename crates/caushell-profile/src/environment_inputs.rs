@@ -27,9 +27,7 @@ pub(crate) fn attach(
         }
     }
     bound.archive_extraction = profile.archive_extraction;
-    if let Some(input) = &profile.option_environment
-        && !input.allow_unreported
-    {
+    if let Some(input) = &profile.option_environment {
         let prefix = crate::materialize_prefix_environment(command, bindings);
         for name in input.names() {
             if !prefix.iter().any(|(key, _)| key == name)
