@@ -485,6 +485,7 @@ pub enum EvidenceKind {
     StaticOptionEnvironmentDefault { name: String },
     StaticBashEntryVariable { name: String },
     StaticEmptyJobTargets { node_id: String, command: String },
+    StaticRemoteQuery { node_id: String, remote_commands: Vec<String> },
     DirectoryTree(crate::DirectoryTreeEvidence),
     ModuleContract(crate::ModuleContractEvidence),
     ResourceAuthorization(crate::ResourceAuthorizationEvidence),

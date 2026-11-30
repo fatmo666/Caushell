@@ -203,6 +203,21 @@ struct ConfigurationLocation {
     writable: bool,
 }
 
+pub(super) fn protected_configuration_locations<'a>(
+    ctx: &RunnerContext,
+    namespace: &mut NamespaceResolver,
+    locations: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let Some(boundary) = ConfigurationBoundary::new(ctx, namespace) else {
+        return false;
+    };
+    locations.into_iter().enumerate().all(|(index, spelling)| {
+        boundary
+            .resolve(namespace, spelling, index)
+            .is_some_and(|location| !location.writable)
+    })
+}
+
 impl ConfigurationBoundary {
     fn new(ctx: &RunnerContext, namespace: &mut NamespaceResolver) -> Option<Self> {
         let workspace = ctx.request().workspace_root.as_deref()?;

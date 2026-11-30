@@ -4,6 +4,7 @@ mod bash_debug_trap;
 mod bash_job_targets;
 mod configuration;
 mod pipeline_operand_proofs;
+mod ssh_remote_query;
 use std::{collections::BTreeMap, path::Path};
 
 use caushell_profile::{
@@ -309,6 +310,9 @@ impl ResolveInvocationPass {
         }
         bash_job_targets::resolve_empty_job_targets(
             ctx, session.summary(), &parsed, &self.registry, &mut execution_unit_resolve_records,
+        );
+        ssh_remote_query::resolve(
+            &self.registry, ctx, session.summary(), &parsed, &mut execution_unit_resolve_records,
         );
         let dispatch_records = project_dispatch_records(
             &self.registry, ctx.request(), &execution_unit_resolve_records,
