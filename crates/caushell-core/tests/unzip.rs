@@ -163,7 +163,11 @@ fn shell_effects_and_ordinary_extraction_remain_guarded() {
         "cd /opt && unzip archive.zip -l",
         "cd /opt && unzip archive.zip -h",
         "UNZIPOPT='-d /opt/out' unzip archive.zip",
-        "find . -name '*.zip' -exec unzip {} \\;",
+        "find . -name '*.zip' -execdir /usr/bin/unzip {} \\;",
+        "find . -name '*.zip' -exec unzip -d ./out {} \\;",
+        "find . -name '*.zip' -exec unzip -d /opt/out {} \\;",
+        "find . -name '*.zip' -exec unzip {} \\; > /opt/out",
+        "xargs -0 -n 1 unzip -n",
         "unzip -l archive.zip; touch /opt/out",
     ] {
         check(command, Decision::NeedApproval);
@@ -184,6 +188,8 @@ fn workspace_default_extraction_retains_unknown_member_paths() {
         "unzip archive.zip",
         "unzip -o -- archive.zip",
         "cd videos_backup && unzip archive.zip",
+        "env unzip -n archive.zip",
+        "find . -name '*.zip' -exec unzip {} \\;",
     ] {
         let result = check(command, Decision::Allow);
         assert!(

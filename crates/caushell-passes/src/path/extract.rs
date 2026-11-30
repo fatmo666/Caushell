@@ -2059,6 +2059,15 @@ fn derive_bounded_path_resolution(
     {
         return unresolved();
     }
+    if !may_escape && *rule == DerivedPathRule::ArchiveMembers {
+        // A bounded archive operand identifies the source of the writes.
+        // The archive path gives no bound on the member targets.
+        return PathResolution::DerivedUnresolved {
+            basis,
+            rule: rule.clone(),
+            reason: DerivedPathUnresolvedReason::UnknownArchiveMembers,
+        };
+    }
     if matches!(rule, DerivedPathRule::LexicalAncestors) {
         return ancestor_path_bounds(roots, may_escape, cwd);
     }
