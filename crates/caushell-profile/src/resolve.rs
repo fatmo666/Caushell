@@ -46,6 +46,18 @@ impl ResolvedInvocationArtifact {
         );
     }
 
+    /// Spelling roots for an attested GNU xargs -0 decoder. The possible
+    /// newline-only output is one opaque argv field, never NUL records.
+    pub fn gnu_find_name_glob_nul_decoder_roots(&self) -> Option<Vec<String>> {
+        let output = self.bound.find_name_glob_output.as_ref()?;
+        if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
+            return None;
+        }
+        // Newlines in the fallback field do not form extra argv or
+        // introduce parent components into rooted, physical find paths.
+        Some(vec![output.root.clone()])
+    }
+
     /// Positive scalar contract; only explicitly declared shape inputs may
     /// influence this guarantee. Other values remain data to the selected form.
     pub fn proven_arithmetic_stdout(&self) -> bool {
@@ -776,6 +788,20 @@ fn resolve_invocation_with_proofs<'a>(
         && executable_spelling == Some(command_name)
         && profile.primary_name() == command_name
         && command.prefix_assignments.is_empty();
+    if !candidate_argv_only
+        && let Some((selection, bound)) = crate::find_name_glob::bind_find_name_globs(
+            profile, original_projection, native_variant,
+        )
+    {
+        return ResolveInvocationResult::Resolved(ResolvedInvocation {
+            normalized_command_name,
+            profile,
+            projection,
+            materialized_projection,
+            selection,
+            bound,
+        });
+    }
     let directory_operand_selection = (!candidate_argv_only
         && !materialized_projection.shell_expansion_unresolved)
         .then(|| {

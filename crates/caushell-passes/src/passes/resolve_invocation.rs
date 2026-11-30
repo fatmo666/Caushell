@@ -7843,7 +7843,7 @@ fn expanded_native_parallel_children(
     // proven to remain argv data, keeping their arity/domain and input origin.
     if !evidence.complete {
         let domain = (delimiter == '\0' && !has_applied_modifier(&resolved.bound, "arg_file"))
-            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
+            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
             .flatten()
             .unwrap_or(caushell_types::RuntimeArgumentDomain::Unbounded);
         let Some(symbolic) = crate::support::parallel_jobs::symbolic_job(
@@ -8135,7 +8135,7 @@ fn expanded_static_xargs_children(
                 return None;
             }
             stdin_path_domain_for_scope(
-                registry, session, request, entry, max_nested_parse_depth, true,
+                registry, session, request, entry, max_nested_parse_depth, true, true,
             )
         })
         .flatten();
@@ -8153,7 +8153,13 @@ fn expanded_static_xargs_children(
                 } else if let Some(domain) = &input_proof.domain {
                     Some(domain.clone())
                 } else {
-                    stdin_path_domain_for_scope(registry, session, request, entry, max_nested_parse_depth, false)
+                    stdin_path_domain_for_scope(
+                        registry, session, request, entry, max_nested_parse_depth, false,
+                        matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+                            && insertion_index.is_none()
+                            && !config.requires_confirmation
+                            && config.eof_marker.is_none(),
+                    )
                 }
             }
             XargsItemMode::WhitespaceSeparated
@@ -8858,7 +8864,7 @@ fn refresh_path_list_targets(
                 })
         });
     let domain = (!evidence.complete && wants_nul)
-        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
+        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
         .flatten();
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         crate::support::bind_path_list_targets(&mut resolved.bound, evidence, domain);
@@ -8970,6 +8976,7 @@ fn stdin_path_domain_for_scope(
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
     require_attested_find: bool,
+    allow_gnu_nul_decoder: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
     use crate::support::{
         VariableBindingReplay, scope_has_prior_directory_transition, stdin_path_records,
@@ -8985,12 +8992,23 @@ fn stdin_path_domain_for_scope(
     }
     let cwd = request.shell_state_before.cwd();
     let replay = runtime_binding_replay(registry, request, &scope.scope_base_bindings);
+    let attested_decoder = allow_gnu_nul_decoder
+        && scope.parsed_scope.commands.get(scope.command_index).is_some_and(|command| {
+            let mut aliases = alias_bindings(session.summary(), request);
+            for earlier in scope.parsed_scope.commands.iter().take(scope.command_index) {
+                apply_alias_command(&mut aliases, earlier, request.sequence_no);
+            }
+            crate::support::attested_pipeline_tool(
+                registry, command, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
+            )
+        });
     let records = stdin_path_records(
         &scope.parsed_scope,
         scope.command_index,
         cwd,
         request.home.as_deref(),
         usize::from(max_depth.saturating_sub(entry.depth)).min(64),
+        attested_decoder,
         |index| {
             let command = scope.parsed_scope.commands.get(index)?;
             let mut aliases = alias_bindings(session.summary(), request);
@@ -9028,7 +9046,9 @@ fn stdin_path_domain_for_scope(
             }
         },
     )?;
-    (records.separator == caushell_profile::StreamRecordSeparator::Nul).then_some(records.domain)
+    (records.separator == Some(caushell_profile::StreamRecordSeparator::Nul)
+        || records.separator.is_none() && attested_decoder)
+        .then_some(records.domain)
 }
 
 fn static_arg_file_evidence_for_xargs_scope(

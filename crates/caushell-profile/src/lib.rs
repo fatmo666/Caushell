@@ -75,6 +75,7 @@ pub use field_splitting::{
 pub use shell_read::{ShellReadResult, decode_shell_read};
 pub use types::ResourceNamespaceTransfer;
 pub use types::RuntimeInputBinding;
+mod find_name_glob;
 mod native_find_expression;
 pub use native_find_expression::NativeFindEvaluation;
 mod native_records;
