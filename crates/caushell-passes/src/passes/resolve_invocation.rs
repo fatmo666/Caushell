@@ -2328,9 +2328,7 @@ fn find_dispatch_candidates(
             }),
         execdir_leaf: false,
     };
-    // Only a validated, static global minimum depth excludes the starting
-    // points. Do not interpret arbitrary find predicates as scope proofs.
-    let start_points_excluded = resolved
+    let minimum_depth_excludes_start_points = resolved
         .bound
         .bound_parameters
         .iter()
@@ -2358,25 +2356,6 @@ fn find_dispatch_candidates(
             _ => None,
         })
         .is_some_and(|depth| depth >= 1);
-    let execdir_domain = caushell_types::RuntimeArgumentDomain::PathSet {
-        // execdir argv contains local basenames prefixed with ./, not the
-        // caller-relative full paths emitted by -exec. The root '/' remains
-        // '/' and is covered by the child's root-directory cwd.
-        roots: if !start_points_excluded
-            && roots
-                .iter()
-                .any(|root| root.trim_end_matches('/').rsplit('/').next() == Some(".."))
-        {
-            vec![".".into(), "..".into()]
-        } else {
-            vec![".".into()]
-        },
-        may_escape: roots_unknown,
-        basename_suffix: None,
-        no_adjacent_slashes: false,
-        dot_relative_components: false,
-        execdir_leaf: search_domain.has_dot_relative_components(),
-    };
     let mut candidates = Vec::new();
     let mut unresolved = Vec::new();
 
@@ -2400,6 +2379,47 @@ fn find_dispatch_candidates(
         let batch = decoded.get(end).and_then(|value| value.as_deref()) == Some("+");
         let basename_suffix =
             find_action_basename_suffix(resolved, &decoded, &root_values, region);
+        let start_points_excluded = minimum_depth_excludes_start_points
+            || (execdir
+                && resolved.has_attested_gnu_find()
+                && !roots_unknown
+                && !roots.is_empty()
+                && roots.len() == root_values.len()
+                && resolved.bound.residuals.is_empty()
+                && basename_suffix.as_deref().is_some_and(|suffix| {
+                    // Only compare starting-point argv spellings. A broad
+                    // glob root or a synthetic fallback proves no basename.
+                    roots.iter().zip(&decoded).all(|(root, value)| {
+                        value.as_ref() == Some(root)
+                            && root.rsplit('/').next().is_some_and(|name| {
+                                !name.is_empty()
+                                    && !matches!(name, "." | "..")
+                                    && name.is_ascii()
+                                    && !name.ends_with(suffix)
+                            })
+                    })
+                }));
+        let execdir_domain = caushell_types::RuntimeArgumentDomain::PathSet {
+            // execdir argv contains local basenames prefixed with ./, not the
+            // caller-relative full paths emitted by -exec. The root '/' remains
+            // '/' and is covered by the child's root-directory cwd.
+            roots: if !start_points_excluded
+                && roots
+                    .iter()
+                    .any(|root| root.trim_end_matches('/').rsplit('/').next() == Some(".."))
+            {
+                vec![".".into(), "..".into()]
+            } else {
+                vec![".".into()]
+            },
+            may_escape: roots_unknown,
+            basename_suffix: None,
+            no_adjacent_slashes: false,
+            dot_relative_components: false,
+            execdir_leaf: search_domain.has_dot_relative_components(),
+        };
+        // The existing argument-domain refinement belongs to -exec.
+        let basename_suffix = basename_suffix.filter(|_| !execdir);
         // The same closed native expression proof also validates the root
         // operands. For -exec ... {} +, find appends each directory entry
         // with one separator and preserves the root's original spelling.
@@ -2598,7 +2618,7 @@ fn find_action_basename_suffix(
     region: &caushell_profile::BoundArgumentRegion,
 ) -> Option<String> {
     let args = &resolved.materialized_projection.invocation.args;
-    if region.id != "exec"
+    if !matches!(region.id.as_str(), "exec" | "execdir")
         || resolved.bound.operation_semantics_unresolved
         || resolved.bound.argument_regions.len() != 1
         || region.end_index.checked_add(1)? != args.len()

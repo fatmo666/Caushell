@@ -29,6 +29,11 @@ pub struct ResolvedInvocationArtifact {
 }
 
 impl ResolvedInvocationArtifact {
+    /// True when the resolver identified the actual built-in GNU find variant.
+    pub fn has_attested_gnu_find(&self) -> bool {
+        self.bound.gnu_find_identity_verified
+    }
+
     /// Close effects of a standalone symbolic link. The caller has checked
     /// request structure, redirections, and shell execution boundaries. A
     /// supplied span identifies a quoted source capture known to produce one
@@ -1064,6 +1069,8 @@ fn resolve_invocation_with_proofs<'a>(
                 bound.stdout_scalar = None;
                 bound.stdout_scalar_complete = false;
             }
+            bound.gnu_find_identity_verified = command_name == "find"
+                && native_variant == Some("gnu_findutils_4_9_0");
             ResolveInvocationResult::Resolved(ResolvedInvocation {
                 normalized_command_name,
                 profile,

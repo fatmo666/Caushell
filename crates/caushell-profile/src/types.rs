@@ -2247,6 +2247,7 @@ pub struct BoundInvocation {
     /// Retained after form selection for command-independent stream projection.
     pub stream_contract: Option<StreamContract>,
     pub stdout_growth: Option<StreamGrowthContract>,
+    pub(crate) gnu_find_identity_verified: bool,
     pub(crate) find_name_glob_output: Option<crate::find_name_glob::FindNameGlobOutput>,
     /// Whole-argv accounting for extent guarantees, not a global risk policy.
     pub stdout_growth_complete: bool,
@@ -2327,6 +2328,7 @@ impl BoundInvocation {
             form_id,
             stream_contract: None,
             stdout_growth: None,
+            gnu_find_identity_verified: false,
             find_name_glob_output: None,
             stdout_growth_complete: false,
             stdout_records: None,
