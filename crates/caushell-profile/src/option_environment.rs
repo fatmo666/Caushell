@@ -1,7 +1,7 @@
 use crate::{
-    CommandProfile, EnvironmentValueRef, ExecutionEnvironment, MaterializedProjectedInvocation, ProjectedArg,
-    OptionEnvironmentSyntax, ProjectedArgKind, SessionBindings, SessionValue, ValueMaterialization,
-    argument_structure,
+    ArgumentFieldCount, CommandProfile, EnvironmentValueRef, ExecutionEnvironment,
+    MaterializedProjectedInvocation, OptionEnvironmentSyntax, ProjectedArg, ProjectedArgKind,
+    SessionBindings, SessionValue, ValueMaterialization, argument_structure,
 };
 
 pub fn option_environment_observation(
@@ -28,7 +28,7 @@ pub fn option_environment_observations(
     }).collect()
 }
 
-pub(crate) fn prepend(
+pub(crate) fn prepare(
     profile: &CommandProfile,
     command: &caushell_parse::CommandFact,
     environment: &ExecutionEnvironment<'_>,
@@ -93,60 +93,76 @@ pub(crate) fn prepend(
         projection.arg_resolutions = resolutions;
         return Ok(());
     }
-    let value = environment.value(&input.name);
-    let text = match value {
-        EnvironmentValueRef::Absent | EnvironmentValueRef::Unknown => return Ok(()),
+    let words = match environment.value(&input.name) {
+        EnvironmentValueRef::Absent | EnvironmentValueRef::Unknown => Vec::new(),
         EnvironmentValueRef::Present(SessionValue::ExactScalar(text))
-        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value: text, .. }) => text,
+        | EnvironmentValueRef::Present(SessionValue::RuntimeProduced { value: text, .. }) => {
+            let words = crate::dispatch_string::gnu_wordsplit(text).ok_or_else(|| {
+                format!(
+                    "{} option syntax is unresolved or exceeds its budget",
+                    input.name
+                )
+            })?;
+            if text.contains("$(") || text.contains('`') {
+                return Err("native environment command substitution is unsupported".into());
+            }
+            words
+        }
         _ => return Err(format!("{} option bytes are unresolved", input.name)),
     };
-    let words = crate::dispatch_string::gnu_wordsplit(text).ok_or_else(|| {
-        format!(
-            "{} option syntax is unresolved or exceeds its budget",
-            input.name
-        )
-    })?;
-    if text.contains("$(") || text.contains('`') {
-        return Err("native environment command substitution is unsupported".into());
-    }
-    if words.is_empty() {
+
+    let explicit = &projection.invocation.args;
+    let first = explicit.first().map(argument_structure);
+    if words.is_empty()
+        && first.as_ref().is_none_or(|word| {
+            word.fields == ArgumentFieldCount::ExactlyOne && word.static_prefix.starts_with('-')
+        })
+    {
         return Ok(());
     }
-    let mut environment_invocation = projection.invocation.clone();
-    environment_invocation.args = words
-        .iter()
-        .map(|text| native_arg(text, &command.span))
-        .collect();
-    let ownership = crate::root_option_ownership(profile, &environment_invocation)
-        .ok_or("environment option grammar is not declared")?;
-    if ownership.ownership_unresolved
-        || ownership.error.is_some()
-        || ownership.terminator.is_some()
-        || ownership
-            .positionals
-            .as_ref()
-            .is_some_and(|positions| !positions.is_empty())
-        || !ownership.additional_positionals.is_empty()
-    {
-        return Err(format!(
-            "{} has incomplete option ownership or non-option arguments",
-            input.name
-        ));
+    if !words.is_empty() {
+        let mut environment_invocation = projection.invocation.clone();
+        environment_invocation.args = words
+            .iter()
+            .map(|text| native_arg(text, &command.span))
+            .collect();
+        let ownership = crate::root_option_ownership(profile, &environment_invocation)
+            .ok_or("environment option grammar is not declared")?;
+        if ownership.ownership_unresolved
+            || ownership.error.is_some()
+            || ownership.terminator.is_some()
+            || ownership
+                .positionals
+                .as_ref()
+                .is_some_and(|positions| !positions.is_empty())
+            || !ownership.additional_positionals.is_empty()
+        {
+            return Err(format!(
+                "{} has incomplete option ownership or non-option arguments",
+                input.name
+            ));
+        }
+        if explicit
+            .iter()
+            .any(|arg| argument_structure(arg).exact_value().is_none())
+        {
+            return Err("environment options require complete explicit argv".into());
+        }
     }
-    let argv = projection
-        .invocation
-        .args
-        .iter()
-        .map(|arg| argument_structure(arg).exact_value().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| "environment options require complete explicit argv".to_string())?;
-    let fields = modern_tar_fields(&argv)
+
+    // Old-style letters own the following argv words before those words can
+    // take part in the regular option scan, even without TAR_OPTIONS.
+    let first = first
+        .as_ref()
+        .map(|word| word.exact_value().ok_or("tar option style is unresolved"))
+        .transpose()?;
+    let fields = modern_tar_fields(first, explicit.len())
         .ok_or_else(|| "old-style option ownership is unresolved".to_string())?;
     if words.len() + fields.len() > 4096
         || words
             .iter()
-            .chain(argv.iter())
             .map(String::len)
+            .chain(explicit.iter().map(|arg| arg.text.len()))
             .sum::<usize>()
             > 65_536
     {
@@ -201,19 +217,19 @@ fn native_arg(text: &str, span: &caushell_parse::SourceSpan) -> ProjectedArg {
 /// are prepended. Other old grammars remain unproved, never positional data.
 pub(crate) fn modern_tar_argv(argv: &[String]) -> Option<Vec<String>> {
     Some(
-        modern_tar_fields(argv)?
+        modern_tar_fields(argv.first().map(String::as_str), argv.len())?
             .into_iter()
             .map(|(index, replacement)| replacement.unwrap_or_else(|| argv[index].clone()))
             .collect(),
     )
 }
 
-fn modern_tar_fields(argv: &[String]) -> Option<Vec<(usize, Option<String>)>> {
-    let Some(first) = argv.first() else {
+fn modern_tar_fields(first: Option<&str>, argc: usize) -> Option<Vec<(usize, Option<String>)>> {
+    let Some(first) = first else {
         return Some(Vec::new());
     };
     if first.starts_with('-') {
-        return Some((0..argv.len()).map(|index| (index, None)).collect());
+        return Some((0..argc).map(|index| (index, None)).collect());
     }
     if first.is_empty() || !first.bytes().all(|c| b"cxtrudAvphOPzjJSfC".contains(&c)) {
         return None;
@@ -223,11 +239,13 @@ fn modern_tar_fields(argv: &[String]) -> Option<Vec<(usize, Option<String>)>> {
     for letter in first.chars() {
         result.push((0, Some(format!("-{letter}"))));
         if matches!(letter, 'f' | 'C') {
-            argv.get(operand)?;
+            if operand >= argc {
+                return None;
+            }
             result.push((operand, None));
             operand += 1;
         }
     }
-    result.extend((operand..argv.len()).map(|index| (index, None)));
+    result.extend((operand..argc).map(|index| (index, None)));
     Some(result)
 }

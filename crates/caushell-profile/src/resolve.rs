@@ -725,9 +725,12 @@ fn resolve_invocation_with_proofs<'a>(
             &projection, bindings, fields, supports_region_alternatives,
         );
     let environment = crate::ExecutionEnvironment::for_command(bindings, command);
-    if let Err(reason) =
-        crate::option_environment::prepend(profile, command, &environment, &mut materialized_projection)
-    {
+    if let Err(reason) = crate::option_environment::prepare(
+        profile,
+        command,
+        &environment,
+        &mut materialized_projection,
+    ) {
         return ResolveInvocationResult::SelectionError {
             normalized_command_name: normalized_command_name.clone(),
             gap_kind: ResolveGapKind::OpaqueInvocation,

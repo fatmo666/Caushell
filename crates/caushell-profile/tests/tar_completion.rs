@@ -43,16 +43,16 @@ fn declared_operations_include_appending_updating_and_member_deletion() {
             "tar --update --file=a.tar input",
             "append_or_update_archive",
         ),
-        ("tar rvf a.tar input", "append_or_update_archive_old_style"),
-        ("tar uf a.tar input", "append_or_update_archive_old_style"),
+        ("tar rvf a.tar input", "append_or_update_archive"),
+        ("tar uf a.tar input", "append_or_update_archive"),
         ("tar -Af a.tar other.tar", "concatenate_archives"),
-        ("tar Avf a.tar other.tar", "concatenate_archives_old_style"),
+        ("tar Avf a.tar other.tar", "concatenate_archives"),
         (
             "tar --delete --file=a.tar /etc/passwd",
             "delete_archive_members",
         ),
         ("tar -df a.tar input", "compare_archive"),
-        ("tar dvf a.tar input", "compare_archive_old_style"),
+        ("tar dvf a.tar input", "compare_archive"),
     ] {
         let b = resolve(command);
         assert_eq!(b.form_id.as_str(), form, "{command}");
@@ -91,6 +91,38 @@ fn option_ownership_works_after_prior_operands_and_with_compact_clusters() {
                 .count(),
             1
         );
+    }
+}
+
+#[test]
+fn legacy_archive_operand_is_bound_before_permuted_options() {
+    for command in [
+        "tar cfv --exclude=output --exclude=skip source.txt input",
+        "tar vcf --exclude=output --exclude=skip source.txt input",
+        "tar -cvf --exclude=output --exclude=skip source.txt input",
+    ] {
+        let bound = resolve(command);
+        for (slot, expected) in [
+            ("archive_file", &["--exclude=output"][..]),
+            ("exclusion_pattern", &["skip"][..]),
+            ("input_paths", &["source.txt", "input"][..]),
+        ] {
+            let parameter = bound
+                .bound_parameters
+                .iter()
+                .find(|p| p.name.as_str() == slot)
+                .unwrap_or_else(|| panic!("{command}: missing {slot}"));
+            let actual: Vec<_> = parameter
+                .values
+                .iter()
+                .map(|value| match value {
+                    BoundValue::Argument { text, .. } => text.as_str(),
+                    other => panic!("{command}: unexpected {slot} value {other:?}"),
+                })
+                .collect();
+            assert_eq!(actual, expected, "{command}: {slot}");
+        }
+        assert!(has_effect(&bound, EffectKind::WritePath, "archive_file"));
     }
 }
 
