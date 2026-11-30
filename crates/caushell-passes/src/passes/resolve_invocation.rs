@@ -7882,12 +7882,27 @@ fn expanded_static_xargs_children(
             )
         })
         .flatten();
-    // A domain proof is useful even when none of the concrete input bytes are
-    // known. Never reinterpret it as literal shell text or an exact argv list.
+    let fixed_path_batch = config.decoding_proved
+        && !evidence.complete
+        && !enumerated_input
+        && !matches!(&native, Some((_, Ok(_))))
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && config.eof_marker.is_none()
+        && config.insert_batch_token.is_none()
+        && !config.requires_confirmation
+        && !has_applied_modifier(&resolved.bound, "arg_file")
+        && xargs_has_independent_fixed_write(registry, entry, &candidate);
+    let empty_nul_path_snapshot = fixed_path_batch
+        && observed_input.is_some_and(|i| i.empty_nul_path_snapshot);
+    // Retain the producer's independent typed path bound for an applicable
+    // rejected empty observation. The native effect audit still owns this gap.
     let mut regular_file_batch = false;
     let input_domain = if filtered_filename {
         Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty)
-    } else if native.is_none() && config.decoding_proved && !evidence.complete
+    } else if (native.is_none() || empty_nul_path_snapshot)
+        && config.decoding_proved && !evidence.complete
         && !enumerated_input
     {
         match config.item_mode {
@@ -7974,9 +7989,9 @@ fn expanded_static_xargs_children(
     if groups.is_empty() && input_complete && config.run_if_empty {
         groups.push(Vec::new());
     }
-    // The final positional operand can come either from the fixed argv or
-    // from a nonempty batch. A typed list before the last field covers every
-    // nonempty batch size without treating the entire list as that field.
+    // A bounded path stream can invoke the utility with just the fixed argv
+    // or with one or more appended records. Bind the two cases separately.
+    // A typed list before the known-present last field covers any batch size.
     let binds_last_operand = dispatch_argument_scalar(&candidate.command)
         .filter(|_| candidate.lookup_domain == caushell_profile::CommandLookupDomain::External)
         .and_then(|name| registry.lookup(&name).profile)
@@ -7986,7 +8001,7 @@ fn expanded_static_xargs_children(
                     matches!(parameter.binding, caushell_profile::BindingSpec::LastPositional)
                 }))
         });
-    let bounded_append = binds_last_operand && !input_complete
+    let bounded_append = (binds_last_operand || fixed_path_batch) && !input_complete
         && (!config.run_if_empty || *arity_budget > 0)
         && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
         && insertion_index.is_none()
@@ -8281,7 +8296,7 @@ fn expanded_static_xargs_children(
         let source_node_id =
             expanded_virtual_node_id("xargs", &entry.source_node_id, command_index);
         let mut inherited_scope = entry.inherited_scope.clone();
-        inherited_scope.xargs_append_batch = (bounded_append
+        inherited_scope.xargs_append_batch = (bounded_append && binds_last_operand
             && entry.origin_kind == ExecutionUnitOriginKind::TopLevel
             && entry.parsed_scope.commands.get(entry.command_ref.command_index)
                 .is_some_and(|launcher| launcher.control_flow_span.is_none()
@@ -8543,6 +8558,72 @@ enum XargsItem {
     Known(String),
     UnknownScalar,
     UnknownTail,
+}
+
+/// An append batch needs a separate fixed-argv write when the selected
+/// form permits the pathname list to be empty and still models other writes.
+/// Preserve the existing handling of consumers with unresolved or required
+/// input operands instead of treating an empty observation as a new form.
+fn xargs_has_independent_fixed_write(
+    registry: &ProfileRegistry,
+    entry: &ExpandedFrontierEntry,
+    candidate: &caushell_profile::DispatchCommandCandidate,
+) -> bool {
+    use caushell_profile::{
+        BindingSpec, Cardinality, CommandLookupDomain, Parameter, SemanticType, ValueProjection,
+    };
+    if candidate.lookup_domain != CommandLookupDomain::External {
+        return false;
+    }
+    let Some(profile) = dispatch_argument_scalar(&candidate.command)
+        .and_then(|name| registry.lookup(&name).profile)
+        .filter(|profile| profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn)
+    else {
+        return false;
+    };
+    let optional_path_list = |parameter: &Parameter| {
+        matches!(parameter.binding, BindingSpec::RemainingPositionals)
+            && matches!(parameter.cardinality, Cardinality::OptionalMany)
+            && matches!(parameter.semantic, SemanticType::Path(_))
+            && parameter.value_projection == Some(ValueProjection::Identity)
+    };
+    if !profile.forms.iter().any(|form| form.parameters.iter().any(optional_path_list)) {
+        return false;
+    }
+    let command = candidate.to_command_fact();
+    let outer = crate::support::command_environment_bindings(
+        &entry.bindings,
+        &entry.parsed_scope,
+        &entry.command_ref,
+    );
+    let bindings = dispatch_child_session_bindings(&outer, candidate, &command);
+    let runtime = InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind);
+    let ResolveInvocationArtifactResult::Resolved(fixed) =
+        resolve_invocation_artifact_with_bindings(registry, &command, runtime, &bindings)
+    else {
+        return false;
+    };
+    if fixed.bound.operation_semantics_unresolved || !fixed.bound.residuals.is_empty() {
+        return false;
+    }
+    let Some(form) = profile.forms.iter().find(|form| form.id == fixed.bound.form_id) else {
+        return false;
+    };
+    // A complete binding can omit an optional slot with no operands.
+    let empty_optional_paths = form.parameters.iter().filter(|parameter| optional_path_list(parameter))
+        .any(|parameter| {
+            fixed.bound.bound_parameters.iter().find(|bound| bound.name == parameter.name)
+                .is_none_or(|bound| bound.semantic_values_are_inapplicable())
+        });
+    empty_optional_paths && fixed.bound.effects.iter().any(|effect| {
+        effect.namespace_effect == Some(caushell_types::PathNamespaceEffect::RegularFileWrite)
+            && match &effect.target {
+                EffectTarget::Slot(slot) => fixed.bound.bound_parameters.iter().any(|bound| {
+                    &bound.name == slot && bound.semantic_values().next().is_some()
+                }),
+                _ => true,
+            }
+    })
 }
 
 fn bounded_xargs_unknown_groups(
