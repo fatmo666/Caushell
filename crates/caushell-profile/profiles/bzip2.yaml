@@ -23,7 +23,8 @@ forms:
             # Native '-' is ignored before -- but is a filename after --.
             # Do not invent stream/file semantics for that boundary.
             - {kind: not, item: {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: literal, value: '-'}}}
-            # Mode flags are order-sensitive; conflicting modes remain opaque.
+            # The binder resolves ordered mode flags when their ownership is
+            # known. Keep conflicting partial scans opaque.
             - kind: not
               item:
                 kind: any
@@ -32,8 +33,9 @@ forms:
                   - kind: all
                     items:
                       - &test {kind: has_modifier, modifier: test}
-                      - {kind: any, items: [*decode, *encode, &stdout {kind: has_modifier, modifier: stdout}]}
+                      - {kind: any, items: [*decode, *encode]}
         - *test
+        - &not_stdout {kind: not, item: &stdout {kind: has_modifier, modifier: stdout}}
         - &no_stdin
           kind: not
           item: &stdin
@@ -47,10 +49,15 @@ forms:
     effects: [&read {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}]
     stream_contract: *quiet
   - id: test_stdin
-    selector: {kind: all, items: [*active, *test, *stdin]}
+    selector: {kind: all, items: [*active, *test, *not_stdout, *stdin]}
     parameters: *inputs
     effects: [*read]
     stream_contract: {stdin_mode: data_required, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
+  - id: test_stdout_rejected
+    # Native bzip2 rejects this mode combination before processing input.
+    selector: {kind: all, items: [*active, *test, *stdout]}
+    parameters: [{name: rejected_arguments, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}]
+    stream_contract: *quiet
   - id: compress_stdout_files
     selector:
       kind: all
@@ -90,7 +97,14 @@ forms:
       kind: all
       items:
         - &file_operation {kind: all, items: [*active, {kind: not, item: *test}, {kind: not, item: *stdout}, *files, *no_stdin]}
-        - {kind: not, item: *decode}
+        - &compress_writable_inputs
+          kind: all
+          items:
+            - {kind: not, item: *decode}
+            - kind: not
+              item: &compressed_suffixes
+                kind: no_positional_after_leading_matcher
+                matcher: {kind: regex_pattern, pattern: '\.(bz2|bz|tbz2|tbz)\z'}
         - &not_keep {kind: not, item: &keep {kind: has_modifier, modifier: keep}}
     parameters: *inputs
     effects:
@@ -100,9 +114,15 @@ forms:
       - *compress_transform
     stream_contract: *quiet
   - id: compress_files_keep
-    selector: {kind: all, items: [*file_operation, {kind: not, item: *decode}, *keep]}
+    selector: {kind: all, items: [*file_operation, *compress_writable_inputs, *keep]}
     parameters: *inputs
     effects: [*read, *write_compressed, *compress_transform]
+    stream_contract: *quiet
+  - id: compress_existing_suffix_rejected
+    # Suppress writes only when every file operand has a rejected suffix.
+    selector: {kind: all, items: [*file_operation, {kind: not, item: *decode}, *compressed_suffixes]}
+    parameters: *inputs
+    effects: [*read]
     stream_contract: *quiet
   - id: decompress_bz2
     selector: {kind: all, items: [*file_operation, *decode, *not_keep, &suffix_bz2 {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\.bz2$'}}]}

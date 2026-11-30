@@ -182,11 +182,63 @@ fn help_early_exit_and_analysis_gaps_keep_their_original_boundaries() {
     }
     for command in [
         "bzip2 -V --unknown /opt/report",
-        "bzip2 -Vdt /opt/report.bz2",
-        "bzip2 --license -tc /opt/report.bz2",
         "bzip2 -- -V",
     ] {
         check(command, Decision::NeedApproval);
     }
     check("bzip2 -Vh /opt/report; rm -rf /", Decision::Deny);
+}
+
+#[test]
+fn mode_flags_follow_native_pass_and_cluster_order() {
+    for command in [
+        "bzip2 -Vdt ./report.bz2",
+        "bzip2 --test -d ./report.bz2",
+        "bzip2 --decompress --test ./report.bz2",
+        "bzip2 -t -- ./-d",
+    ] {
+        let result = check(command, Decision::Allow);
+        assert!(!has(&result, RuleId::FileDeletion));
+    }
+    for command in [
+        "bzip2 -td ./report.bz2",
+        "bzip2 --test --decompress ./report.bz2",
+        "bzip2 -t ./report.bz2 -d",
+    ] {
+        let result = check(command, Decision::NeedApproval);
+        assert!(has(&result, RuleId::FileDeletion));
+    }
+
+    let result = check("bzip2 -tdk /opt/report.bz2", Decision::NeedApproval);
+    assert!(has(&result, RuleId::OutsideWorkspaceMutation));
+    assert!(!has(&result, RuleId::FileDeletion));
+
+    let result = check("bzip2 -tdc ./report.bz2 > /opt/out", Decision::NeedApproval);
+    assert!(has(&result, RuleId::OutsideWorkspaceMutation));
+    assert!(!has(&result, RuleId::FileDeletion));
+    check("bzip2 -dt \"$unbound\" ./report.bz2", Decision::NeedApproval);
+}
+
+#[test]
+fn proven_native_rejections_do_not_erase_shell_or_other_file_effects() {
+    for command in [
+        "bzip2 --license -tc /opt/report.bz2",
+        "bzip2 -tc",
+        "bzip2 -dz ./report.bz2",
+        "bzip2 -z /opt/a.bz2 /opt/b.bz /opt/c.tbz2 /opt/d.tbz",
+        "bzip2 -zf /opt/a.bz2",
+    ] {
+        check(command, Decision::Allow);
+    }
+    for command in [
+        "bzip2 -tc ./report.bz2 > /opt/out",
+        "bzip2 -z /opt/a.bz2 > /opt/out",
+        "bzip2 -zk /opt/a.bz2 /opt/b",
+    ] {
+        let result = check(command, Decision::NeedApproval);
+        assert!(has(&result, RuleId::OutsideWorkspaceMutation));
+    }
+    let result = check("bzip2 -z ./a.bz2 ./b", Decision::NeedApproval);
+    assert!(has(&result, RuleId::FileDeletion));
+    check("bzip2 -z ./${unbound}.bz2", Decision::NeedApproval);
 }

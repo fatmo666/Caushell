@@ -507,6 +507,32 @@ fn match_owned_modifiers<'a>(
     .collect()
 }
 
+const BZIP2_MODE_MODIFIERS: [&str; 3] = ["compress", "decompress", "test"];
+
+fn bzip2_effective_mode(options: &crate::ScopedOptions) -> Option<&'static str> {
+    if options.ownership_unresolved || options.error.is_some() {
+        return None;
+    }
+    // The ownership scanner preserves argv and cluster order. bzip2 handles
+    // short flags first and then long flags, in argv order within each pass.
+    // max_by_key retains the last occurrence among flags in the same pass.
+    options
+        .flags
+        .iter()
+        .filter_map(|(_, flag)| {
+            let spelling = flag.as_str();
+            let mode = match spelling {
+                "-z" | "--compress" => "compress",
+                "-d" | "--decompress" => "decompress",
+                "-t" | "--test" => "test",
+                _ => return None,
+            };
+            Some((spelling.starts_with("--"), mode))
+        })
+        .max_by_key(|(is_long, _)| *is_long)
+        .map(|(_, mode)| mode)
+}
+
 pub fn select_invocation<'a>(
     profile: &'a CommandProfile,
     projection: &ProjectedInvocation,
@@ -587,13 +613,39 @@ pub(crate) fn select_invocation_with_option_scope<'a>(
 
     consume_selected_modifiers_for_scanning(&modifiers, &mut scan_state);
 
+    // Only selectors need the effective mode. The binder must still account
+    // for every recognized option, including the ones superseded by a later
+    // mode flag.
+    let effective_modifiers = profile
+        .option_environment
+        .as_ref()
+        .filter(|environment| environment.syntax == crate::OptionEnvironmentSyntax::Bzip2)
+        .filter(|_| profile.trust.source == crate::ProfileSourceKind::BuiltIn)
+        .and_then(|_| bzip2_effective_mode(option_scope.as_ref()?))
+        .filter(|_| {
+            modifiers
+                .iter()
+                .filter(|modifier| BZIP2_MODE_MODIFIERS.contains(&modifier.id.as_str()))
+                .count()
+                > 1
+        })
+        .map(|mode| {
+            modifiers
+                .iter()
+                .filter(|modifier| {
+                    let id = modifier.id.as_str();
+                    !BZIP2_MODE_MODIFIERS.contains(&id) || id == mode
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     let form = select_form_for_scope(
         profile.primary_name(),
         &profile.forms,
         projection,
         scope,
         &scan_state.consumed,
-        &modifiers,
+        effective_modifiers.as_deref().unwrap_or(&modifiers),
         &[],
         option_scope.as_ref(),
         profile.option_matching,
