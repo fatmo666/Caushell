@@ -447,7 +447,7 @@ pub(crate) fn attested_pipeline_tool(
 /// GNU grep's filename for standard input is independent of its input bytes.
 /// The stream may be empty, including on a read or regex error. Preserve that
 /// alternative through the supported first-field projection.
-pub(crate) fn grep_stdin_label_stdout(
+fn grep_stdin_label_stdout(
     registry: &ProfileRegistry,
     parsed: &ParsedCommandArtifact,
     output: usize,
@@ -515,7 +515,7 @@ fn ascii_locale_bound(bindings: &SessionBindings) -> bool {
         })
 }
 
-fn plain_stream_chain(parsed: &ParsedCommandArtifact) -> bool {
+pub(crate) fn plain_stream_chain(parsed: &ParsedCommandArtifact) -> bool {
     let (Some(first), Some(last)) = (parsed.commands.first(), parsed.commands.last()) else {
         return false;
     };

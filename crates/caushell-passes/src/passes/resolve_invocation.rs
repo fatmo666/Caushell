@@ -7824,12 +7824,6 @@ fn expanded_static_xargs_children(
         && dispatch_argument_scalar(&candidate.command).is_some_and(|name| !name.contains(token))
     {
         fixed_sequence_replacement_items(registry, entry, resolved, &config).or_else(|| {
-            if candidate.lookup_domain != caushell_profile::CommandLookupDomain::External
-                || dispatch_argument_scalar(&candidate.command).as_deref() != Some("mv")
-                || entry.bindings.native_variant("mv") != Some("gnu_coreutils_9_1")
-            {
-                return None;
-            }
             grep_label_replacement_items(registry, session, request, entry, resolved, &config)
         })
     } else {
@@ -8402,24 +8396,38 @@ fn grep_label_replacement_items(
     {
         return None;
     }
-    let launcher = parsed.commands.get(scope.command_index)?;
+    let [producer, launcher] = parsed.commands.as_slice() else {
+        return None;
+    };
     let aliases = alias_bindings(session.summary(), request);
-    if !crate::support::attested_pipeline_tool(
-        registry, launcher, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
-    ) {
+    if !crate::support::plain_stream_chain(parsed) {
         return None;
     }
-    let output = scope.command_index.checked_sub(1)?;
-    let streams = crate::support::grep_stdin_label_stdout(
-        registry, parsed, output, &entry.bindings, &aliases,
-    )?;
-    let mut items = Vec::new();
-    for stream in streams {
-        // Replacement mode launches one job per record and none for an
-        // empty stream. Keep all possible jobs as conditional children.
-        items.extend(xargs_items_from_payloads(&[stream.into()], &config.item_mode, None)?);
+    for (command, name) in [(producer, "grep"), (launcher, "xargs")] {
+        if command.command_name.as_deref() != Some(name)
+            || command.command_name_runtime_data
+            || !command.prefix_assignments.is_empty()
+            || aliases.contains_key(name)
+            || entry.bindings.profile_has_alias_shadow(name)
+            || entry.bindings.function_binding(name).is_some()
+            || !registry.lookup(name).profile.is_some_and(|profile| {
+                profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
+            })
+        {
+            return None;
+        }
     }
-    Some(items)
+    let runtime = runtime_context_for_parsed_command(parsed, 0, producer);
+    let ResolveInvocationArtifactResult::Resolved(producer) =
+        resolve_invocation_artifact_with_bindings(registry, producer, runtime, &entry.bindings)
+    else {
+        return None;
+    };
+    let label = producer.proven_grep_stdin_filename(registry.lookup("grep").profile?, &entry.bindings)?;
+    // Under the untranslated default, grep lists the stdin label once if a
+    // match exists. In replacement mode the empty alternative invokes no
+    // utility. The one record is still decoded by the normal xargs binder.
+    xargs_items_from_payloads(&[format!("{label}\n")], &config.item_mode, None)
 }
 
 fn filtered_filename_for_xargs(

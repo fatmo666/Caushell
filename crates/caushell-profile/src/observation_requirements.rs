@@ -15,6 +15,13 @@ pub fn execution_frame_requirements<'a>(
         pathname: true,
     };
     for profile in profiles {
+        if profile.primary_name() == "grep" && profile.trust.source == crate::ProfileSourceKind::BuiltIn {
+            requirements.environment_names.extend(
+                crate::text_records::GREP_STDIN_LABEL_ENVIRONMENT
+                    .iter()
+                    .map(|(name, _)| (*name).to_owned()),
+            );
+        }
         if profile.native_configuration == Some(NativeConfigurationSyntax::Pip25_3Linux) {
             requirements.environment_names.extend(
                 crate::PIP_CONFIGURATION_ENVIRONMENT

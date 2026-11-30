@@ -60,7 +60,7 @@ pub(crate) use shell_redirections::shell_syntax_redirections;
 mod static_payload;
 mod substitution_shape;
 pub(crate) use substitution_shape::{
-    attested_pipeline_tool, filtered_filename_stdout, grep_stdin_label_stdout,
+    attested_pipeline_tool, filtered_filename_stdout, plain_stream_chain,
     quoted_find_positional_capture, substitution_shapes,
 };
 mod stream_records;
