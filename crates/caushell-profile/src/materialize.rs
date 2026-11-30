@@ -3755,6 +3755,37 @@ fn materialize_argument_fields(
             resolution: ValueMaterialization::Static,
         }];
     }
+    // Ordinary bindings can consume one proved field from a scalar. When
+    // IFS was observed, never let the legacy single-word estimate override it.
+    if !exact_region_fields
+        && bindings.shell_kind() == caushell_types::ShellKind::Bash
+        && arg.word_context == crate::WordContext::ShellArgument
+        && !arg.quoted
+        && !matches!(arg.node_kind.as_str(), "raw_string" | "ansi_c_string")
+        && let Some(name) = exact_variable_reference(&arg.text)
+        && let Some(binding) = bindings.get(name)
+        && let SessionValue::ExactScalar(value) = binding.value
+        && (bindings.variable_presence.get("IFS").is_some()
+            || crate::observed_ifs_value(bindings).is_some())
+    {
+        let fragment = crate::ShellFieldFragment::UnquotedExpansion(value.clone());
+        if let Some(fields) = crate::materialize_bash_field_fragments(&[fragment], bindings)
+            && let [field] = fields.as_slice()
+        {
+            return vec![MaterializedText {
+                text: field.clone(),
+                resolution: ValueMaterialization::ResolvedExactScalar {
+                    variable_name: name.into(),
+                    value: field.clone(),
+                    origin: binding.origin,
+                },
+            }];
+        }
+        return vec![MaterializedText {
+            text: arg.text.clone(),
+            resolution: ValueMaterialization::UnsupportedDynamicText { text: arg.text.clone() },
+        }];
+    }
     if exact_region_fields
         && arg.word_context == crate::WordContext::ShellArgument
         && arg.text.contains('$')
