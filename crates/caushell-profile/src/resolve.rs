@@ -470,8 +470,11 @@ fn bind_explicit_path_network_effects(
             effect.kind == EffectKind::ListenNetwork
                 || effect.kind == EffectKind::StateOperation
                     && effect.state_operation.is_some_and(|operation| {
-                        operation.domain == StateOperationDomain::RemoteAccess
-                            && operation.operation == StateOperationKind::Control
+                        matches!(
+                            (operation.domain, operation.operation),
+                            (StateOperationDomain::RemoteAccess, StateOperationKind::Control)
+                                | (StateOperationDomain::RemoteResource, StateOperationKind::Mutate)
+                        )
                     })
         })
     {
