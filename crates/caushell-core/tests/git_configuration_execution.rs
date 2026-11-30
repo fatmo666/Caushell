@@ -462,6 +462,13 @@ fn system_configuration_location_requires_native_selector_evidence() {
 }
 
 #[test]
+fn an_ambiguous_repository_marker_cannot_choose_one_config() {
+    let files = clean().config("/workspace/sub/.git/config", "[core]\nquotePath = true\n");
+    let response = check("git -C sub ls-files", files, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|reason| reason.contains("requires tool configuration evidence")));
+}
+
+#[test]
 fn modified_listing_retains_worktree_and_filter_uncertainty() {
     for command in [
         "git ls-files -m",

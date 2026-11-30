@@ -32,7 +32,37 @@ struct Inputs<'a> {
     configuration_locations: Option<Vec<(String, PathResolution)>>,
 }
 impl Inputs<'_> {
+    fn working_directory(&mut self, path: &str) -> Option<String> {
+        let (resolution, observations) =
+            crate::path::namespace::NamespaceResolver::new(self.view.clone())
+                .resolve(path, PathTargetAccess::Follow);
+        // Repository discovery walks physical parents. A link overwritten by
+        // the same action does not establish the physical starting directory.
+        let changing_link = observations.iter().any(|item| {
+            matches!(item.entry, caushell_types::FilesystemEntry::Symlink { .. })
+                && !matches!(
+                    (self.visible)(&item.path),
+                    crate::support::StaticFileContent::Unobserved
+                )
+        });
+        self.evidence.namespace_observations.extend(observations);
+        match resolution {
+            SemanticResolution::Resolved { value } if !changing_link => {
+                value.concrete_path().map(str::to_owned)
+            }
+            _ => None,
+        }
+    }
+
     fn entry(&mut self, path: &str) -> caushell_types::FilesystemEntry {
+        self.entry_with_access(path, PathTargetAccess::Follow)
+    }
+
+    fn entry_with_access(
+        &mut self,
+        path: &str,
+        access: PathTargetAccess,
+    ) -> caushell_types::FilesystemEntry {
         match (self.visible)(path) {
             crate::support::StaticFileContent::Known(_) => {
                 return caushell_types::FilesystemEntry::File;
@@ -46,7 +76,7 @@ impl Inputs<'_> {
         }
         let (resolution, observations) =
             crate::path::namespace::NamespaceResolver::new(self.view.clone())
-                .resolve(path, PathTargetAccess::Follow);
+                .resolve(path, access);
         self.evidence
             .namespace_observations
             .extend(observations.clone());
@@ -66,7 +96,15 @@ impl Inputs<'_> {
         {
             caushell_types::FilesystemEntry::Missing
         } else {
-            self.view.entry(path)
+            let entry = self.view.entry(path);
+            if access == PathTargetAccess::Entry {
+                self.evidence.namespace_observations.push(caushell_types::FilesystemObservation {
+                    source: self.view.source(),
+                    path: path.into(),
+                    entry: entry.clone(),
+                });
+            }
+            entry
         }
     }
     fn overlay(
@@ -661,9 +699,9 @@ pub(super) fn refresh(
         for dir in directories {
             if !dir.is_empty() {
                 cwd = if dir.starts_with('/') {
-                    Some(crate::path::normalize_shell_path(&dir))
+                    Some(dir)
                 } else {
-                    cwd.as_ref().map(|b| absolute(b, &dir))
+                    cwd.as_ref().map(|base| format!("{}/{dir}", base.trim_end_matches('/')))
                 };
             }
         }
@@ -739,6 +777,7 @@ pub(super) fn refresh(
         source_conventions: BTreeMap::new(),
         configuration_locations: None,
     };
+    let cwd = cwd.as_deref().and_then(|path| inputs.working_directory(path));
     let mut repository = repository::Repository::Unknown;
     if let Some(base) = &cwd {
         let mut candidates = scope_observations
