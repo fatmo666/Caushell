@@ -890,6 +890,9 @@ fn resolve_invocation_with_proofs<'a>(
                 }
             }
             if !candidate_argv_only && !materialized_projection.shell_expansion_unresolved {
+                crate::native_effect_envelope::retain_gnu_date_query_effects(
+                    profile, &materialized_projection, native_variant, &mut bound,
+                );
                 crate::native_effect_envelope::retain_pv_read_effects_for_split_rate(
                     profile, command, &projection, &selection, bindings, &mut bound,
                 );

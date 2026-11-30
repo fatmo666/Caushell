@@ -59,6 +59,38 @@ fn check(r: CheckRequest, expected: Decision) -> CheckResponse {
 }
 
 #[test]
+fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
+    let variants = [("date".into(), "gnu_coreutils_9_1".into())].into();
+    let static_request = |command| {
+        let mut query = request(command);
+        query.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
+        query
+    };
+    let dynamic_query = "date -d $value +%s";
+    for command in [dynamic_query, "date --date $value +%s"] {
+        let result = ShellQueryCore::new()
+            .try_judge_static_shell_with_native_variants(static_request(command), &variants)
+            .unwrap();
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+    }
+    let unknown = ShellQueryCore::new()
+        .try_judge_static_shell(static_request(dynamic_query))
+        .unwrap();
+    assert_eq!(unknown.decision, Decision::NeedApproval);
+
+    for command in [
+        "date -d $value +%s > /outside/date-query-report",
+        "stamp=$(date -d $value +%s); echo $((stamp + 1))",
+        "date --set=invalid-fixture-date",
+    ] {
+        let result = ShellQueryCore::new()
+            .try_judge_static_shell_with_native_variants(static_request(command), &variants)
+            .unwrap();
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn volatile_integer_proof_flows_without_a_concrete_value() {
     for command in [
         "start=$SECONDS; echo $((SECONDS-start))",

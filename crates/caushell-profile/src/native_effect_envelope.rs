@@ -266,6 +266,17 @@ fn native_surface_is_direct(profile: &CommandProfile) -> bool {
         && profile.selection_failure_effects.is_empty()
 }
 
+fn has_only_argument_ownership_gap(bound: &crate::BoundInvocation) -> bool {
+    use crate::{ResidualKind, ResidualSurface};
+    bound.operation_semantics_unresolved
+        && bound.payload_projections.is_empty()
+        && matches!(bound.residuals.as_slice(), [gap]
+            if gap.kind == ResidualKind::UnboundControlSurface
+                && gap.surface == ResidualSurface::Control
+                && gap.reason == crate::bind::ARGUMENT_REGION_OWNERSHIP_GAP
+                && gap.slot.is_none())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RejectedOptionTail {
     ReadOnly,
@@ -397,7 +408,6 @@ impl GnuGzipReadMode {
 
     /// Recover just argv ownership for the selected nonmutating form.
     pub fn owns_argv_gap(self, bound: &crate::BoundInvocation) -> bool {
-        use crate::{ResidualKind, ResidualSurface};
         let known_form = match self {
             Self::List => matches!(
                 bound.form_id.as_str(),
@@ -409,14 +419,7 @@ impl GnuGzipReadMode {
                 "decompress_stdout_files" | "decompress_stdout_stdin"
             ),
         };
-        known_form
-            && bound.operation_semantics_unresolved
-            && bound.payload_projections.is_empty()
-            && matches!(bound.residuals.as_slice(), [gap]
-                if gap.kind == ResidualKind::UnboundControlSurface
-                    && gap.surface == ResidualSurface::Control
-                    && gap.reason == crate::bind::ARGUMENT_REGION_OWNERSHIP_GAP
-                    && gap.slot.is_none())
+        known_form && has_only_argument_ownership_gap(bound)
     }
 }
 
@@ -470,6 +473,50 @@ pub fn gnu_gzip_read_mode(
     } else {
         None
     }
+}
+
+/// GNU date consumes a required operand after the leading query flag. If the
+/// operand vanishes, getopt either consumes the next field or reports an error.
+/// After choosing a date string, the native parser rejects all clock-setting
+/// forms and conflicting query modes before performing their effects.
+pub(crate) fn retain_gnu_date_query_effects(
+    profile: &CommandProfile,
+    materialized: &crate::MaterializedProjectedInvocation,
+    variant: Option<&str>,
+    bound: &mut crate::BoundInvocation,
+) {
+    use crate::argument_structure;
+
+    let [flag, tail @ ..] = materialized.invocation.args.as_slice() else {
+        return;
+    };
+    let contract = NativeArgvEffectEnvelope::ContentRead.union(NativeArgvEffectEnvelope::MetadataQuery);
+    if variant != Some("gnu_coreutils_9_1")
+        || profile.primary_name() != "date"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_surface_is_direct(profile)
+        || materialized.invocation.shell_kind != caushell_types::ShellKind::Bash
+        || materialized.shell_expansion_unresolved
+        || flag.runtime_data
+        || flag.implicit_input_source.is_some()
+        || !matches!(argument_structure(flag).exact_value(), Some("-d" | "--date"))
+        || tail.iter().any(|arg| arg.implicit_input_source.is_some())
+        || !matches!(
+            bound.form_id.as_str(),
+            "print_or_parse_date" | "print_numeric_date" | "print_native_numeric_date"
+        )
+        || !has_only_argument_ownership_gap(bound)
+        || bound.effects.iter().any(|effect| !native_effect_contract_allows_effect(contract, effect))
+    {
+        return;
+    }
+
+    bound.operation_semantics_unresolved = false;
+    bound.residuals.clear();
+    bound.native_argv_effect_envelope = Some(contract);
+    // A fixed query mode does not fix the format or certify numeric output.
+    // The bound arguments, read effects and original stream routing are kept.
+    discard_output_shape(bound);
 }
 
 /// A fixed batch switch and process filter stay noninteractive when a
@@ -1141,13 +1188,7 @@ pub fn retain_symbolic_argv_stream_contract(
 ) {
     use crate::*;
     bound.native_argv_effect_envelope = Some(contract);
-    bound.stdout_records = None;
-    bound.stdout_growth = None;
-    bound.stdout_scalar = None;
-    bound.stdout_scalar_inputs.clear();
-    bound.stdout_scalar_native_variant = None;
-    bound.stdout_scalar_complete = false;
-    bound.stdout_growth_complete = false;
+    discard_output_shape(bound);
     bound.stream_contract = Some(StreamContract {
         stdin_mode: StreamInputMode::DataOptional,
         stdout_mode: StreamOutputMode::Data,
@@ -1156,6 +1197,16 @@ pub fn retain_symbolic_argv_stream_contract(
         stderr_dependency: caushell_types::StreamDataDependency::Inputs,
         stdout_from_payload: false,
     });
+}
+
+fn discard_output_shape(bound: &mut crate::BoundInvocation) {
+    bound.stdout_records = None;
+    bound.stdout_growth = None;
+    bound.stdout_scalar = None;
+    bound.stdout_scalar_inputs.clear();
+    bound.stdout_scalar_native_variant = None;
+    bound.stdout_scalar_complete = false;
+    bound.stdout_growth_complete = false;
 }
 
 /// Certify the exact prefix before symbolic argv. Both selection recovery and
