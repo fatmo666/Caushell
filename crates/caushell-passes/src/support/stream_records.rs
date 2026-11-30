@@ -13,6 +13,7 @@ use super::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathRecords {
+    pub regular_files_only: bool,
     pub domain: RuntimeArgumentDomain,
     /// None is a bound on GNU xargs -0's decoded arguments only. The
     /// producer itself can switch between NUL records and a line stream.
@@ -60,6 +61,7 @@ pub(crate) fn stdin_path_records(
             && let Some(roots) = resolved.gnu_find_name_glob_nul_decoder_roots()
         {
             return Some(PathRecords {
+                regular_files_only: false,
                 domain: RuntimeArgumentDomain::PathSet {
                     roots,
                     may_escape: false,
@@ -228,6 +230,7 @@ pub(crate) fn stdin_path_records(
                         }
                     }
                     return projected.then(|| PathRecords {
+                        regular_files_only: false,
                         domain: RuntimeArgumentDomain::ShallowPathColumn { root: root.clone() },
                         separator: Some(StreamRecordSeparator::Nul),
                     });
@@ -240,7 +243,12 @@ pub(crate) fn stdin_path_records(
                     }
                     StdoutRecordProjection::Stdin | StdoutRecordProjection::StdinTransform { .. } => unreachable!(),
                 };
+                let regular_files_only = matches!(&records.projection, StdoutRecordProjection::Paths { .. })
+                    && resolved.native_stdout_record_plan().is_some_and(|result| {
+                        result.is_ok_and(|plan| plan.outputs_only_regular_files())
+                    });
                 return Some(PathRecords {
+                    regular_files_only,
                     domain: RuntimeArgumentDomain::PathSet {
                         roots,
                         may_escape: escape_modifiers

@@ -7884,6 +7884,7 @@ fn expanded_static_xargs_children(
         .flatten();
     // A domain proof is useful even when none of the concrete input bytes are
     // known. Never reinterpret it as literal shell text or an exact argv list.
+    let mut regular_file_batch = false;
     let input_domain = if filtered_filename {
         Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty)
     } else if native.is_none() && config.decoding_proved && !evidence.complete
@@ -7896,13 +7897,16 @@ fn expanded_static_xargs_children(
                 } else if let Some(domain) = &input_proof.domain {
                     Some(domain.clone())
                 } else {
-                    stdin_path_domain_for_scope(
+                    stdin_path_records_for_scope(
                         registry, session, request, entry, max_nested_parse_depth, false,
                         matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
                             && insertion_index.is_none()
                             && !config.requires_confirmation
                             && config.eof_marker.is_none(),
-                    )
+                    ).map(|records| {
+                        regular_file_batch = records.regular_files_only;
+                        records.domain
+                    })
                 }
             }
             XargsItemMode::WhitespaceSeparated
@@ -7970,6 +7974,25 @@ fn expanded_static_xargs_children(
     if groups.is_empty() && input_complete && config.run_if_empty {
         groups.push(Vec::new());
     }
+    // The final positional operand can come either from the fixed argv or
+    // from a nonempty batch. A typed list before the last field covers every
+    // nonempty batch size without treating the entire list as that field.
+    let binds_last_operand = dispatch_argument_scalar(&candidate.command)
+        .filter(|_| candidate.lookup_domain == caushell_profile::CommandLookupDomain::External)
+        .and_then(|name| registry.lookup(&name).profile)
+        .is_some_and(|profile| {
+            profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
+                && profile.forms.iter().any(|form| form.parameters.iter().any(|parameter| {
+                    matches!(parameter.binding, caushell_profile::BindingSpec::LastPositional)
+                }))
+        });
+    let bounded_append = binds_last_operand && !input_complete
+        && (!config.run_if_empty || *arity_budget > 0)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && matches!(&input_domain,
+            Some(caushell_types::RuntimeArgumentDomain::PathSet { roots, may_escape: false, .. })
+                if !roots.is_empty());
     if filtered_filename {
         // The decoder can receive no filename or exactly one. Preserve the
         // default launch on empty stdin as an independent argv alternative.
@@ -7979,6 +8002,13 @@ fn expanded_static_xargs_children(
             groups.push(Vec::new());
         }
         groups.push(vec![XargsItem::UnknownScalar]);
+    } else if bounded_append {
+        groups.clear();
+        if config.run_if_empty {
+            *arity_budget -= 1;
+            groups.push(Vec::new());
+        }
+        groups.push(vec![XargsItem::UnknownTail, XargsItem::UnknownScalar]);
     } else if !input_complete {
         // The unresolved portion may contain any number of argv items.
         // One typed tail marker keeps the child incomplete without claiming a
@@ -8021,6 +8051,7 @@ fn expanded_static_xargs_children(
         .flatten()
         .any(|item| matches!(item, XargsItem::UnknownScalar));
     for (command_index, group) in groups.into_iter().enumerate() {
+        let empty_batch = group.is_empty();
         let mut child_candidate = candidate.clone();
         let mut data_ranges = Vec::new();
         let mut projections = Vec::new();
@@ -8250,6 +8281,17 @@ fn expanded_static_xargs_children(
         let source_node_id =
             expanded_virtual_node_id("xargs", &entry.source_node_id, command_index);
         let mut inherited_scope = entry.inherited_scope.clone();
+        inherited_scope.xargs_append_batch = (bounded_append
+            && entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+            && entry.parsed_scope.commands.get(entry.command_ref.command_index)
+                .is_some_and(|launcher| launcher.control_flow_span.is_none()
+                    && !launcher.guarded
+                    && launcher.terminator != Some(caushell_parse::StatementTerminator::Background)))
+            .then_some(if empty_batch {
+                caushell_runner::XargsAppendBatch::Empty
+            } else {
+                caushell_runner::XargsAppendBatch::Nonempty { regular_files_only: regular_file_batch }
+            });
         // GNU and BSD/macOS xargs feed utility argv from their input stream,
         // but attach /dev/null to utility FD 0 by default. GNU -a preserves
         // xargs' own FD 0 instead. An incomplete parent cannot prove routing;
@@ -8721,6 +8763,20 @@ fn stdin_path_domain_for_scope(
     require_attested_find: bool,
     allow_gnu_nul_decoder: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
+    stdin_path_records_for_scope(
+        registry, session, request, entry, max_depth, require_attested_find, allow_gnu_nul_decoder,
+    ).map(|records| records.domain)
+}
+
+fn stdin_path_records_for_scope(
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &ExpandedFrontierEntry,
+    max_depth: u8,
+    require_attested_find: bool,
+    allow_gnu_nul_decoder: bool,
+) -> Option<crate::support::PathRecords> {
     use crate::support::{
         VariableBindingReplay, scope_has_prior_directory_transition, stdin_path_records,
     };
@@ -8791,7 +8847,7 @@ fn stdin_path_domain_for_scope(
     )?;
     (records.separator == Some(caushell_profile::StreamRecordSeparator::Nul)
         || records.separator.is_none() && attested_decoder)
-        .then_some(records.domain)
+        .then_some(records)
 }
 
 fn static_arg_file_evidence_for_xargs_scope(

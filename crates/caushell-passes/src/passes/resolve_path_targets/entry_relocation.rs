@@ -116,6 +116,120 @@ pub(super) fn same_backup_operation(
         && groups.contains(target.fact.source_node_id.as_str())
 }
 
+pub(super) struct AppendBatchNamespace {
+    pub(super) empty: Option<String>,
+    pub(super) nonempty: String,
+}
+
+/// A nonempty append batch can give an ordinary move multiple sources and
+/// a final operand known to be a regular file. Such a batch fails before
+/// changing the namespace. Keep all operand facts for the path policy.
+pub(super) fn preserve_regular_file_batches(
+    inputs: &mut [Input],
+    baselines: &[Baseline],
+    records: &BTreeMap<&str, &caushell_runner::ExecutionUnitResolveRecord>,
+) -> Option<AppendBatchNamespace> {
+    use caushell_profile::{EffectKind, FilesystemNamespaceImpact, ResolveInvocationArtifactResult};
+    use caushell_runner::{ExecutionUnitOriginKind, XargsAppendBatch};
+
+    let mut alternatives = records.values().copied().filter(|record| {
+        record.origin_kind == ExecutionUnitOriginKind::StaticXargs
+            && record.inherited_scope.xargs_append_batch.is_some()
+    });
+    let first = alternatives.next()?;
+    let second = alternatives.next();
+    if alternatives.next().is_some()
+        || second.is_some_and(|other| other.parent_execution_node_id != first.parent_execution_node_id)
+    {
+        return None;
+    }
+    let batch_records = [Some(first), second];
+    let nonempty = batch_records.into_iter().flatten().find(|record| {
+        record.inherited_scope.xargs_append_batch
+            == Some(XargsAppendBatch::Nonempty { regular_files_only: true })
+    })?;
+    let empty = batch_records.into_iter().flatten().find(|record| {
+        record.inherited_scope.xargs_append_batch == Some(XargsAppendBatch::Empty)
+    });
+    if second.is_some() && empty.is_none() {
+        return None;
+    }
+
+    let ResolveInvocationArtifactResult::Resolved(movement) = &nonempty.result else {
+        return None;
+    };
+    let argv = &movement.materialized_projection.invocation;
+    let plain_operand = |arg: &caushell_profile::ProjectedArg| {
+        caushell_profile::argument_structure(arg).exact_value()
+            .is_some_and(|arg| !arg.is_empty() && !arg.starts_with('-'))
+    };
+    let [fixed @ .., previous, last] = argv.args.as_slice() else {
+        return None;
+    };
+    let bounded_record = |arg: &caushell_profile::ProjectedArg| {
+        arg.implicit_input_source == Some(ImplicitInputSource::StdinData)
+            && matches!(&arg.runtime_argument_domain,
+                Some(RuntimeArgumentDomain::PathSet { roots, may_escape: false, .. })
+                    if !roots.is_empty())
+            && !caushell_profile::argument_structure(arg).may_start_with("-")
+    };
+    if movement.normalized_command_name != "mv"
+        || movement.bound.form_id.as_str() != "default_move"
+        || !movement.bound.applied_modifiers.is_empty()
+        || !movement.bound.residuals.is_empty()
+        || fixed.len() < 2
+        || !fixed.iter().all(plain_operand)
+        || previous.node_kind != "runtime_argument_list"
+        || last.node_kind != "runtime_scalar"
+        || !bounded_record(previous)
+        || !bounded_record(last)
+        || previous.runtime_argument_domain != last.runtime_argument_domain
+    {
+        return None;
+    }
+
+    // Exact input is unnecessary, but the observed namespace must be stable.
+    // Only the two alternatives and their dispatcher may own effects here.
+    let is_batch = |node: &str| batch_records.into_iter().flatten().any(|record| {
+        record.source_node_id.0 == node
+    });
+    if records.values().any(|record| {
+        let ResolveInvocationArtifactResult::Resolved(resolved) = &record.result else {
+            return true;
+        };
+        if !resolved.bound.residuals.is_empty()
+            || !resolved.bound.configured_execution_sources.is_empty()
+        {
+            return true;
+        }
+        resolved.bound.effects.iter().any(|effect| {
+            effect.filesystem_namespace_impact() != FilesystemNamespaceImpact::Neutral
+                && !(is_batch(&record.source_node_id.0)
+                    && effect.namespace_effect == Some(PathNamespaceEffect::EntryRelocation))
+                && !(record.source_node_id == nonempty.parent_execution_node_id
+                    && effect.kind == EffectKind::DispatchCommand)
+        })
+    }) || inputs.iter().zip(baselines).any(|(input, (resolution, _))| {
+        input.namespace_write && (!is_batch(&input.fact.source_node_id)
+            || input.namespace_effect != Some(PathNamespaceEffect::EntryRelocation)
+            || !matches!(resolution, SemanticResolution::Resolved { .. }))
+    }) {
+        return None;
+    }
+
+    // A zero-input utility call occurs once at EOF and cannot precede or
+    // interleave with a nonempty batch of the same launcher invocation.
+    for input in inputs {
+        if input.fact.source_node_id == nonempty.source_node_id.0 {
+            input.namespace_write = false;
+        }
+    }
+    Some(AppendBatchNamespace {
+        empty: empty.map(|record| record.source_node_id.0.clone()),
+        nonempty: nonempty.source_node_id.0.clone(),
+    })
+}
+
 pub(super) fn close_families(
     inputs: &mut [Input],
     baselines: &mut [Baseline],

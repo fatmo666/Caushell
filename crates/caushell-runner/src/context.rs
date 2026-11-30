@@ -185,6 +185,14 @@ pub struct ExecutionUnitInheritedScope {
     /// Descriptor routing established by a native launcher, separate from the
     /// data it placed in argv. Absence is uncertainty, never inherited EOF.
     pub native_stdin_route: Option<NativeStdinRoute>,
+    /// Proof for the immediate child of one bounded xargs append invocation.
+    pub xargs_append_batch: Option<XargsAppendBatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XargsAppendBatch {
+    Empty,
+    Nonempty { regular_files_only: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -159,19 +159,23 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             baselines.push((resolution, observations));
         }
         let closed_tree = namespace_operations_complete(ctx, true);
+        let append_batches = closed_tree.then(|| {
+            entry_relocation::preserve_regular_file_batches(&mut inputs, &baselines, &records)
+        }).flatten();
         let backup_groups = entry_relocation::closed_backup_groups(&inputs, &baselines);
         let ordered_transfers = if closed_tree {
             tree_evidence.extend(entry_relocation::close_families(
                 &mut inputs, &mut baselines, &mut resolver,
                 ctx.filesystem_view(), &mut tree_budget,
                 ctx.request().shell_state_before.cwd(),
-                |node| ctx.parsed_command().is_some_and(|parsed| {
-                    records.get(node).is_some_and(|record| {
-                        directory_setup::foreground_command(parsed, record).is_some()
-                    }) && parsed.commands.iter().all(|command| {
-                        command.terminator != Some(caushell_parse::StatementTerminator::Background)
-                    })
-                }),
+                |node| append_batches.as_ref().and_then(|pair| pair.empty.as_deref()) == Some(node)
+                    || ctx.parsed_command().is_some_and(|parsed| {
+                        records.get(node).is_some_and(|record| {
+                            directory_setup::foreground_command(parsed, record).is_some()
+                        }) && parsed.commands.iter().all(|command| {
+                            command.terminator != Some(caushell_parse::StatementTerminator::Background)
+                        })
+                    }),
             ));
             directory_setup::prove_transfers(
                 ctx, &inputs, &mut baselines, &records, &mut resolver, &mut tree_budget,
@@ -207,6 +211,10 @@ impl SessionTransformPass for ResolvePathTargetsPass {
         let mut comparisons = 0usize;
         let completes_before_writer = |target: &Input, writer: &Input| {
             entry_relocation::same_backup_operation(target, writer, &backup_groups)
+                || append_batches.as_ref().is_some_and(|pair| {
+                    target.fact.source_node_id == pair.nonempty
+                        && pair.empty.as_ref() == Some(&writer.fact.source_node_id)
+                })
                 || unzip_setup::completes_before_unzip(
                 target,
                 writer,

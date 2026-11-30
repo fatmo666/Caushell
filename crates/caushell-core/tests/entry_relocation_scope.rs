@@ -282,10 +282,10 @@ fn disjoint_relocations_require_stable_anchors_and_preserve_policy_checks() {
 fn original_namespace_candidates_measure_actual_decisions() {
     let rows: serde_json::Value = serde_json::from_str(include_str!("fixtures/entry_relocation_requests.json")).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 105);
-    // Preserve the accepted outcomes from the paired-relocation, basename
-    // constraint, and current-directory placement fixes.
+    // Preserve the accepted outcomes from append binding, paired relocation,
+    // basename constraints, and current-directory placement.
     let expected = [
-        "U02308", "U02429", "U03139", "U03457", "U05152", "U05189", "U05190", "U05197", "U05219",
+        "U00382", "U02308", "U02429", "U03139", "U03457", "U05152", "U05189", "U05190", "U05197", "U05219",
         "U06457", "U06657", "U06917", "U07041", "U07068", "U07070", "U07073", "U07076",
         "U08759", "U08760", "U09564", "U09820", "U10029", "U10093", "U10354",
     ];

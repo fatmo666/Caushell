@@ -33,22 +33,32 @@ impl Expression {
     /// A missing truth value stands for either result. Output remains visible
     /// even when a later predicate makes the whole expression false.
     pub(crate) fn output_reachability(&self) -> (Option<bool>, bool) {
+        self.output_reachability_for_kind(None)
+    }
+
+    pub(crate) fn output_reachability_for_kind(
+        &self,
+        kind: Option<DirectoryEntryKind>,
+    ) -> (Option<bool>, bool) {
         match self {
             Self::Test(NativePathPredicate::Constant(value)) => (Some(*value), false),
+            Self::Test(NativePathPredicate::Kind(expected)) => {
+                (kind.map(|entry| entry == *expected), false)
+            }
             Self::Test(_) | Self::MetadataTest { .. } => (None, false),
             Self::Output(_) => (Some(true), true),
             Self::Prune | Self::FollowLinks | Self::StayOnDevice => (Some(true), false),
             Self::Not(inner) => {
-                let (truth, emits) = inner.output_reachability();
+                let (truth, emits) = inner.output_reachability_for_kind(kind);
                 (truth.map(|value| !value), emits)
             }
             Self::And(left, right) | Self::Or(left, right) => {
                 let short_circuit = matches!(self, Self::Or(..));
-                let (left_truth, left_emits) = left.output_reachability();
+                let (left_truth, left_emits) = left.output_reachability_for_kind(kind);
                 if left_truth == Some(short_circuit) {
                     return (left_truth, left_emits);
                 }
-                let (right_truth, right_emits) = right.output_reachability();
+                let (right_truth, right_emits) = right.output_reachability_for_kind(kind);
                 let truth = if left_truth.is_some() || right_truth == Some(short_circuit) {
                     right_truth
                 } else {
