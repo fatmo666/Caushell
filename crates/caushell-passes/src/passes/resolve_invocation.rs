@@ -2,6 +2,7 @@ mod git;
 mod argument_fields;
 mod bash_job_targets;
 mod configuration;
+mod pipeline_operand_proofs;
 use std::{collections::BTreeMap, path::Path};
 
 use caushell_profile::{
@@ -1472,13 +1473,27 @@ fn collect_top_level_command_resolve_records(
 
     for (command_index, command) in parsed.commands.iter().enumerate() {
         let source_node_id = source_node_id_for_command(request, parsed, command_index, command);
-        let variable_overlay = runtime_source_bindings_before_span(
+        let mut variable_overlay = runtime_source_bindings_before_span(
             registry,
             caushell_query::QuerySession::new(session.graph(), session.summary()),
             request,
             parsed,
             command.span.start_byte,
         );
+        if command.command_name.as_deref() == Some("sed")
+            && let [producer, _, _] = parsed.commands.as_slice()
+        {
+            let entry_bindings = runtime_source_bindings_before_span(
+                registry,
+                caushell_query::QuerySession::new(session.graph(), session.summary()),
+                request,
+                parsed,
+                producer.span.start_byte,
+            );
+            pipeline_operand_proofs::read_loop_operands(
+                registry, parsed, command, &entry_bindings, &mut variable_overlay,
+            );
+        }
         let mut alias_overlay = variable_overlay
             .alias_bindings()
             .map(|b| (b.name.clone(), b.clone()))
@@ -6279,6 +6294,11 @@ fn expanded_dispatch_children(
     }
 
     let mut children = Vec::new();
+    let grep_uses_leading_options = entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.command_ref.command_index == 0
+        && resolved.normalized_command_name == "find"
+        && pipeline_operand_proofs::xargs_operands(registry, &entry.parsed_scope, &entry.bindings)
+            .is_some_and(|proof| proof.leading_options);
     let inherited_scope = inherited_scope_for_dispatch(
         resolved,
         &entry.inherited_scope,
@@ -6319,20 +6339,28 @@ fn expanded_dispatch_children(
         let stdin_available = child.stdin_from_parent
             || child.stdin_from_tool
             || resolved.projection.stdin_payload_available;
-        let resolved_child =
+        let runtime = InvocationRuntimeContext {
+            shell_kind: entry.shell_kind,
+            stdin_payload_available: stdin_available,
+            interactive_session: false,
+        };
+        // In the POSIX branch, a late grep flag is a file operand. Its
+        // normal file-search effects cover both branches of the quiet probe.
+        let resolved_child = if grep_uses_leading_options && command.command_name.as_deref() == Some("grep") {
+            caushell_profile::resolve_invocation_artifact_with_leading_options(
+                registry, &command, runtime, &child_bindings, "grep",
+            )
+        } else {
             caushell_profile::resolve_invocation_in_lookup_domain_with_stdout_proofs(
                 registry,
                 &command,
-                InvocationRuntimeContext {
-                    shell_kind: entry.shell_kind,
-                    stdin_payload_available: stdin_available,
-                    interactive_session: false,
-                },
+                runtime,
                 &child_bindings,
                 &child.lookup_domain,
                 &forwarded_substitution_shapes(resolved, &command),
             )
-            .into_artifact();
+            .into_artifact()
+        };
         let source_node_id = if entry.origin_kind == ExecutionUnitOriginKind::TopLevel {
             dispatch_derived_invocation_node_id(
                 &request.session_id,
@@ -7895,6 +7923,18 @@ fn expanded_static_xargs_children(
         return Vec::new();
     };
     let config = xargs_static_expansion_config(resolved);
+    let input_proof = (entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+        && entry.command_ref.command_index == 1
+        && config.decoding_proved
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
+        && dispatch_argument_scalar(&candidate.command).as_deref() == Some("sed"))
+        .then(|| pipeline_operand_proofs::xargs_operands(
+            registry, &entry.parsed_scope, &entry.static_payload_scope.scope_base_bindings,
+        ))
+        .flatten()
+        .unwrap_or_default();
     let insertion_index = if has_applied_modifier(&resolved.bound, "insert_batch") {
         let Some(token) = config.insert_batch_token.as_deref() else {
             return native_shell_job_children(
@@ -8080,6 +8120,8 @@ fn expanded_static_xargs_children(
             XargsItemMode::NullSeparated if !has_applied_modifier(&resolved.bound, "arg_file") => {
                 if needs_protected_records {
                     protected_records.clone()
+                } else if let Some(domain) = &input_proof.domain {
+                    Some(domain.clone())
                 } else {
                     stdin_path_domain_for_scope(registry, session, request, entry, max_nested_parse_depth, false)
                 }
@@ -8396,13 +8438,17 @@ fn expanded_static_xargs_children(
         let child_bindings =
             dispatch_child_session_bindings(&parent_bindings, &child_candidate, &command);
         let parsed_child = empty_dispatch_scope(command.clone(), entry.shell_kind);
-        let mut resolved_child = caushell_profile::resolve_invocation_artifact_with_stdout_proofs(
-            registry,
-            &command,
-            InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind),
-            &child_bindings,
-            &forwarded_substitution_shapes(resolved, &command),
-        );
+        let runtime = InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind);
+        let mut resolved_child = if input_proof.leading_options {
+            caushell_profile::resolve_invocation_artifact_with_leading_options(
+                registry, &command, runtime, &child_bindings, "sed",
+            )
+        } else {
+            caushell_profile::resolve_invocation_artifact_with_stdout_proofs(
+                registry, &command, runtime, &child_bindings,
+                &forwarded_substitution_shapes(resolved, &command),
+            )
+        };
         if symbolic_input && config.decoding_proved && !has_applied_modifier(&resolved.bound, "arg_file") {
             super::native_effect_envelope::refine(
                 registry,

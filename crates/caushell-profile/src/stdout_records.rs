@@ -8,6 +8,82 @@ const MAX_FORMAT_BYTES: usize = 4096;
 const MAX_PROOF_BYTES: usize = 16384;
 const MAX_RECORD_ROOTS: usize = 64;
 
+/// The enclosing execution graph must attest both binaries and the effective
+/// stdout route. The second element records whether the bound depends on
+/// POSIXLY_CORRECT being absent in grep.
+pub fn find_grep_nul_paths(
+    find: &ResolvedInvocationArtifact,
+    grep: &crate::CommandProfile,
+) -> Option<(Vec<String>, bool)> {
+    use crate::{OptionScopePolicy, ProfileSourceKind, argument_structure};
+    use caushell_types::StreamRecordEncoding;
+
+    let [callback] = find.bound.argument_regions.as_slice() else { return None };
+    if find.normalized_command_name != "find"
+        || find.bound.operation_semantics_unresolved
+        || !find.bound.residuals.is_empty()
+        || callback.id != "exec"
+        || grep.primary_name() != "grep"
+        || grep.trust.source != ProfileSourceKind::BuiltIn
+    {
+        return None;
+    }
+    let invocation = &find.materialized_projection.invocation;
+    let words = invocation.args.iter().map(|arg| {
+        argument_structure(arg).exact_value().map(str::to_owned)
+    }).collect::<Option<Vec<_>>>()?;
+    if words.get(callback.command_index)?.as_str() != "grep"
+        || words.get(callback.end_index.checked_sub(1)?)?.as_str() != "{}"
+    {
+        return None;
+    }
+    let mut grep_argv = invocation.clone();
+    grep_argv.command_name = Some("grep".into());
+    grep_argv.args = invocation.args.get(callback.command_index + 1..callback.end_index)?.to_vec();
+    let selection = crate::bind::select_invocation_with_option_scope(
+        grep, &grep_argv, None, OptionScopePolicy::PermutedOptions,
+    ).ok()?;
+    let options = selection.option_scope?;
+    let Some([pattern, path]) = options.positionals.as_deref() else { return None };
+    if options.ownership_unresolved || options.terminator.is_some()
+        || *path + 1 != grep_argv.args.len()
+        || options.flags.iter().any(|(_, flag)| !matches!(flag.as_str(),
+            "-i" | "--ignore-case" | "-q" | "--quiet" | "--silent"
+            | "-Z" | "--null" | "-l" | "--files-with-matches"))
+    {
+        return None;
+    }
+    let conditional = match selection.form.id.as_str() {
+        "positional_pattern_filename_records" if options.flags.iter().all(|(index, _)| index < pattern)
+            && matches!(words.get(callback.end_index)?.as_str(), ";" | "+") => false,
+        "positional_pattern_search_quiet" if words.get(callback.end_index)?.as_str() == ";"
+            && options.flags.iter().all(|(_, flag)| matches!(flag.as_str(),
+                "-i" | "--ignore-case" | "-q" | "--quiet" | "--silent")) =>
+        {
+            options.flags.iter().any(|(index, _)| index > pattern)
+        }
+        _ => return None,
+    };
+    // Validate the native find expression with the proven callback's output
+    // represented as a NUL action. This exposes any additional stdout source
+    // and suppresses the same implicit default print as the real -exec.
+    let mut find_argv = words;
+    find_argv.splice(callback.start_index..=callback.end_index, ["-print0".into()]);
+    if find_argv.iter().any(|word| matches!(word.as_str(), "-H" | "-L" | "-follow")) {
+        return None;
+    }
+    let parsed = crate::native_find_expression::parse(&find_argv, false).ok()?;
+    if parsed.expression.record_encoding() != StreamRecordEncoding::Nul
+        || parsed.expression.follows_symlinks()
+        || parsed.roots.len() > MAX_RECORD_ROOTS
+        || !parsed.roots.iter().all(|root| root.starts_with('/')
+            && !root.split('/').any(|part| part == ".."))
+    {
+        return None;
+    }
+    Some((parsed.roots, conditional))
+}
+
 impl ResolvedInvocationArtifact {
     /// Find's size and full path occupy distinct columns. The single relative
     /// search root and bounded depth keep every prefix of the path local.

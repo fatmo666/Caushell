@@ -519,6 +519,15 @@ pub(crate) fn select_invocation_for_native_variant<'a>(
     projection: &ProjectedInvocation,
     native_variant: Option<&str>,
 ) -> Result<InvocationSelection<'a>, BindError> {
+    select_invocation_with_option_scope(profile, projection, native_variant, profile.option_scope)
+}
+
+pub(crate) fn select_invocation_with_option_scope<'a>(
+    profile: &'a CommandProfile,
+    projection: &ProjectedInvocation,
+    native_variant: Option<&str>,
+    policy: crate::OptionScopePolicy,
+) -> Result<InvocationSelection<'a>, BindError> {
     let prefixed = projection.with_option_prefixes(profile.option_prefixes);
     let projection = prefixed.as_ref();
     if let Some(subcommands) = &profile.subcommands {
@@ -527,7 +536,7 @@ pub(crate) fn select_invocation_for_native_variant<'a>(
 
     let scope = ArgumentScope::for_invocation(projection);
     let mut option_scope = scoped_options(
-        profile.option_scope,
+        policy,
         profile.option_matching,
         profile.option_prefixes,
         projection,
@@ -548,7 +557,7 @@ pub(crate) fn select_invocation_for_native_variant<'a>(
     // failure as an operation gap; this does not certify ownership or effects.
     let recovery_error = (profile.opaque_on_unresolved
         && !profile.read_only_control_surface
-        && profile.option_scope == crate::OptionScopePolicy::PermutedOptions)
+        && policy == crate::OptionScopePolicy::PermutedOptions)
         .then(|| {
             option_scope.as_ref().and_then(|o| {
                 // Invalid declarations fail before argv scanning starts.

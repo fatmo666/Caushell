@@ -189,11 +189,13 @@ pub use recursive::{
     parse_recursive_payload_candidates,
 };
 pub use registry::{ProfileRegistry, RegistryError, RegistryLookupResult};
+pub use stdout_records::find_grep_nul_paths;
 pub use resolve::{
     ExecutableWord, ResolveInvocationArtifactResult, ResolveInvocationResult, ResolvedInvocation,
     ResolvedInvocationArtifact, materialize_structured_command, resolve_invocation,
     resolve_invocation_artifact, resolve_invocation_artifact_with_bindings,
-    resolve_invocation_artifact_with_argument_proofs, resolve_invocation_artifact_with_stdout_proofs, resolve_invocation_artifact_with_summary,
+    resolve_invocation_artifact_with_argument_proofs, resolve_invocation_artifact_with_leading_options,
+    resolve_invocation_artifact_with_stdout_proofs, resolve_invocation_artifact_with_summary,
     resolve_invocation_in_lookup_domain_with_stdout_proofs, resolve_invocation_in_namespace,
     resolve_source_let_artifact,
     resolve_invocation_in_namespace_with_stdout_proofs, resolve_invocation_with_bindings,

@@ -24,6 +24,7 @@ pub use parser::{
     decode_static_shell_argument,
     exhaustive_case_assignment_values, observed_shell_variables,
     parse_argument_process_substitutions, parse_arithmetic_references, parse_command,
+    single_read_loop_pipeline,
     parse_command_substitutions, parse_process_substitutions, referenced_shell_variables,
     scalar_argument_parts, scalar_word_parts, static_array_entry_values, static_array_values,
 };

@@ -350,6 +350,19 @@ pub fn resolve_invocation_artifact_with_stdout_proofs(
     .into_artifact()
 }
 
+/// Apply an invocation-local option boundary proved by the caller's analysis
+/// of the executable and its environment and argv provenance.
+pub fn resolve_invocation_artifact_with_leading_options(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    context: InvocationRuntimeContext,
+    bindings: &SessionBindings,
+    executable: &'static str,
+) -> ResolveInvocationArtifactResult {
+    resolve_invocation_with_proofs(registry, command, context, bindings,
+        bindings.command_lookup_domain(), &[], &[], false, Some(executable)).into_artifact()
+}
+
 pub fn resolve_invocation_in_namespace_with_stdout_proofs<'a>(
     registry: &'a ProfileRegistry,
     command: &CommandFact,
@@ -382,7 +395,7 @@ pub fn resolve_invocation_in_lookup_domain_with_stdout_proofs<'a>(
     domain: &crate::CommandLookupDomain,
     proofs: &[(caushell_parse::SourceSpan, crate::SubstitutionOutputProof)],
 ) -> ResolveInvocationResult<'a> {
-    resolve_invocation_with_proofs(registry, command, context, bindings, domain, proofs, &[], false)
+    resolve_invocation_with_proofs(registry, command, context, bindings, domain, proofs, &[], false, None)
 }
 
 /// Resolve a source Bash builtin after the caller owns each operand's shell
@@ -394,7 +407,7 @@ pub fn resolve_source_let_artifact(
     bindings: &SessionBindings,
 ) -> ResolveInvocationArtifactResult {
     resolve_invocation_with_proofs(
-        registry, command, context, bindings, bindings.command_lookup_domain(), &[], &[], true,
+        registry, command, context, bindings, bindings.command_lookup_domain(), &[], &[], true, None,
     )
     .into_artifact()
 }
@@ -410,7 +423,7 @@ pub fn resolve_invocation_artifact_with_argument_proofs(
     fields: &[crate::ArgumentFieldsProof],
 ) -> ResolveInvocationArtifactResult {
     resolve_invocation_with_proofs(registry, command, context, bindings,
-        bindings.command_lookup_domain(), shapes, fields, false).into_artifact()
+        bindings.command_lookup_domain(), shapes, fields, false, None).into_artifact()
 }
 
 fn resolve_invocation_with_proofs<'a>(
@@ -422,6 +435,7 @@ fn resolve_invocation_with_proofs<'a>(
     proofs: &[(caushell_parse::SourceSpan, crate::SubstitutionOutputProof)],
     fields: &[crate::ArgumentFieldsProof],
     source_let_arithmetic_owned: bool,
+    leading_options_executable: Option<&'static str>,
 ) -> ResolveInvocationResult<'a> {
     let dialect;
     let bindings = if bindings.shell_kind() != context.shell_kind {
@@ -680,8 +694,6 @@ fn resolve_invocation_with_proofs<'a>(
         .flatten()
         .filter(|variant| crate::is_attested_info_zip_listing(profile, Some(variant)));
     let native_variant = info_zip_variant.or(native_variant);
-    let original_selection =
-        select_invocation_for_native_variant(profile, original_projection, native_variant);
     // Like the ordinary protected lookup, an external dispatch may identify
     // its exact argv[0] without reinterpreting it as shell source.
     let dispatched_variant = (matches!(lookup_domain, crate::CommandLookupDomain::External)
@@ -690,6 +702,19 @@ fn resolve_invocation_with_proofs<'a>(
         && command.prefix_assignments.is_empty())
         .then(|| bindings.native_variant(command_name))
         .flatten();
+    let leading_options = leading_options_executable == Some(command_name) && !candidate_argv_only
+        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+        && matches!(lookup_domain, crate::CommandLookupDomain::External)
+        && executable_spelling == Some(command_name)
+        && profile.primary_name() == command_name
+        && command.prefix_assignments.is_empty();
+    let original_selection = if leading_options {
+        crate::bind::select_invocation_with_option_scope(
+            profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
+        )
+    } else {
+        select_invocation_for_native_variant(profile, original_projection, native_variant)
+    };
     if !candidate_argv_only
         && let Some(variant) = native_variant.or(dispatched_variant)
         && let Some((selection, bound)) =
