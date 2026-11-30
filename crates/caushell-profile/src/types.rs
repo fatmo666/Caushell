@@ -2617,6 +2617,7 @@ pub enum ImplicitConfigSource {
     EnvironmentDirectory {
         name: String,
         suffix: String,
+        /// Skip this fallback when the named directory is known and nonempty.
         #[serde(default)]
         unless_environment_set: Option<String>,
         #[serde(default)]

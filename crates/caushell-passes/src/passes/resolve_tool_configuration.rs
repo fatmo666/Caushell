@@ -22,7 +22,7 @@ use caushell_types::{
 };
 
 use super::discover_tool_config_inputs::{
-    possible_namespace_writes, possible_writes, possible_writes_excluding_effects,
+    attach_input, possible_namespace_writes, possible_writes, possible_writes_excluding_effects,
 };
 use crate::path::namespace::NamespaceResolver;
 use crate::support::{
@@ -58,22 +58,8 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     .push(input);
             }
         }
-        if !records.iter().any(|r| {
-            matches!(r.result(), ResolveInvocationArtifactResult::Resolved(r)
-            if self.registry.lookup(&r.normalized_command_name).profile.is_some_and(|p|
-                p.configuration_files.as_ref().is_some_and(|contract|
-                    contract.syntax == ConfigurationSyntax::Apt || r.bound.applied_modifiers.iter().any(|id| id.as_str() == contract.modifier))))
-        }) && !inputs_by_node.values().flatten().any(|input| {
-            matches!(
-                input.status,
-                ToolConfigInputStatus::Unknown | ToolConfigInputStatus::Opaque
-            )
-        }) {
-            return;
-        }
         let mut namespace = NamespaceResolver::new(ctx.filesystem_view());
-        let writes = possible_writes(ctx, &records, &mut namespace);
-        let namespace_writes = possible_namespace_writes(ctx, &records, &mut namespace);
+        let mut writes = None;
         let mut updates = Vec::new();
         let mut remaining_requests: usize = 128;
         let mut remaining_bytes: usize = 1_048_576;
@@ -91,10 +77,11 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
             let Some(contract) = &profile.configuration_files else {
                 continue;
             };
-            let inputs = inputs_by_node
+            let discovered = inputs_by_node
                 .get(record.source_node_id().0.as_str())
-                .into_iter()
-                .flatten()
+                .map_or(&[][..], Vec::as_slice);
+            let inputs = discovered
+                .iter()
                 .copied()
                 .filter(|input| contract.implicit_search.as_deref() == Some(&input.input_id))
                 .collect::<Vec<_>>();
@@ -143,7 +130,13 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 );
                 (&apt_writes, &apt_namespace_writes)
             } else {
-                (&writes, &namespace_writes)
+                let (writes, namespace_writes) = writes.get_or_insert_with(|| {
+                    (
+                        possible_writes(ctx, &records, &mut namespace),
+                        possible_namespace_writes(ctx, &records, &mut namespace),
+                    )
+                });
+                (&*writes, &*namespace_writes)
             };
             let static_content =
                 |path: &str| known_content(session, ctx, &self.registry, *record, &records, path);
@@ -327,6 +320,17 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                         {
                             bound.residuals.push(residual.clone());
                         }
+                    }
+                    // Rebinding parsed options must keep other implicit searches
+                    // that were assessed by discovery alone.
+                    for input in discovered.iter().filter(|input| {
+                        contract.implicit_search.as_deref() != Some(&input.input_id)
+                            && matches!(
+                                input.status,
+                                ToolConfigInputStatus::Unknown | ToolConfigInputStatus::Opaque
+                            )
+                    }) {
+                        attach_input(bound, input);
                     }
                 }
                 result

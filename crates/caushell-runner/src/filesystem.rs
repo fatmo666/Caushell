@@ -32,6 +32,13 @@ impl PartialEq for FilesystemViewHandle {
 }
 impl Eq for FilesystemViewHandle {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecutionAccountHome {
+    Present(String),
+    Absent,
+    Unknown,
+}
+
 pub trait FilesystemView: Send + Sync {
     /// Optional operator-attested native layout on the private host boundary.
     /// No process probe is permitted; ordinary request transports supply none.
@@ -55,6 +62,11 @@ pub trait FilesystemView: Send + Sync {
     }
     fn execution_account(&self) -> Option<caushell_types::RuntimeAccount> {
         None
+    }
+    /// The home recorded for the effective account in this execution namespace.
+    /// An environment HOME value does not establish this fact.
+    fn execution_account_home(&self) -> ExecutionAccountHome {
+        ExecutionAccountHome::Unknown
     }
     fn runtime_file(&self, path: &str) -> caushell_types::RuntimeFileObservation {
         caushell_types::RuntimeFileObservation {

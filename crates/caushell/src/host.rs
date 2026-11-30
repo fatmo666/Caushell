@@ -193,6 +193,10 @@ impl FilesystemView for HeldGitFilesystem {
         self.inner.execution_account()
     }
 
+    fn execution_account_home(&self) -> caushell_runner::ExecutionAccountHome {
+        self.inner.execution_account_home()
+    }
+
     fn runtime_file(&self, path: &str) -> RuntimeFileObservation {
         self.inner.runtime_file(path)
     }
