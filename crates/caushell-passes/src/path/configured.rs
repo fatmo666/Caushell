@@ -1,8 +1,8 @@
 //! Declarative configured-path resolution. Only argv and supplied cwd/home are
 //! inspected; no filesystem/configuration discovery or process probing occurs.
 use caushell_profile::{
-    BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, SemanticValueResolution,
-    ValueProjection, project_value,
+    BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, EnvironmentValueRef,
+    SemanticValueResolution, SessionValue, ValueProjection, project_value,
 };
 use caushell_types::PathResolution;
 
@@ -197,7 +197,35 @@ pub(crate) fn resolve_configured_path(
                 .environment
                 .as_ref()
                 .and_then(|env| crate::support::environment_default(env, record))
+        });
+    if selected.is_none() && target.require_stable_home_for_fallback {
+        use EnvironmentValueRef::{Absent, Present};
+        let unchanged = record.is_some_and(|record| match record.environment().value("HOME") {
+            Absent => true, // No home-relative default when HOME is unset.
+            Present(SessionValue::ExactScalar(value) | SessionValue::RuntimeProduced { value, .. }) =>
+                value.is_empty() || (value.starts_with('/') && Some(value.as_str()) == home),
+            _ => false,
+        });
+        if !unchanged {
+            return Some(ConfiguredPathResolution {
+                resolution: unknown("effective HOME may redirect the default cache"),
+                cwd_dependent: true,
+                implicit_incidental_cache: false,
+            });
+        }
+    }
+    let selected = selected.or_else(|| {
+        target.environment_fallbacks.iter().find_map(|source| {
+            crate::support::environment_default(&source.environment, record).map(|value| {
+                match value {
+                    SemanticValueResolution::Known(directory) => SemanticValueResolution::Known(
+                        format!("{}/{}", directory.trim_end_matches('/'), source.suffix),
+                    ),
+                    unresolved => unresolved,
+                }
+            })
         })
+    })
         .or_else(|| {
             target
                 .shell_variable
@@ -239,6 +267,11 @@ pub(crate) fn resolve_configured_path(
             if !text.starts_with('/') && target.unresolved_relative_base {
                 return Err(unknown(
                     "relative configured path requires an undiscovered root",
+                ));
+            }
+            if target.unresolved_relative_base && text.split('/').any(|component| component == "..") {
+                return Err(unknown(
+                    "configured path with a parent component has no declared normalization semantics",
                 ));
             }
             // An absolute destination is independent of rootdir and cwd.

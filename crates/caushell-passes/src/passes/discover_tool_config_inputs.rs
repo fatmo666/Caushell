@@ -53,7 +53,8 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     profile
                         .implicit_config_files
                         .iter()
-                        .any(|input| !stock_initialization(input) && !disabled(input, *record))
+                        .any(|input| !input.before_command_effects
+                            && !stock_initialization(input) && !disabled(input, *record))
                 })
         });
         let writes = if active_search {
@@ -62,7 +63,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             BTreeSet::new()
         };
         let mut discovered = Vec::new();
-        for record in records {
+        for &record in &records {
             let Some(profile) =
                 command_name(record.result()).and_then(|name| self.registry.lookup(name).profile)
             else {
@@ -72,6 +73,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                 continue;
             };
             let environment = record.environment();
+            let before_effects_writes = OnceCell::new();
             for input in &profile.implicit_config_files {
                 // Stock initialization is owned by the invocation stage. Its
                 // ordinary load/write effects remain on the bound tool form.
@@ -91,6 +93,19 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     ));
                     continue;
                 }
+                let writes = if input.before_command_effects {
+                    before_effects_writes.get_or_init(|| {
+                        possible_writes_excluding_effects(
+                            ctx,
+                            &records,
+                            &mut namespace,
+                            record.source_node_id(),
+                            true,
+                        )
+                    })
+                } else {
+                    &writes
+                };
                 for (index, source) in input.sources.iter().enumerate() {
                     let (origin, directory, suffix, suppressed) = match source {
                         ImplicitConfigSource::EnvironmentDirectory {
@@ -357,6 +372,8 @@ pub(super) fn attach_input(bound: &mut BoundInvocation, input: &ToolConfigInputE
         sources: Vec::new(),
         only_when_sources_absent: false,
         environment: None,
+        environment_fallbacks: Vec::new(),
+        require_stable_home_for_fallback: false,
         shell_variable: None,
         relative_to: None,
         unresolved_relative_base: false,

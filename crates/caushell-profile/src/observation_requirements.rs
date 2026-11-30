@@ -105,10 +105,11 @@ fn add_effect_inputs(effect: &crate::Effect, requirements: &mut ExecutionFrameRe
     match &effect.target {
         EffectTarget::ConfiguredPath(path) => {
             names.extend(path.environment.iter().map(|e| e.name.clone()));
+            names.extend(path.environment_fallbacks.iter().map(|e| e.environment.name.clone()));
             if let Some(anchor) = &path.relative_to {
                 names.extend(anchor.environment.iter().map(|e| e.name.clone()));
             }
-            if path.expand_user {
+            if path.expand_user || path.require_stable_home_for_fallback {
                 names.insert("HOME".into());
             }
         }

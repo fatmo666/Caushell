@@ -3832,6 +3832,8 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
             sources,
             only_when_sources_absent,
             environment,
+            environment_fallbacks,
+            require_stable_home_for_fallback,
             shell_variable,
             relative_to,
             unresolved_relative_base,
@@ -3859,6 +3861,7 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                 && (sources.is_empty()
                     || default_value.is_none()
                     || environment.is_some()
+                    || !environment_fallbacks.is_empty()
                     || shell_variable.is_some()
                     || !fallback_parent_slots.is_empty())
             {
@@ -3868,6 +3871,7 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
             }
             if sources.is_empty()
                 && environment.is_none()
+                && environment_fallbacks.is_empty()
                 && shell_variable.is_none()
                 && default_value.is_none()
                 && fallback_parent_slots.is_empty()
@@ -3877,9 +3881,18 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                     "configured path must declare a source, default, or unresolved fallback".into(),
                 ));
             }
-            if environment.is_some() && shell_variable.is_some() {
+            if (environment.is_some() || !environment_fallbacks.is_empty())
+                && shell_variable.is_some()
+            {
                 return Err(NormalizeError::InvalidConfiguredPath(
                     "environment and shell_variable defaults are mutually exclusive".into(),
+                ));
+            }
+            if require_stable_home_for_fallback
+                && missing != crate::RawConfiguredPathMissing::IncidentalCache
+            {
+                return Err(NormalizeError::InvalidConfiguredPath(
+                    "stable-home fallback requires an incidental cache default".into(),
                 ));
             }
             if unresolved_relative_base && relative_to.is_some() {
@@ -3957,6 +3970,25 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                 sources,
                 only_when_sources_absent,
                 environment: environment.map(normalize_environment_source).transpose()?,
+                environment_fallbacks: environment_fallbacks
+                    .into_iter()
+                    .map(|source| {
+                        if source.suffix.contains('\0')
+                            || source.suffix.split('/').any(|part| {
+                                part.is_empty() || part == "." || part == ".."
+                            })
+                        {
+                            return Err(NormalizeError::InvalidConfiguredPath(
+                                "environment fallback suffix must be a fixed relative child path".into(),
+                            ));
+                        }
+                        Ok(crate::ConfiguredPathEnvironmentFallback {
+                            environment: normalize_environment_source(source.environment)?,
+                            suffix: source.suffix,
+                        })
+                    })
+                    .collect::<Result<_, NormalizeError>>()?,
+                require_stable_home_for_fallback,
                 shell_variable: shell_variable
                     .map(normalize_shell_variable_source)
                     .transpose()?,

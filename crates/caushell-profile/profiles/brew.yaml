@@ -11,6 +11,15 @@ opaque_on_unresolved: true
 # The launcher derives prefix/repository from its executable and filesystem,
 # overwriting HOMEBREW_PREFIX. Neither caller env nor a Cask destination proves
 # the complete transaction scope. Do not invent a universal /opt/homebrew root.
+# The user environment file is read before cache paths are derived.
+implicit_config_files:
+  - id: user_environment
+    before_command_effects: true
+    sources:
+      - {kind: environment_directory, name: XDG_CONFIG_HOME, suffix: homebrew/brew.env}
+      - {kind: environment_directory, name: HOMEBREW_XDG_CONFIG_HOME, suffix: homebrew/brew.env, unless_environment_set: XDG_CONFIG_HOME}
+      - {kind: environment_directory, name: HOME, suffix: .homebrew/brew.env, unless_environment_set: XDG_CONFIG_HOME}
+
 forms:
   - id: usage
     selector: {kind: all, items: [{kind: no_arguments}]}
@@ -50,7 +59,20 @@ subcommands:
           parameters: *plain_args
           effects:
             - &implicit_config {kind: load_config, target: {kind: none}}
-            - &cache_write {kind: write_path, target: {kind: configured_path, sources: [], environment: {name: HOMEBREW_CACHE}, missing: incidental_cache, purpose: incidental_cache}}
+            - &cache_write
+              kind: write_path
+              target:
+                kind: configured_path
+                sources: []
+                environment: {name: HOMEBREW_CACHE, empty_is_unset: true}
+                # Linux copies a nonempty XDG_CACHE_HOME over the namespaced value.
+                environment_fallbacks:
+                  - {environment: {name: XDG_CACHE_HOME, empty_is_unset: true}, suffix: Homebrew}
+                  - {environment: {name: HOMEBREW_XDG_CACHE_HOME, empty_is_unset: true}, suffix: Homebrew}
+                require_stable_home_for_fallback: true
+                unresolved_relative_base: true
+                missing: incidental_cache
+                purpose: incidental_cache
           stream_contract: *streams
       modifiers:
         - *help

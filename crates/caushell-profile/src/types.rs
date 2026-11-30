@@ -1537,6 +1537,9 @@ pub struct ConfiguredPathTarget {
     /// This effect supplements an absent source, not a present explicit target.
     pub only_when_sources_absent: bool,
     pub environment: Option<EnvironmentValueSource>,
+    pub environment_fallbacks: Vec<ConfiguredPathEnvironmentFallback>,
+    /// Implicit locations are valid only under the request's original home.
+    pub require_stable_home_for_fallback: bool,
     /// A shell builtin's variable default, including unexported shell locals.
     /// Mutually exclusive with the external-process environment default.
     pub shell_variable: Option<ShellVariableValueSource>,
@@ -1551,6 +1554,12 @@ pub struct ConfiguredPathTarget {
     pub fallback_parent_slots: Vec<SlotName>,
     pub fallback_parent_suffix: Option<String>,
     pub purpose: Option<PathPurpose>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredPathEnvironmentFallback {
+    pub environment: EnvironmentValueSource,
+    pub suffix: String,
 }
 
 /// A tool-level default, not shell expansion. Empty-value handling is declared
@@ -2566,6 +2575,9 @@ pub struct ImplicitConfigFile {
     pub protected_account_defaults: Option<ProtectedAccountDefaults>,
     #[serde(default)]
     pub disabled_by_first_argument: FirstArgumentDisable,
+    /// The loader reads the input before this invocation can write to it.
+    #[serde(default)]
+    pub before_command_effects: bool,
 }
 
 /// A protected RQ1 account-default input supplied by a reviewed tool profile.

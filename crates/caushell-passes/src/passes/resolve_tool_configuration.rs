@@ -628,6 +628,8 @@ fn attach_file_effects(bound: &mut BoundInvocation, path: Option<String>) {
         sources: Vec::new(),
         only_when_sources_absent: false,
         environment: None,
+        environment_fallbacks: Vec::new(),
+        require_stable_home_for_fallback: false,
         shell_variable: None,
         relative_to: None,
         unresolved_relative_base: false,

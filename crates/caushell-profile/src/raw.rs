@@ -1180,6 +1180,10 @@ pub enum RawEffectTarget {
         #[serde(default)]
         environment: Option<RawEnvironmentValueSource>,
         #[serde(default)]
+        environment_fallbacks: Vec<RawConfiguredPathEnvironmentFallback>,
+        #[serde(default)]
+        require_stable_home_for_fallback: bool,
+        #[serde(default)]
         shell_variable: Option<RawShellVariableValueSource>,
         #[serde(default)]
         relative_to: Option<RawConfiguredPathAnchor>,
@@ -1340,6 +1344,13 @@ impl Default for RawEffectTarget {
     fn default() -> Self {
         Self::None
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawConfiguredPathEnvironmentFallback {
+    pub environment: RawEnvironmentValueSource,
+    pub suffix: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

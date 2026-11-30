@@ -238,7 +238,7 @@ pub(super) fn resolve(
         if let Some(paths) = paths {
             if exp.evidence.errors.is_empty() {
                 let bound = bound_mut(&mut result).unwrap();
-                bound.effects.retain(|e|!(e.kind==EffectKind::WritePath && matches!(&e.target,EffectTarget::ConfiguredPath(t) if t.sources.is_empty()&&t.default_value.is_none()&&t.environment.is_none()&&t.shell_variable.is_none())));
+                bound.effects.retain(|e|!(e.kind==EffectKind::WritePath && matches!(&e.target,EffectTarget::ConfiguredPath(t) if t.sources.is_empty()&&t.default_value.is_none()&&t.environment.is_none()&&t.environment_fallbacks.is_empty()&&t.shell_variable.is_none())));
                 for path in paths {
                     let mut effect = Effect::new(EffectKind::WritePath);
                     effect.target = concrete_target(path);
@@ -364,6 +364,8 @@ fn concrete_target(path: String) -> EffectTarget {
         sources: vec![],
         only_when_sources_absent: false,
         environment: None,
+        environment_fallbacks: Vec::new(),
+        require_stable_home_for_fallback: false,
         shell_variable: None,
         relative_to: None,
         unresolved_relative_base: false,

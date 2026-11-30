@@ -358,6 +358,7 @@ fn supports_effect_union(bound: &BoundInvocation, effect: &Effect, all_unmatched
                     .iter()
                     .all(|source| source.projection == ValueProjection::Identity)
                 && target.environment.is_none()
+                && target.environment_fallbacks.is_empty()
                 && target.shell_variable.is_none()
                 && target.relative_to.is_none()
                 && !target.unresolved_relative_base
