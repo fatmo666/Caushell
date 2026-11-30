@@ -7785,7 +7785,7 @@ fn expanded_native_parallel_children(
     // proven to remain argv data, keeping their arity/domain and input origin.
     if !evidence.complete {
         let domain = (delimiter == '\0' && !has_applied_modifier(&resolved.bound, "arg_file"))
-            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth))
+            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
             .flatten()
             .unwrap_or(caushell_types::RuntimeArgumentDomain::Unbounded);
         let Some(symbolic) = crate::support::parallel_jobs::symbolic_job(
@@ -8035,6 +8035,40 @@ fn expanded_static_xargs_children(
         && native.is_none() && !evidence.complete && !enumerated_input
         && *arity_budget > 0
         && filtered_filename_for_xargs(registry, session, request, entry);
+    // A rejected option only closes effects of this child when its tail
+    // cannot contain extra options. Attest the producer and decoder even
+    // when a snapshot supplies concrete filenames or happens to be empty.
+    let operand_rejection = |child: &caushell_profile::DispatchCommandCandidate| {
+        dispatch_argument_scalar(&child.command).is_some_and(|name| {
+            entry.bindings.native_variant(&name).and_then(|variant| {
+                let profile = registry.lookup(&name).profile?;
+                let word = dispatch_argument_scalar(child.argv.first()?)?;
+                Some(caushell_profile::native_rejection_requires_operand_tail(
+                    profile, variant, &word,
+                ))
+            }) == Some(true)
+        })
+    };
+    let needs_protected_records = operand_rejection(&candidate);
+    let protected_records = (needs_protected_records
+        && config.decoding_proved
+        && matches!(config.item_mode, XargsItemMode::NullSeparated)
+        && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
+        && insertion_index.is_none()
+        && !has_applied_modifier(&resolved.bound, "arg_file"))
+        .then(|| {
+            let launcher = entry.parsed_scope.commands.get(entry.command_ref.command_index)?;
+            let aliases = alias_bindings(session.summary(), request);
+            if !crate::support::attested_pipeline_tool(
+                registry, launcher, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
+            ) {
+                return None;
+            }
+            stdin_path_domain_for_scope(
+                registry, session, request, entry, max_nested_parse_depth, true,
+            )
+        })
+        .flatten();
     // A domain proof is useful even when none of the concrete input bytes are
     // known. Never reinterpret it as literal shell text or an exact argv list.
     let input_domain = if filtered_filename {
@@ -8044,7 +8078,11 @@ fn expanded_static_xargs_children(
     {
         match config.item_mode {
             XargsItemMode::NullSeparated if !has_applied_modifier(&resolved.bound, "arg_file") => {
-                stdin_path_domain_for_scope(registry, session, request, entry, max_nested_parse_depth)
+                if needs_protected_records {
+                    protected_records.clone()
+                } else {
+                    stdin_path_domain_for_scope(registry, session, request, entry, max_nested_parse_depth, false)
+                }
             }
             XargsItemMode::WhitespaceSeparated
                 if resolved.bound.applied_modifiers.is_empty()
@@ -8347,11 +8385,14 @@ fn expanded_static_xargs_children(
         // that the child has no effects. Preserve its conditional status.
         command.conditional_execution |=
             config.requires_confirmation || arity_alternatives || alternative_order || enumerated_input;
-        let parent_bindings = crate::support::command_environment_bindings(
+        let mut parent_bindings = crate::support::command_environment_bindings(
             &entry.bindings,
             &entry.parsed_scope,
             &entry.command_ref,
         );
+        if protected_records.is_none() && (needs_protected_records || operand_rejection(&child_candidate)) {
+            parent_bindings.forget_native_variants();
+        }
         let child_bindings =
             dispatch_child_session_bindings(&parent_bindings, &child_candidate, &command);
         let parsed_child = empty_dispatch_scope(command.clone(), entry.shell_kind);
@@ -8741,7 +8782,7 @@ fn refresh_path_list_targets(
                 })
         });
     let domain = (!evidence.complete && wants_nul)
-        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth))
+        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
         .flatten();
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         crate::support::bind_path_list_targets(&mut resolved.bound, evidence, domain);
@@ -8852,6 +8893,7 @@ fn stdin_path_domain_for_scope(
     request: &CheckRequest,
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
+    require_attested_find: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
     use crate::support::{
         VariableBindingReplay, scope_has_prior_directory_transition, stdin_path_records,
@@ -8892,6 +8934,11 @@ fn stdin_path_domain_for_scope(
             // This lookup must not pretend a shell function or alias is the
             // registry tool. Their ordinary expansion is audited separately.
             if aliases.contains_key(&name) || bindings.function_binding(&name).is_some() {
+                return None;
+            }
+            if require_attested_find && !crate::support::attested_pipeline_tool(
+                registry, command, &bindings, &aliases, "find", "gnu_findutils_4_9_0",
+            ) {
                 return None;
             }
             match resolve_invocation_artifact_with_bindings(

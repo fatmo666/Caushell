@@ -41,6 +41,7 @@ mod native_effect_envelope;
 pub use native_effect_envelope::{
     GnuGzipReadMode, gnu_gzip_read_mode,
     is_attested_info_zip_listing,
+    native_rejection_requires_operand_tail, NATIVE_OPTION_REJECTION_FORM,
     native_effect_contract_allows_effect, native_effect_contract_allows_parameter,
     native_effect_contract_is_closed, native_effect_contract_is_closed_in_domain,
     retain_symbolic_argv_stream_contract,

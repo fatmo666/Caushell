@@ -42,6 +42,45 @@ fn check_info_zip(core: &mut ShellQueryCore, command: &str, zip_defaults: bool) 
     ).unwrap()
 }
 
+#[test]
+fn rejected_long_option_needs_protected_tool_and_operand_boundaries() {
+    let variants = [
+        ("du".into(), "gnu_coreutils_9_1".into()),
+        ("file".into(), "file_5_44_debian".into()),
+        ("find".into(), "gnu_findutils_4_9_0".into()),
+        ("xargs".into(), "gnu_findutils_4_9_0".into()),
+    ]
+    .into();
+    let checks = [
+        ("du --summary --human-readable ./fixture", Decision::Allow),
+        (
+            "find folder -type f -print0 | xargs -0 file --media-type",
+            Decision::Allow,
+        ),
+        (
+            "find folder -type f -print | xargs file --media-type",
+            Decision::NeedApproval,
+        ),
+        (
+            "file --media-type --mime-type ./fixture",
+            Decision::NeedApproval,
+        ),
+        (
+            "file --media-type ./fixture > /outside/report",
+            Decision::NeedApproval,
+        ),
+    ];
+    for (command, expected) in checks {
+        let mut core = ShellQueryCore::new();
+        let result = core
+            .try_judge_static_shell_with_native_variants(request(command, false), &variants)
+            .unwrap();
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+    let result = check("file --media-type ./fixture", false);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+}
+
 fn bind_info_zip(command: &str) -> BoundInvocation {
     let mut summary = SessionSummary::default();
     summary.set_protected_native_variants(

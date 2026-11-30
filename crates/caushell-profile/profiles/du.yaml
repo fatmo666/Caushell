@@ -65,4 +65,8 @@ modifiers:
     parameters: [{name: time_style, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]
 
 extensions:
+  caushell.profile/native_rejected_first_long_option:
+    variant: gnu_coreutils_9_1
+    option: --summary
+    tail: read_only
   caushell.profile/sources: [https://github.com/coreutils/coreutils/blob/master/src/du.c]

@@ -682,6 +682,28 @@ fn resolve_invocation_with_proofs<'a>(
     let native_variant = info_zip_variant.or(native_variant);
     let original_selection =
         select_invocation_for_native_variant(profile, original_projection, native_variant);
+    // Like the ordinary protected lookup, an external dispatch may identify
+    // its exact argv[0] without reinterpreting it as shell source.
+    let dispatched_variant = (matches!(lookup_domain, crate::CommandLookupDomain::External)
+        && executable_spelling == Some(command_name)
+        && command_name == profile.primary_name()
+        && command.prefix_assignments.is_empty())
+        .then(|| bindings.native_variant(command_name))
+        .flatten();
+    if !candidate_argv_only
+        && let Some(variant) = native_variant.or(dispatched_variant)
+        && let Some((selection, bound)) =
+            bind_native_option_rejection(profile, &materialized_projection, bindings, variant)
+    {
+        return ResolveInvocationResult::Resolved(ResolvedInvocation {
+            normalized_command_name,
+            profile,
+            projection,
+            materialized_projection,
+            selection,
+            bound,
+        });
+    }
     if info_zip_variant.is_some() && !candidate_argv_only {
         let prefix = crate::materialize_prefix_environment(command, bindings);
         let environment_may_supply_args = ["ZIPINFO", "ZIPINFOOPT"].iter().any(|name| {
@@ -970,6 +992,94 @@ fn resolve_invocation_with_proofs<'a>(
             }),
         },
     }
+}
+
+fn bind_native_option_rejection<'a>(
+    profile: &'a CommandProfile,
+    materialized: &MaterializedProjectedInvocation,
+    bindings: &SessionBindings,
+    variant: &str,
+) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
+    use crate::native_effect_envelope::{
+        RejectedOptionTail, close_symbolic_shell_argv, native_rejected_first_option,
+        symbolic_shell_argv_prefix,
+    };
+    use crate::{
+        ArgumentFieldCount, FormId, NativeArgvEffectEnvelope, StreamContract, StreamInputMode,
+        StreamOutputMode, argument_structure, native_effect_contract_allows_effect,
+        native_effect_contract_is_closed, retain_symbolic_argv_stream_contract,
+    };
+    use caushell_types::{ImplicitInputSource, StreamDataDependency};
+
+    if materialized.shell_expansion_unresolved {
+        return None;
+    }
+    let [first, tail @ ..] = materialized.invocation.args.as_slice() else {
+        return None;
+    };
+    if first.implicit_input_source.is_some() {
+        return None;
+    }
+    let first_word = argument_structure(first);
+    let proof = native_rejected_first_option(profile, variant, first_word.exact_value()?)?;
+    let mut remaining = materialized.clone();
+    remaining.invocation.args.remove(0);
+    remaining.arg_resolutions.remove(0);
+    let contract = match proof {
+        RejectedOptionTail::ReadOnly => {
+            let contract = profile.native_argv_effect_envelope?;
+            if contract.queries_network() || !native_effect_contract_is_closed(profile, contract) {
+                return None;
+            }
+            contract
+        }
+        RejectedOptionTail::Operands => {
+            // A parser can handle options before acting on an earlier error.
+            // Only proven operand fields make this branch diagnostics-only.
+            if !tail.iter().all(|arg| {
+                let shape = argument_structure(arg);
+                !shape.may_start_with("-")
+                    && (shape.fields == ArgumentFieldCount::ExactlyOne
+                        || arg.implicit_input_source == Some(ImplicitInputSource::StdinData)
+                            && arg.node_kind == "runtime_argument_list")
+            }) {
+                return None;
+            }
+            remaining.invocation.args.clear();
+            remaining.arg_resolutions.clear();
+            NativeArgvEffectEnvelope::DataOnly
+        }
+    };
+    let prefix = symbolic_shell_argv_prefix(profile, &remaining);
+    let projection = prefix.as_ref().unwrap_or(&remaining.invocation);
+    let selection = select_invocation_for_native_variant(profile, projection, Some(variant)).ok()?;
+    let mut bound = attach_bound_argument_materialization(
+        bind_invocation(profile, projection, &selection), &remaining, bindings,
+    );
+    if proof == RejectedOptionTail::ReadOnly {
+        close_symbolic_shell_argv(profile, &remaining, None, &mut bound);
+    }
+    if bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || bound.effects.iter().any(|effect| !native_effect_contract_allows_effect(contract, effect))
+    {
+        return None;
+    }
+    retain_symbolic_argv_stream_contract(&mut bound, contract);
+    if proof == RejectedOptionTail::Operands {
+        // argv is already formed by the launcher. The rejected invocation
+        // does not consume more bytes or classify any of those operands.
+        bound.stream_contract = Some(StreamContract {
+            stdin_mode: StreamInputMode::Ignored,
+            stdout_mode: StreamOutputMode::Data,
+            stderr_mode: StreamOutputMode::Data,
+            stdout_dependency: StreamDataDependency::Independent,
+            stderr_dependency: StreamDataDependency::Independent,
+            stdout_from_payload: false,
+        });
+    }
+    bound.form_id = FormId::new(crate::NATIVE_OPTION_REJECTION_FORM);
+    Some((selection, bound))
 }
 
 /// Split constant arithmetic only when the owning frame supplies IFS and no

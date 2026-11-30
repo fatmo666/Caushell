@@ -266,6 +266,45 @@ fn native_surface_is_direct(profile: &CommandProfile) -> bool {
         && profile.selection_failure_effects.is_empty()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RejectedOptionTail {
+    ReadOnly,
+    Operands,
+}
+
+pub(crate) fn native_rejected_first_option(
+    profile: &CommandProfile,
+    variant: &str,
+    first: &str,
+) -> Option<RejectedOptionTail> {
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_surface_is_direct(profile)
+        || !first.starts_with("--")
+    {
+        return None;
+    }
+    let contract = profile.extensions.get("caushell.profile/native_rejected_first_long_option")?;
+    if contract.get("variant")?.as_str()? != variant || contract.get("option")?.as_str()? != first {
+        return None;
+    }
+    match contract.get("tail")?.as_str()? {
+        "read_only" => Some(RejectedOptionTail::ReadOnly),
+        "operands" => Some(RejectedOptionTail::Operands),
+        _ => None,
+    }
+}
+
+/// An operand-only rejection may depend on a certified native argv producer.
+pub fn native_rejection_requires_operand_tail(
+    profile: &CommandProfile,
+    variant: &str,
+    first: &str,
+) -> bool {
+    native_rejected_first_option(profile, variant, first) == Some(RejectedOptionTail::Operands)
+}
+
+pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
+
 pub fn is_attested_info_zip_listing(profile: &CommandProfile, variant: Option<&str>) -> bool {
     profile.primary_name() == "zipinfo"
         && profile.trust.source == crate::ProfileSourceKind::BuiltIn
