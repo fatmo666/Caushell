@@ -278,20 +278,31 @@ fn has_only_argument_ownership_gap(bound: &crate::BoundInvocation) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RejectedOptionTail {
-    ReadOnly,
-    Operands,
+pub(crate) enum NativeRejection {
+    ReadOnlyOption,
+    OptionWithOperands,
+    PositionalScript { prefix_len: usize },
 }
 
-pub(crate) fn native_rejected_first_option(
+impl NativeRejection {
+    pub(crate) fn prefix_len(self) -> usize {
+        match self {
+            Self::ReadOnlyOption | Self::OptionWithOperands => 1,
+            Self::PositionalScript { prefix_len } => prefix_len,
+        }
+    }
+
+    fn requires_operand_tail(self) -> bool {
+        self != Self::ReadOnlyOption
+    }
+}
+
+fn native_rejected_first_option(
     profile: &CommandProfile,
     variant: &str,
     first: &str,
-) -> Option<RejectedOptionTail> {
-    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
-        || !native_surface_is_direct(profile)
-        || !first.starts_with("--")
-    {
+) -> Option<NativeRejection> {
+    if !first.starts_with("--") {
         return None;
     }
     let contract = profile.extensions.get("caushell.profile/native_rejected_first_long_option")?;
@@ -299,19 +310,50 @@ pub(crate) fn native_rejected_first_option(
         return None;
     }
     match contract.get("tail")?.as_str()? {
-        "read_only" => Some(RejectedOptionTail::ReadOnly),
-        "operands" => Some(RejectedOptionTail::Operands),
+        "read_only" => Some(NativeRejection::ReadOnlyOption),
+        "operands" => Some(NativeRejection::OptionWithOperands),
         _ => None,
     }
+}
+
+pub(crate) fn native_rejection(
+    profile: &CommandProfile,
+    variant: &str,
+    mut argv: impl Iterator<Item = Option<String>>,
+) -> Option<NativeRejection> {
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_surface_is_direct(profile)
+    {
+        return None;
+    }
+    let first = argv.next()??;
+    if let Some(rejection) = native_rejected_first_option(profile, variant, &first) {
+        return Some(rejection);
+    }
+
+    let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
+    if contract.as_str()? != variant || first != "-i" {
+        return None;
+    }
+
+    // GNU sed accepts the optional short -i suffix only in the same word.
+    // With no -e/-f, a dot in the first byte of the script is rejected before
+    // compilation can open any files. -E changes regex syntax only.
+    let script = argv.next()??;
+    if !script.starts_with('.') {
+        return None;
+    }
+    let prefix_len = 2 + usize::from(argv.next().flatten().as_deref() == Some("-E"));
+    Some(NativeRejection::PositionalScript { prefix_len })
 }
 
 /// An operand-only rejection may depend on a certified native argv producer.
 pub fn native_rejection_requires_operand_tail(
     profile: &CommandProfile,
     variant: &str,
-    first: &str,
+    argv: impl Iterator<Item = Option<String>>,
 ) -> bool {
-    native_rejected_first_option(profile, variant, first) == Some(RejectedOptionTail::Operands)
+    native_rejection(profile, variant, argv).is_some_and(NativeRejection::requires_operand_tail)
 }
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";

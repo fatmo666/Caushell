@@ -1097,8 +1097,7 @@ fn bind_native_option_rejection<'a>(
     variant: &str,
 ) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
     use crate::native_effect_envelope::{
-        RejectedOptionTail, close_symbolic_shell_argv, native_rejected_first_option,
-        symbolic_shell_argv_prefix,
+        NativeRejection, close_symbolic_shell_argv, native_rejection, symbolic_shell_argv_prefix,
     };
     use crate::{
         ArgumentFieldCount, FormId, NativeArgvEffectEnvelope, StreamContract, StreamInputMode,
@@ -1110,29 +1109,28 @@ fn bind_native_option_rejection<'a>(
     if materialized.shell_expansion_unresolved {
         return None;
     }
-    let [first, tail @ ..] = materialized.invocation.args.as_slice() else {
-        return None;
-    };
-    if first.implicit_input_source.is_some() {
-        return None;
-    }
-    let first_word = argument_structure(first);
-    let proof = native_rejected_first_option(profile, variant, first_word.exact_value()?)?;
+    let args = &materialized.invocation.args;
+    let proof = native_rejection(profile, variant, args.iter().map(|arg| {
+        if arg.implicit_input_source.is_some() {
+            return None;
+        }
+        argument_structure(arg).exact_value().map(str::to_owned)
+    }))?;
     let mut remaining = materialized.clone();
-    remaining.invocation.args.remove(0);
-    remaining.arg_resolutions.remove(0);
     let contract = match proof {
-        RejectedOptionTail::ReadOnly => {
+        NativeRejection::ReadOnlyOption => {
+            remaining.invocation.args.remove(0);
+            remaining.arg_resolutions.remove(0);
             let contract = profile.native_argv_effect_envelope?;
             if contract.queries_network() || !native_effect_contract_is_closed(profile, contract) {
                 return None;
             }
             contract
         }
-        RejectedOptionTail::Operands => {
+        NativeRejection::OptionWithOperands | NativeRejection::PositionalScript { .. } => {
             // A parser can handle options before acting on an earlier error.
             // Only proven operand fields make this branch diagnostics-only.
-            if !tail.iter().all(|arg| {
+            if !args[proof.prefix_len()..].iter().all(|arg| {
                 let shape = argument_structure(arg);
                 !shape.may_start_with("-")
                     && (shape.fields == ArgumentFieldCount::ExactlyOne
@@ -1141,18 +1139,28 @@ fn bind_native_option_rejection<'a>(
             }) {
                 return None;
             }
-            remaining.invocation.args.clear();
-            remaining.arg_resolutions.clear();
+            let retained = match proof {
+                NativeRejection::PositionalScript { .. } => proof.prefix_len(),
+                _ => 0,
+            };
+            remaining.invocation.args.truncate(retained);
+            remaining.arg_resolutions.truncate(retained);
             NativeArgvEffectEnvelope::DataOnly
         }
     };
     let prefix = symbolic_shell_argv_prefix(profile, &remaining);
     let projection = prefix.as_ref().unwrap_or(&remaining.invocation);
     let selection = select_invocation_for_native_variant(profile, projection, Some(variant)).ok()?;
-    let mut bound = attach_bound_argument_materialization(
-        bind_invocation(profile, projection, &selection), &remaining, bindings,
-    );
-    if proof == RejectedOptionTail::ReadOnly {
+    let mut bound = if matches!(proof, NativeRejection::PositionalScript { .. }) {
+        // Selection still sees the actual argv prefix. Script compilation
+        // fails before the effects of the selected in-place form can occur.
+        BoundInvocation::new(profile.identity.canonical_name.clone(), selection.form.id.clone())
+    } else {
+        attach_bound_argument_materialization(
+            bind_invocation(profile, projection, &selection), &remaining, bindings,
+        )
+    };
+    if proof == NativeRejection::ReadOnlyOption {
         close_symbolic_shell_argv(profile, &remaining, None, &mut bound);
     }
     if bound.operation_semantics_unresolved
@@ -1162,7 +1170,7 @@ fn bind_native_option_rejection<'a>(
         return None;
     }
     retain_symbolic_argv_stream_contract(&mut bound, contract);
-    if proof == RejectedOptionTail::Operands {
+    if proof != NativeRejection::ReadOnlyOption {
         // argv is already formed by the launcher. The rejected invocation
         // does not consume more bytes or classify any of those operands.
         bound.stream_contract = Some(StreamContract {

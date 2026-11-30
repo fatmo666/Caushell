@@ -8105,18 +8105,18 @@ fn expanded_static_xargs_children(
         && native.is_none() && !evidence.complete && !enumerated_input
         && *arity_budget > 0
         && filtered_filename_for_xargs(registry, session, request, entry);
-    // A rejected option only closes effects of this child when its tail
+    // A native rejection only closes effects of this child when its tail
     // cannot contain extra options. Attest the producer and decoder even
     // when a snapshot supplies concrete filenames or happens to be empty.
     let operand_rejection = |child: &caushell_profile::DispatchCommandCandidate| {
         dispatch_argument_scalar(&child.command).is_some_and(|name| {
-            entry.bindings.native_variant(&name).and_then(|variant| {
-                let profile = registry.lookup(&name).profile?;
-                let word = dispatch_argument_scalar(child.argv.first()?)?;
-                Some(caushell_profile::native_rejection_requires_operand_tail(
-                    profile, variant, &word,
-                ))
-            }) == Some(true)
+            entry.bindings.native_variant(&name).is_some_and(|variant| {
+                registry.lookup(&name).profile.is_some_and(|profile| {
+                    caushell_profile::native_rejection_requires_operand_tail(
+                        profile, variant, child.argv.iter().map(dispatch_argument_scalar),
+                    )
+                })
+            })
         })
     };
     let needs_protected_records = operand_rejection(&candidate);

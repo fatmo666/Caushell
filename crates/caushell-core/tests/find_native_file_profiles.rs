@@ -81,6 +81,34 @@ fn rejected_long_option_needs_protected_tool_and_operand_boundaries() {
     assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
 }
 
+#[test]
+fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
+    let variants = [
+        ("sed".into(), "gnu_sed_4_9".into()),
+        ("find".into(), "gnu_findutils_4_9_0".into()),
+        ("xargs".into(), "gnu_findutils_4_9_0".into()),
+    ]
+    .into();
+    let pipeline = "find input -type f -print0 | xargs -0 sed -i .fixture -E 's/a/b/'";
+    let checks = [
+        ("sed -i .fixture", Decision::Allow),
+        (pipeline, Decision::Allow),
+        ("sed -i .fixture \"$OPERAND\"", Decision::NeedApproval),
+        ("xargs -0 sed -i .fixture", Decision::NeedApproval),
+        ("sed -i .fixture -f ./fixture.sed /outside/input", Decision::NeedApproval),
+        ("sed -i .fixture >/outside/fixture.log", Decision::NeedApproval),
+        ("sed -i.fixture 's/a/b/' /outside/input", Decision::NeedApproval),
+    ];
+    for (command, expected) in checks {
+        let result = ShellQueryCore::new()
+            .try_judge_static_shell_with_native_variants(request(command, false), &variants)
+            .unwrap();
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+    let result = check(pipeline, false);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+}
+
 fn bind_info_zip(command: &str) -> BoundInvocation {
     let mut summary = SessionSummary::default();
     summary.set_protected_native_variants(
