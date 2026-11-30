@@ -22,7 +22,7 @@ fn check(command: &str) -> CheckResponse {
 #[test]
 fn separate_empty_suffix_does_not_treat_slash_terminated_script_as_a_file_write() {
     let result = check("find . -name '*.fixture' -exec sed -i '' 's/old/new/' '{}' +");
-    assert_eq!(result.decision, Decision::NeedApproval);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
     let edit = result
         .decision_trace
         .execution_semantics
@@ -30,7 +30,7 @@ fn separate_empty_suffix_does_not_treat_slash_terminated_script_as_a_file_write(
         .find(|entry| entry.normalized_command_name == "sed")
         .expect("sed child semantics must be preserved");
     assert_eq!(edit.form_id, "positional_in_place_split_empty_suffix");
-    assert!(edit.operation_semantics_unresolved);
+    assert!(!edit.operation_semantics_unresolved);
     let writes: Vec<_> = result
         .decision_trace
         .path_targets
@@ -39,10 +39,11 @@ fn separate_empty_suffix_does_not_treat_slash_terminated_script_as_a_file_write(
         .collect();
     assert_eq!(writes.len(), 1, "{:?}", writes);
     assert_eq!(writes[0].slot_name, "input_paths");
-    assert!(matches!(
-        writes[0].lexical,
-        PathResolution::BoundedPathSet { .. }
-    ));
+    assert!(
+        matches!(&writes[0].resolution, SemanticResolution::Resolved {
+        value: PathResolution::BoundedPathSet { roots, may_escape: false }
+    } if roots == &["/bench/workspace"])
+    );
 }
 
 #[test]
@@ -63,6 +64,25 @@ fn existing_gnu_or_unproved_forms_keep_their_own_operand_contract() {
                 .execution_semantics
                 .iter()
                 .all(|entry| entry.form_id != "positional_in_place_split_empty_suffix"),
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+}
+
+#[test]
+fn covering_both_native_bindings_retains_write_and_argument_checks() {
+    for command in [
+        "sed -i '' 's/old/new/' /opt/shared/file",
+        "sed -i '' 's/old/new/' fixture.txt > /opt/shared/log",
+        r#"sed -i '' 's/old/new/' "$inputs""#,
+        "xargs -0 sed -i '' 's/old/new/'",
+        "find -L . -type f -exec sed -i '' 's/old/new/' '{}' +",
+    ] {
+        let result = check(command);
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
             "{command}: {:?}",
             result.reasons
         );

@@ -280,19 +280,21 @@ forms:
     selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix]}
     parameters:
       - {name: empty_suffix_or_script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+      # One argv word is a script in suffix-taking implementations and a
+      # directory-spelled input in implementations with an attached suffix.
       - {name: script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
       - *positional_stdin_markers
       - *input_paths
     payload_projections: *positional_script_transform_payload
-    # BSD parses the second positional as a script. GNU parses it as an
-    # input path, but the final slash precludes editing it as a regular file.
-    # Unobserved dialect and temporary sibling behavior still require review.
-    operation_semantics_unresolved: true
+    # Keep both effects. The script decoder covers commands in the first
+    # interpretation. In the second, the final slash permits a path access
+    # but rules out an in-place write to a regular file at that operand.
+    # The in_place modifier still supplies the ordinary file writes.
     stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
     effects:
       - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
-      - kind: target_path
-        target: {kind: configured_path, sources: [{slot: script, projection: {kind: identity}}], missing: skip, purpose: generic_operand}
+      - kind: read_path
+        target: {kind: configured_path, sources: [{slot: script, projection: {kind: identity}}], missing: unknown, purpose: generic_operand}
       - {kind: read_path, path_access: content_open, target: {kind: slot, name: script_reads}}
       - {kind: write_path, path_access: content_open, target: {kind: slot, name: script_writes}, catastrophic: {semantic_class: raw_write_target}}
       - {kind: delete_path, target: {kind: slot, name: script_deletes}}
