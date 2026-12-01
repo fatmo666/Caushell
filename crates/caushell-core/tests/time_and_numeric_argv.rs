@@ -64,7 +64,6 @@ fn check(r: CheckRequest, expected: Decision) -> CheckResponse {
 
 #[test]
 fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
-    let variants: std::collections::BTreeMap<_, _> = [("date".into(), "gnu_coreutils_9_1".into())].into();
     let static_request = |command| {
         let mut query = request(command);
         query.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
@@ -72,10 +71,23 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
     };
     let dynamic_query = "date -d $value +%s";
     for command in [dynamic_query, "date --date $value +%s"] {
-        let result = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(command), variants.clone());
-        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+        let result = frame_fixture::judge(
+            &mut ShellQueryCore::new(),
+            static_request(command),
+            Default::default(),
+        );
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
     }
-    let unknown = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(dynamic_query), Default::default());
+    let unknown = frame_fixture::judge(
+        &mut ShellQueryCore::new(),
+        static_request("PATH=/tmp/private-tools date -d $value +%s"),
+        Default::default(),
+    );
     assert_eq!(unknown.decision, Decision::NeedApproval);
 
     for command in [
@@ -83,8 +95,17 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
         "stamp=$(date -d $value +%s); echo $((stamp + 1))",
         "date --set=invalid-fixture-date",
     ] {
-        let result = frame_fixture::judge(&mut ShellQueryCore::new(), static_request(command), variants.clone());
-        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+        let result = frame_fixture::judge(
+            &mut ShellQueryCore::new(),
+            static_request(command),
+            Default::default(),
+        );
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            result.reasons
+        );
     }
 }
 

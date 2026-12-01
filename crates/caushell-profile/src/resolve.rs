@@ -1,7 +1,9 @@
 use caushell_parse::{CommandFact, CommandToken, CommandTokenKind};
 use caushell_types::{ResolveGapKind, SessionSummary};
 
-use crate::bind::{bind_modifier_only_invocation, select_invocation_for_native_variant};
+use crate::bind::{
+    bind_modifier_only_invocation, select_invocation_for_native_variant, select_invocation_with_lookup,
+};
 use crate::materialize::materialize_argument_text_with_tilde;
 use crate::{
     BindError, BoundArgumentMaterialization, BoundInvocation, BoundValue, CommandProfile,
@@ -29,9 +31,9 @@ pub struct ResolvedInvocationArtifact {
 }
 
 impl ResolvedInvocationArtifact {
-    /// True when the resolver identified the actual built-in GNU find variant.
-    pub fn has_attested_gnu_find(&self) -> bool {
-        self.bound.gnu_find_identity_verified
+    /// The invocation uses this built-in profile through ordinary executable lookup.
+    pub fn has_ordinary_native_lookup(&self) -> bool {
+        self.bound.ordinary_native_lookup
     }
 
     /// Close effects of a standalone symbolic link. The caller has checked
@@ -763,6 +765,21 @@ fn resolve_invocation_with_proofs<'a>(
                 && bindings.function_binding(name).is_none()
         })
         .and_then(|name| bindings.native_variant(name));
+    // Only pass standard lookup facts for a command whose registered native
+    // spelling and lookup are still valid at this point in the shell.
+    let ordinary_native_lookup = !candidate_argv_only
+        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+        && profile.primary_name() == command_name
+        && executable_spelling == Some(command_name)
+        && command.prefix_assignments.is_empty()
+        && bindings.ordinary_native_lookup_available()
+        && match lookup_domain {
+            crate::CommandLookupDomain::External => true,
+            crate::CommandLookupDomain::Shell => literal_executable == Some(command_name)
+                && !bindings.profile_has_alias_shadow(command_name)
+                && bindings.function_binding(command_name).is_none(),
+            _ => false,
+        };
     // Externally dispatched argv already has its own executable lookup. A
     // resolved, exact argv[0] there can identify the ZipInfo persona without
     // treating its data-derived spelling as shell syntax. Shell aliases,
@@ -859,13 +876,15 @@ fn resolve_invocation_with_proofs<'a>(
             profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
         )
     } else {
-        select_invocation_for_native_variant(profile, original_projection, native_variant)
+        select_invocation_with_lookup(
+            profile, original_projection, native_variant, profile.option_scope, ordinary_native_lookup,
+        )
     };
     if !candidate_argv_only
         && let Some((selection, bound)) =
             bind_native_option_rejection(
                 profile, &materialized_projection, bindings,
-                native_variant.or(dispatched_variant), &environment,
+                native_variant.or(dispatched_variant), ordinary_native_lookup, &environment,
             )
     {
         return ResolveInvocationResult::Resolved(ResolvedInvocation {
@@ -1049,7 +1068,7 @@ fn resolve_invocation_with_proofs<'a>(
             }
             if !candidate_argv_only && !materialized_projection.shell_expansion_unresolved {
                 crate::native_effect_envelope::retain_gnu_date_query_effects(
-                    profile, &materialized_projection, native_variant, &mut bound,
+                    profile, &materialized_projection, ordinary_native_lookup, &mut bound,
                 );
                 crate::native_effect_envelope::retain_pv_read_effects_for_split_rate(
                     profile, command, &projection, &selection, bindings, &mut bound,
@@ -1097,8 +1116,7 @@ fn resolve_invocation_with_proofs<'a>(
                 bound.stdout_scalar = None;
                 bound.stdout_scalar_complete = false;
             }
-            bound.gnu_find_identity_verified = command_name == "find"
-                && native_variant == Some("gnu_findutils_4_9_0");
+            bound.ordinary_native_lookup = ordinary_native_lookup;
             ResolveInvocationResult::Resolved(ResolvedInvocation {
                 normalized_command_name,
                 profile,
@@ -1188,6 +1206,7 @@ fn bind_native_option_rejection<'a>(
     materialized: &MaterializedProjectedInvocation,
     bindings: &SessionBindings,
     variant: Option<&str>,
+    ordinary_native_lookup: bool,
     environment: &crate::ExecutionEnvironment<'_>,
 ) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
     use crate::native_effect_envelope::{
@@ -1208,7 +1227,7 @@ fn bind_native_option_rejection<'a>(
     let proof = if bzip2_short_option_rejected(profile, &materialized.invocation, environment) {
         NativeRejection::Bzip2ShortOption
     } else {
-        native_rejection(profile, variant?, args.iter().map(|arg| {
+        native_rejection(profile, variant, ordinary_native_lookup, args.iter().map(|arg| {
             if arg.implicit_input_source.is_some() {
                 return None;
             }
@@ -1288,6 +1307,7 @@ fn bind_native_option_rejection<'a>(
         });
     }
     bound.form_id = FormId::new(crate::NATIVE_OPTION_REJECTION_FORM);
+    bound.ordinary_native_lookup = ordinary_native_lookup;
     Some((selection, bound))
 }
 

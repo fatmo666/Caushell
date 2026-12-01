@@ -768,12 +768,12 @@ fn scoped_stdout_evidence(
     let Some(command) = parsed.commands.get(command_index) else {
         return StaticStreamEvidence::unknown();
     };
-    let Some(name @ ("printf" | "echo" | "cat" | "base64" | "bash" | "sh")) =
+    let Some(name @ ("printf" | "echo" | "pwd" | "cat" | "base64" | "bash" | "sh")) =
         command.command_name.as_deref()
     else {
         return StaticStreamEvidence::unknown();
     };
-    {
+    let visible = {
         let visible = bindings.apply_before(
             bindings.base().clone(),
             parsed,
@@ -792,7 +792,8 @@ fn scoped_stdout_evidence(
         if visible.function_binding(name).is_some() || aliases.contains_key(name) {
             return StaticStreamEvidence::unknown();
         }
-    }
+        visible
+    };
     let cwd_reliable = cwd_reliable && !scope_has_prior_directory_transition(parsed, command_index);
     if command.control_flow_span.is_some()
         || command.guarded
@@ -805,6 +806,27 @@ fn scoped_stdout_evidence(
     }
 
     match command.command_name.as_deref() {
+        Some("pwd")
+            if parsed.shell_kind == caushell_types::ShellKind::Bash
+                && cwd_reliable
+                && command_index == 0
+                && command.tokens.is_empty()
+                && !command.command_name_runtime_data
+                && command.prefix_assignments.is_empty()
+                && visible.shell_state_uncertainty().is_none()
+                && !visible.profile_has_alias_shadow("pwd")
+                && visible.ordinary_native_lookup_available()
+                && visible.get("PWD").is_some_and(|binding| {
+                    matches!(&binding.value, caushell_profile::SessionValue::ExactScalar(path) if path == cwd)
+                })
+                && bindings.filesystem_view().is_some_and(|view| {
+                    crate::path::namespace::directory_has_physical_spelling(view.clone(), cwd)
+                }) =>
+        {
+            // Physical and logical modes print the same spelling here.
+            // The caller still owns newline trimming and field splitting.
+            StaticStreamEvidence::known(format!("{cwd}\n"))
+        }
         Some("printf" | "echo") => {
             if command.tokens.iter().any(|token| {
                 token.implicit_input_source.is_some()

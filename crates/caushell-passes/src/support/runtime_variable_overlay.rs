@@ -32,6 +32,9 @@ pub(crate) struct RuntimeVariableOverlay {
 /// stale variables independently of invocation resolution.
 pub(crate) trait VariableBindingReplay {
     fn base(&self) -> &SessionBindings;
+    fn filesystem_view(&self) -> Option<&std::sync::Arc<dyn caushell_runner::FilesystemView>> {
+        None
+    }
     fn apply_before(
         &self,
         bindings: SessionBindings,
@@ -67,10 +70,14 @@ pub(crate) struct RuntimeBindingReplay<'a> {
     pub registry: &'a ProfileRegistry,
     pub request: &'a CheckRequest,
     pub bindings: &'a SessionBindings,
+    pub filesystem: Option<std::sync::Arc<dyn caushell_runner::FilesystemView>>,
 }
 impl VariableBindingReplay for RuntimeBindingReplay<'_> {
     fn base(&self) -> &SessionBindings {
         self.bindings
+    }
+    fn filesystem_view(&self) -> Option<&std::sync::Arc<dyn caushell_runner::FilesystemView>> {
+        self.filesystem.as_ref()
     }
     fn apply_before(
         &self,
@@ -103,6 +110,9 @@ pub(crate) struct RebasedBindingReplay<'a> {
 impl VariableBindingReplay for RebasedBindingReplay<'_> {
     fn base(&self) -> &SessionBindings {
         &self.bindings
+    }
+    fn filesystem_view(&self) -> Option<&std::sync::Arc<dyn caushell_runner::FilesystemView>> {
+        self.parent.filesystem_view()
     }
     fn apply_before(
         &self,

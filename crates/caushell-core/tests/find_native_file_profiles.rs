@@ -39,16 +39,12 @@ fn check_with_core(core: &mut ShellQueryCore, command: &str, zip_defaults: bool)
 }
 
 #[test]
-fn rejected_long_option_needs_observed_tool_and_operand_boundaries() {
-    let variants: std::collections::BTreeMap<_, _> = [
-        ("du".into(), "gnu_coreutils_9_1".into()),
-        ("file".into(), "file_5_44_debian".into()),
-        ("find".into(), "gnu_findutils_4_9_0".into()),
-        ("xargs".into(), "gnu_findutils_4_9_0".into()),
-    ]
-    .into();
+fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
     let checks = [
+        ("du --invalid-fixture-option ./fixture", Decision::Allow),
         ("du --summary --human-readable ./fixture", Decision::Allow),
+        ("file --invalid-fixture-option ./fixture", Decision::Allow),
+        ("file --comp ./fixture", Decision::NeedApproval),
         (
             "find folder -type f -print0 | xargs -0 file --media-type",
             Decision::Allow,
@@ -68,11 +64,16 @@ fn rejected_long_option_needs_observed_tool_and_operand_boundaries() {
     ];
     for (command, expected) in checks {
         let mut core = ShellQueryCore::new();
-        let result = frame_fixture::judge(&mut core, request(command, false), variants.clone());
+        let result = frame_fixture::judge(&mut core, request(command, false), Default::default());
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
-    let result = check("file --media-type ./fixture", false);
-    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+    let result = check("PATH=/tmp/private-tools file --media-type ./fixture", false);
+    assert_eq!(
+        result.decision,
+        Decision::NeedApproval,
+        "{:?}",
+        result.reasons
+    );
 }
 
 #[test]

@@ -345,14 +345,26 @@ pub(crate) fn bzip2_short_option_rejected(
 
 fn native_rejected_first_option(
     profile: &CommandProfile,
-    variant: &str,
+    ordinary_native_lookup: bool,
     first: &str,
 ) -> Option<NativeRejection> {
-    if !first.starts_with("--") {
+    let option = first.strip_prefix("--")?;
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    if !ordinary_native_lookup || name.is_empty() {
         return None;
     }
+
     let contract = profile.extensions.get("caushell.profile/native_rejected_first_long_option")?;
-    if contract.get("variant")?.as_str()? != variant || contract.get("option")?.as_str()? != first {
+    // getopt_long accepts unique prefixes. Even ambiguous prefixes are left
+    // to the ordinary binder so the rejection path never erases their effects.
+    let matches_native_name = |flag: &str| {
+        flag.strip_prefix("--").is_some_and(|flag| flag.starts_with(name))
+    };
+    if profile.modifiers.iter().any(|modifier| {
+        modifier.matcher.flag_names().iter().any(|flag| matches_native_name(flag.as_str()))
+    }) || contract.get("additional_options")?.as_array()?.iter().any(|flag| {
+        flag.as_str().is_none_or(matches_native_name)
+    }) {
         return None;
     }
     match contract.get("tail")?.as_str()? {
@@ -364,7 +376,8 @@ fn native_rejected_first_option(
 
 pub(crate) fn native_rejection(
     profile: &CommandProfile,
-    variant: &str,
+    variant: Option<&str>,
+    ordinary_native_lookup: bool,
     mut argv: impl Iterator<Item = Option<String>>,
 ) -> Option<NativeRejection> {
     if profile.trust.source != crate::ProfileSourceKind::BuiltIn
@@ -373,12 +386,12 @@ pub(crate) fn native_rejection(
         return None;
     }
     let first = argv.next()??;
-    if let Some(rejection) = native_rejected_first_option(profile, variant, &first) {
+    if let Some(rejection) = native_rejected_first_option(profile, ordinary_native_lookup, &first) {
         return Some(rejection);
     }
 
     let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
-    if contract.as_str()? != variant || first != "-i" {
+    if Some(contract.as_str()?) != variant || first != "-i" {
         return None;
     }
 
@@ -396,10 +409,11 @@ pub(crate) fn native_rejection(
 /// An operand-only rejection may depend on a certified native argv producer.
 pub fn native_rejection_requires_operand_tail(
     profile: &CommandProfile,
-    variant: &str,
+    variant: Option<&str>,
+    ordinary_native_lookup: bool,
     argv: impl Iterator<Item = Option<String>>,
 ) -> bool {
-    native_rejection(profile, variant, argv).is_some_and(NativeRejection::requires_operand_tail)
+    native_rejection(profile, variant, ordinary_native_lookup, argv).is_some_and(NativeRejection::requires_operand_tail)
 }
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
@@ -629,7 +643,7 @@ pub fn gnu_gzip_read_mode(
 pub(crate) fn retain_gnu_date_query_effects(
     profile: &CommandProfile,
     materialized: &crate::MaterializedProjectedInvocation,
-    variant: Option<&str>,
+    ordinary_native_lookup: bool,
     bound: &mut crate::BoundInvocation,
 ) {
     use crate::argument_structure;
@@ -638,7 +652,7 @@ pub(crate) fn retain_gnu_date_query_effects(
         return;
     };
     let contract = NativeArgvEffectEnvelope::ContentRead.union(NativeArgvEffectEnvelope::MetadataQuery);
-    if variant != Some("gnu_coreutils_9_1")
+    if !ordinary_native_lookup
         || profile.primary_name() != "date"
         || profile.trust.source != crate::ProfileSourceKind::BuiltIn
         || !native_surface_is_direct(profile)

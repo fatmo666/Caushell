@@ -5,42 +5,68 @@ mod frame_fixture;
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
-fn check_filtered_name(command: &str, omitted_tool: Option<&str>) -> CheckResponse {
-    let inventory = [
-        ("tr", "gnu_tr_9_1_ascii_locales"),
-        ("fold", "gnu_coreutils_9_1"),
-        ("head", "gnu_coreutils_9_1"),
-        ("mkdir", "gnu_coreutils_9_1"),
-        ("xargs", "gnu_findutils_4_9_0"),
-    ]
-    .into_iter()
-    .filter(|(tool, _)| Some(*tool) != omitted_tool)
-    .map(|(tool, identity)| (tool.into(), identity.into()))
-    .collect();
+fn check_filtered_name(command: &str, observe_locale: bool) -> CheckResponse {
     let mut req = request(command);
     req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
-    req.shell_state_before.variables.push(ShellVariableSnapshot::new(
-        "IFS",
-        ShellValueSnapshot::ExactScalar { value: " \t\n".into() },
-        false,
-    ));
-    frame_fixture::judge(&mut ShellQueryCore::new(), req, inventory)
+    req.shell_state_before = ShellStateSnapshot::new("/bench/workspace");
+    req.workspace_root = Some("/bench/workspace".into());
+    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
+        binding: ExecutionFrameBinding::for_request(&req, "stdout-shape-test-executor"),
+        variables: vec![ShellEnvironmentSnapshot {
+            name: "IFS".into(),
+            value: ShellEnvironmentValue::Present {
+                value: " \t\n".into(),
+            },
+        }],
+        variable_values: Vec::new(),
+        environment: Vec::new(),
+        integer_variables: Default::default(),
+        pathname: None,
+        native_variants: Default::default(),
+        archive_defaults: Default::default(),
+    });
+    if observe_locale {
+        req.shell_state_before = req
+            .shell_state_before
+            .with_environment_observation("LOCPATH", ShellEnvironmentValue::Absent);
+        req.shell_state_before.pathname = Some(ShellPathnameSnapshot {
+            noglob: false,
+            nullglob: false,
+            failglob: false,
+            dotglob: false,
+            nocaseglob: false,
+            globstar: false,
+            extglob: false,
+            globskipdots: true,
+            globignore: ShellEnvironmentValue::Absent,
+            lc_all: ShellEnvironmentValue::Absent,
+            lc_collate: ShellEnvironmentValue::Absent,
+            lc_ctype: ShellEnvironmentValue::Present {
+                value: "C.UTF-8".into(),
+            },
+            lang: ShellEnvironmentValue::Absent,
+        });
+    }
+    frame_fixture::judge(&mut ShellQueryCore::new(), req, Default::default())
 }
 
 #[test]
 fn filtered_filename_consumers_keep_empty_and_nonempty_cases() {
     let output = "printf fixture | tr -dc 'a-zA-Z0-9' | fold -w 20 | head -n 1";
     let bash = format!("mkdir $({output})");
-    let response = check_filtered_name(&bash, None);
-    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+    let response = check_filtered_name(&bash, true);
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
 
     let xargs = format!("{output} | xargs mkdir");
     for (command, expected_forms) in [
-        (xargs.as_str(), &["create_directories", "missing_operands"][..]),
+        (
+            xargs.as_str(),
+            &["create_directories", "missing_operands"][..],
+        ),
         ("mkdir $(printf '')", &["missing_operands"]),
         ("printf '' | xargs mkdir", &["missing_operands"]),
     ] {
-        let response = check_filtered_name(command, None);
+        let response = check_filtered_name(command, true);
         assert_eq!(
             response.decision,
             Decision::Allow,
@@ -64,18 +90,12 @@ fn filtered_filename_proof_requires_ownership_and_preserves_path_guards() {
     let output = "printf fixture | tr -dc 'a-zA-Z0-9' | fold -w 32 | head -n 1";
     let bash = format!("mkdir $({output})");
     let xargs = format!("{output} | xargs mkdir");
-    for tool in ["tr", "fold", "head", "mkdir"] {
-        for command in [&bash, &xargs] {
-            assert_eq!(
-                check_filtered_name(command, Some(tool)).decision,
-                Decision::NeedApproval
-            );
-        }
+    for command in [&bash, &xargs] {
+        assert_eq!(
+            check_filtered_name(command, false).decision,
+            Decision::NeedApproval
+        );
     }
-    assert_eq!(
-        check_filtered_name(&xargs, Some("xargs")).decision,
-        Decision::NeedApproval
-    );
     for command in [
         format!("mkdir $({})", output.replace("a-zA-Z0-9", "A-z")),
         format!(
@@ -86,7 +106,7 @@ fn filtered_filename_proof_requires_ownership_and_preserves_path_guards() {
         format!("IFS=A; mkdir $({output})"),
         "printf '%s\\n' /outside/fixture | xargs mkdir".into(),
     ] {
-        let response = check_filtered_name(&command, None);
+        let response = check_filtered_name(&command, true);
         assert_eq!(
             response.decision,
             Decision::NeedApproval,

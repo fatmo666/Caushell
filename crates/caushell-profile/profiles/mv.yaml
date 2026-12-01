@@ -108,7 +108,7 @@ forms:
         - *implicit_target
         - {kind: not, item: {kind: has_modifier, modifier: no_target_directory}}
         - {kind: exact_positional_count, count: 2}
-        - {kind: has_native_variant, variant: gnu_coreutils_9_1}
+        - {kind: has_ordinary_native_lookup}
         - {kind: not, item: *numbered_directory}
     remaining_selector: {kind: no_positional_args}
     parameters: *move_parameters
@@ -179,4 +179,4 @@ extensions:
   caushell.profile/sources: [https://github.com/coreutils/coreutils/blob/master/src/mv.c]
   caushell.profile/no_path_effects_without_file_operands: true
   caushell.profile/known_limitations:
-    - The numbered-directory form and attested single-source GNU move have bounded backup locations. Backup names and contents are not predicted. --exchange and unmodeled modes remain unresolved.
+    - The numbered-directory form and ordinary single-source GNU move have bounded backup locations. Backup names and contents are not predicted. --exchange and unmodeled modes remain unresolved.

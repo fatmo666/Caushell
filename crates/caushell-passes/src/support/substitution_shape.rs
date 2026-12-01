@@ -264,7 +264,7 @@ pub(crate) fn substitution_shapes(
                 && command.tokens.len() == 1
                 && !token.quoted
                 && token.text == substitution.text
-                && attested_pipeline_tool(registry, command, bindings, aliases, "mkdir", "gnu_coreutils_9_1")
+                && standard_pipeline_tool(registry, command, bindings, aliases, "mkdir")
                 && observed_ifs_value(bindings).is_some_and(|ifs| {
                     ifs.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n'))
                 })
@@ -432,6 +432,17 @@ pub(crate) fn attested_pipeline_tool(
         && bindings.native_variant(name) == Some(variant)
 }
 
+pub(crate) fn standard_pipeline_tool(
+    registry: &ProfileRegistry,
+    command: &CommandFact,
+    bindings: &SessionBindings,
+    aliases: &BTreeMap<String, SessionAliasBinding>,
+    name: &str,
+) -> bool {
+    bindings.ordinary_native_lookup_available()
+        && literal_builtin_stream_tool(registry, command, bindings, aliases, name)
+}
+
 pub(crate) fn literal_builtin_stream_tool(
     registry: &ProfileRegistry,
     command: &CommandFact,
@@ -489,19 +500,6 @@ fn literal_arguments(command: &CommandFact) -> Option<Vec<String>> {
     }).collect()
 }
 
-fn environment_allows(bindings: &SessionBindings, name: &str, permitted: &[&str]) -> bool {
-    use caushell_profile::{EnvironmentValueRef, SessionValue};
-    match bindings.environment_value(name) {
-        // The tool's attestation covers the owning environment when the
-        // request supplies no override. A supplied opaque value is separate.
-        EnvironmentValueRef::Unknown | EnvironmentValueRef::Absent => true,
-        EnvironmentValueRef::Present(SessionValue::ExactScalar(value)) => {
-            permitted.contains(&value.as_str())
-        }
-        _ => false,
-    }
-}
-
 pub(crate) fn plain_stream_chain(parsed: &ParsedCommandArtifact) -> bool {
     let (Some(first), Some(last)) = (parsed.commands.first(), parsed.commands.last()) else {
         return false;
@@ -521,9 +519,15 @@ pub(crate) fn plain_stream_chain(parsed: &ParsedCommandArtifact) -> bool {
         })
 }
 
-/// Proves zero or one nonempty ASCII-alphanumeric filename from an
-/// attested byte filter, fixed-width fold and first-line selection. The
-/// input may be arbitrary bytes. The caller owns the final stdout route.
+/// A proved stream bound composes with each stage's own argument contract.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilenameStream {
+    Unknown,
+    AlphanumericBytes,
+    AlphanumericLines,
+    AtMostOneFilename,
+}
+
 pub(crate) fn filtered_filename_stdout(
     registry: &ProfileRegistry,
     parsed: &ParsedCommandArtifact,
@@ -531,48 +535,52 @@ pub(crate) fn filtered_filename_stdout(
     bindings: &SessionBindings,
     aliases: &BTreeMap<String, SessionAliasBinding>,
 ) -> bool {
-    let Some(start) = output.checked_sub(2) else {
-        return false;
-    };
-    let Some([filter, fold, head]) = parsed.commands.get(start..=output) else {
-        return false;
-    };
-    if !plain_stream_chain(parsed) {
-        return false;
-    }
-    // The filter attestation includes the fixed environment's locale set.
-    // A supplied locale outside that set, or an alternate locale directory,
-    // cannot inherit that proof.
-    if !environment_allows(bindings, "LOCPATH", &[""])
-        || ["LC_ALL", "LC_COLLATE", "LC_CTYPE", "LANG"]
-            .iter()
-            .any(|name| !environment_allows(bindings, name, &["", "C", "C.UTF-8", "C.utf8", "POSIX"]))
-        || ![
-            (filter, "tr", "gnu_tr_9_1_ascii_locales"),
-            (fold, "fold", "gnu_coreutils_9_1"),
-            (head, "head", "gnu_coreutils_9_1"),
-        ]
+    use caushell_profile::EnvironmentValueRef;
+    use caushell_types::ShellEnvironmentValue;
+    let Some(commands) = parsed.commands.get(..=output) else { return false };
+    let Some(locale) = bindings.pathname_options() else { return false };
+    let observed_ascii_locale = [&locale.lc_all, &locale.lc_collate, &locale.lc_ctype, &locale.lang]
         .into_iter()
-        .all(|(command, name, variant)| {
-            attested_pipeline_tool(registry, command, bindings, aliases, name, variant)
-        })
+        .all(|setting| match setting {
+            ShellEnvironmentValue::Absent => true,
+            ShellEnvironmentValue::Present { value } =>
+                matches!(value.as_str(), "" | "C" | "C.UTF-8" | "C.utf8" | "POSIX"),
+            ShellEnvironmentValue::Unknown => false,
+        });
+    if !plain_stream_chain(parsed) || !observed_ascii_locale
+        || bindings.environment_value("LOCPATH") != EnvironmentValueRef::Absent
     {
         return false;
     }
-
-    let (Some(filter), Some(fold), Some(head)) =
-        (literal_arguments(filter), literal_arguments(fold), literal_arguments(head))
-    else {
-        return false;
-    };
-    let set = match filter.as_slice() {
-        [mode, set] if matches!(mode.as_str(), "-dc" | "-cd") => set,
-        _ => return false,
-    };
-    alphanumeric_filter_set(set.as_bytes())
-        && matches!(fold.as_slice(), [mode, width] if mode == "-w" &&
-            width.bytes().all(|b| b.is_ascii_digit()) && width.parse::<u8>().is_ok_and(|n| n > 0))
-        && matches!(head.as_slice(), [mode, count] if mode == "-n" && count == "1")
+    let mut stream = FilenameStream::Unknown;
+    for command in commands {
+        let name = command.command_name.as_deref().unwrap_or_default();
+        let args = literal_arguments(command);
+        if !standard_pipeline_tool(registry, command, bindings, aliases, name) {
+            stream = FilenameStream::Unknown;
+            continue;
+        }
+        stream = match (name, args.as_deref(), stream) {
+            ("tr", Some([mode, set]), _)
+                if matches!(mode.as_str(), "-dc" | "-cd") && alphanumeric_filter_set(set.as_bytes()) =>
+            {
+                FilenameStream::AlphanumericBytes
+            }
+            ("fold", Some([mode, width]), FilenameStream::AlphanumericBytes | FilenameStream::AlphanumericLines)
+                if mode == "-w" && width.bytes().all(|b| b.is_ascii_digit())
+                    && width.parse::<u64>().is_ok_and(|n| n > 0) =>
+            {
+                FilenameStream::AlphanumericLines
+            }
+            ("head", Some([mode, count]), FilenameStream::AlphanumericLines)
+                if mode == "-n" && count == "1" =>
+            {
+                FilenameStream::AtMostOneFilename
+            }
+            _ => FilenameStream::Unknown,
+        };
+    }
+    stream == FilenameStream::AtMostOneFilename
 }
 
 fn alphanumeric_filter_set(mut set: &[u8]) -> bool {

@@ -50,6 +50,7 @@ pub struct InvocationShape {
     pub stdin_payload_available: bool,
     pub interactive_session: bool,
     pub native_variant: Option<String>,
+    ordinary_native_lookup: bool,
 }
 
 impl InvocationShape {
@@ -554,10 +555,22 @@ pub(crate) fn select_invocation_with_option_scope<'a>(
     native_variant: Option<&str>,
     policy: crate::OptionScopePolicy,
 ) -> Result<InvocationSelection<'a>, BindError> {
+    select_invocation_with_lookup(profile, projection, native_variant, policy, false)
+}
+
+pub(crate) fn select_invocation_with_lookup<'a>(
+    profile: &'a CommandProfile,
+    projection: &ProjectedInvocation,
+    native_variant: Option<&str>,
+    policy: crate::OptionScopePolicy,
+    ordinary_native_lookup: bool,
+) -> Result<InvocationSelection<'a>, BindError> {
     let prefixed = projection.with_option_prefixes(profile.option_prefixes);
     let projection = prefixed.as_ref();
     if let Some(subcommands) = &profile.subcommands {
-        return select_subcommand_invocation(profile, projection, subcommands, native_variant);
+        return select_subcommand_invocation(
+            profile, projection, subcommands, native_variant, ordinary_native_lookup,
+        );
     }
 
     let scope = ArgumentScope::for_invocation(projection);
@@ -650,6 +663,7 @@ pub(crate) fn select_invocation_with_option_scope<'a>(
         option_scope.as_ref(),
         profile.option_matching,
         native_variant,
+        ordinary_native_lookup,
     )?;
 
     if let Some(options) = &mut option_scope
@@ -1847,6 +1861,7 @@ fn select_subcommand_invocation<'a>(
     projection: &ProjectedInvocation,
     subcommands: &'a SubcommandTree,
     native_variant: Option<&str>,
+    ordinary_native_lookup: bool,
 ) -> Result<InvocationSelection<'a>, BindError> {
     // Successful selection and partial binding share the same ownership scan.
     let SubcommandScan {
@@ -1878,6 +1893,7 @@ fn select_subcommand_invocation<'a>(
             node_options.as_ref(),
             profile.option_matching,
             native_variant,
+            ordinary_native_lookup,
         )
         .map_err(|problem| BindError::IndeterminateDispatch {
             command_name: profile.primary_name().to_owned(),
@@ -1919,6 +1935,7 @@ fn select_subcommand_invocation<'a>(
                 root_options.as_ref(),
                 profile.option_matching,
                 native_variant,
+                ordinary_native_lookup,
             )?;
 
             return Ok(InvocationSelection {
@@ -1959,6 +1976,7 @@ fn select_subcommand_invocation<'a>(
         node_options.as_ref(),
         node.option_matching,
         native_variant,
+        ordinary_native_lookup,
     ) {
         Ok(form) => Ok(InvocationSelection {
             option_matching: node.option_matching,
@@ -2029,6 +2047,7 @@ fn select_form_for_scope<'a>(
     options: Option<&crate::ScopedOptions>,
     matching: OptionMatchingPolicy,
     native_variant: Option<&str>,
+    ordinary_native_lookup: bool,
 ) -> Result<&'a Form, BindError> {
     let needs_exact_count = forms.iter().any(|form| {
         selector_needs_exact_count(&form.selector)
@@ -2045,6 +2064,7 @@ fn select_form_for_scope<'a>(
         needs_exact_count,
     );
     shape.native_variant = native_variant.map(str::to_owned);
+    shape.ordinary_native_lookup = ordinary_native_lookup;
     if shape
         .argument_templates
         .values()
@@ -2082,6 +2102,7 @@ fn select_form_for_scope<'a>(
         );
         populate_argument_selector(&form.remaining_selector, projection, &mut remaining_shape);
         remaining_shape.native_variant.clone_from(&shape.native_variant);
+        remaining_shape.ordinary_native_lookup = shape.ordinary_native_lookup;
         if scoped_selector_certainty(&form.remaining_selector, &remaining_shape)
             .ok_or_else(unresolved)?
         {
@@ -4981,6 +5002,7 @@ fn predicate_matches(predicate: &SelectorPredicate, shape: &InvocationShape) -> 
         SelectorPredicate::InteractiveSession => shape.interactive_session,
         SelectorPredicate::HasSubcommandPath(path) => shape.subcommand_path == *path,
         SelectorPredicate::HasRuntimeFeature(feature) => runtime_feature_matches(*feature, shape),
+        SelectorPredicate::HasOrdinaryNativeLookup => shape.ordinary_native_lookup,
         SelectorPredicate::HasNativeVariant(variant) => {
             shape.native_variant.as_deref() == Some(variant.as_str())
         }
