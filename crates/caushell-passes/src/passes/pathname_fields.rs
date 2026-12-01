@@ -99,6 +99,75 @@ pub(super) fn observe(
     proofs
 }
 
+/// Reuse a complete zero-match observation when the shell retains the literal
+/// and the existing native binding uses the word as a filesystem operand.
+/// A possible control word must retain its original uncertainty.
+pub(super) fn retain_observed_literal_operands(
+    registry: &ProfileRegistry,
+    original: &ResolvedInvocationArtifact,
+    proofs: &mut [PathnameFieldsEvidence],
+) {
+    let bound = &original.bound;
+    if bound.operation_semantics_unresolved || !bound.residuals.is_empty() {
+        return;
+    }
+    let Some(profile) = registry.lookup(&original.normalized_command_name).profile else {
+        return;
+    };
+    if profile.trust.source != caushell_profile::ProfileSourceKind::BuiltIn {
+        return;
+    }
+
+    for proof in proofs {
+        let Some(literal) = &proof.unmatched_literal else {
+            continue;
+        };
+        if !proof
+            .shell_options
+            .as_ref()
+            .is_some_and(|options| !options.nullglob && !options.failglob)
+        {
+            continue;
+        }
+        let Some(arg) = original.projection.args.iter().find(|arg| {
+            arg.span.start_byte == proof.start_byte
+                && arg.span.end_byte == proof.end_byte
+                && arg.text == proof.source_word
+        }) else {
+            continue;
+        };
+        let shape = caushell_profile::argument_structure(arg);
+        let prefix = &shape.static_prefix;
+        if !(prefix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            || prefix.starts_with('/')
+            || prefix.starts_with("./"))
+            || profile.pathname_may_introduce_control_effect(arg)
+        {
+            continue;
+        }
+        if !bound.bound_parameters.iter().any(|parameter| {
+            matches!(parameter.semantic, SemanticType::Path(_))
+                && parameter.values.iter().any(
+                    |value| matches!(value, BoundValue::Argument { span, .. } if *span == arg.span),
+                ) && bound.effects.iter().any(|effect| {
+                matches!(
+                    effect.kind,
+                    EffectKind::ReadPath | EffectKind::WritePath | EffectKind::MovePath
+                ) && matches!(&effect.target, EffectTarget::Slot(slot) if *slot == parameter.name)
+            })
+        }) {
+            continue;
+        }
+        proof.fields.push(literal.clone());
+        proof.complete = true;
+        proof.unmatched_literal = None;
+        proof.gap = None;
+    }
+}
+
 /// Represent the possible target effects of a simple native invocation.
 /// Every possible argv layout must bind normally. The failglob outcome has no native
 /// effects, and the enclosing shell and pipeline still use the usual analysis.
