@@ -710,7 +710,20 @@ fn validate_implicit_configs(
             config_slot,
         }) = &input.protected_account_defaults
         {
-            if !matches!(input.sources.as_slice(), [crate::ImplicitConfigSource::AccountHome { .. }])
+            let sources_are_supported = match input.sources.as_slice() {
+                [crate::ImplicitConfigSource::AccountHome { .. }] => true,
+                [
+                    crate::ImplicitConfigSource::EnvironmentDirectory {
+                        suffix,
+                        unless_environment_set: None,
+                        selection_requires_version: false,
+                        ..
+                    },
+                    crate::ImplicitConfigSource::AccountHome { suffix: fallback },
+                ] => suffix == fallback,
+                _ => false,
+            };
+            if !sources_are_supported
                 || !forms.iter().any(|entry| entry.id.as_str() == form && entry.operation_semantics_unresolved)
                 || config_slot.is_empty()
                 || config_slot.contains('\0')
@@ -719,7 +732,7 @@ fn validate_implicit_configs(
                 || sole_argument.iter().any(|argument| argument.is_empty() || argument.contains('\0'))
             {
                 return Err(invalid(
-                    "stock initialization requires one account-home source, an unresolved root form, a configuration slot and literal arguments",
+                    "stock initialization requires a home source (optionally selected by environment first), an unresolved root form, a configuration slot and literal arguments",
                 ));
             }
         }
