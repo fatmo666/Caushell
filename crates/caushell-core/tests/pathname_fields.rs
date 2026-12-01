@@ -632,6 +632,28 @@ fn without_pathname_options(command: &str) -> CheckRequest {
 }
 
 #[test]
+fn no_reachable_parent_uses_shell_options_with_unknown_collation() {
+    for (nullglob, expected) in [(false, &["*/example.fixture"][..]), (true, &[][..])] {
+        let mut input = request("wc -c -- */example.fixture");
+        let pathname = input.shell_state_before.pathname.as_mut().unwrap();
+        pathname.lc_all = ShellEnvironmentValue::Absent;
+        pathname.lc_ctype = ShellEnvironmentValue::Present { value: "C.UTF-8".into() };
+        pathname.nullglob = nullglob;
+
+        let response = check(input.clone(), Files::new(&["ordinary"]));
+        let evidence = proofs(&response);
+        let [proof] = evidence.as_slice() else {
+            panic!("expected pathname evidence, got {:?}", response.reasons);
+        };
+        assert!(proof.complete && proof.gap.is_none(), "{proof:?}");
+        assert_eq!(proof.fields, expected);
+
+        let reachable = check(input, Files::new(&["sub"]));
+        assert!(!proofs(&reachable)[0].complete);
+    }
+}
+
+#[test]
 fn unknown_collation_keeps_only_small_match_bounds_with_checked_effects() {
     for (command, names, expected) in [
         ("chmod u+w ./entry-*.txt", &["other"][..], Decision::Allow),

@@ -566,7 +566,7 @@ fn expand(
 ) -> Result<Vec<String>, String> {
     let Some(options) = proof.shell_options.clone() else {
         if pattern.supports_option_independent_match_bound() {
-            let matches = collect_matches(
+            let search = collect_matches(
                 ctx,
                 pattern,
                 proof,
@@ -578,7 +578,7 @@ fn expand(
                     bounded: true,
                 },
             )?;
-            retain_small_match_bound(pattern, proof, &matches);
+            retain_small_match_bound(pattern, proof, &search.fields);
         }
         return Err("pathname shell options are not observed".into());
     };
@@ -602,7 +602,7 @@ fn expand(
     if !known_collation && !pattern.supports_option_independent_match_bound() {
         return Err(locale_gap.into());
     }
-    let mut fields = collect_matches(
+    let search = collect_matches(
         ctx,
         pattern,
         proof,
@@ -614,14 +614,18 @@ fn expand(
             bounded: !known_collation,
         },
     )?;
+    let mut fields = search.fields;
     if fields.is_empty() && options.failglob {
         proof.exact_fields_required = true;
         return Err("pathname expansion has no matches with failglob enabled".into());
     }
-    if !known_collation {
-        // A simple pattern with at most one match does not need sorting.
-        // Audit the possible argv layouts against the native effects before
-        // using this evidence. Do not publish an exact argv here.
+    if !known_collation
+        && (search.reached_leaf_directory || proof.directory_observations.is_empty())
+    {
+        // Preserve the existing bound for a search that reaches a directory
+        // where a leaf could match. If the observed walk rules out every
+        // parent directory, the last component cannot contribute any fields
+        // and the observed shell options determine the fallback exactly.
         retain_small_match_bound(pattern, proof, &fields);
         return Err(locale_gap.into());
     }
@@ -660,12 +664,17 @@ struct Matching {
     bounded: bool,
 }
 
+struct PathnameSearch {
+    fields: Vec<String>,
+    reached_leaf_directory: bool,
+}
+
 fn collect_matches(
     ctx: &mut RunnerContext,
     pattern: &PathnamePattern,
     proof: &mut PathnameFieldsEvidence,
     matching: Matching,
-) -> Result<Vec<String>, String> {
+) -> Result<PathnameSearch, String> {
     let cwd = proof
         .cwd
         .as_deref()
@@ -694,6 +703,7 @@ fn collect_matches(
         },
         String::new(),
     )];
+    let mut reached_leaf_directory = false;
     for (depth, component) in pattern.components.iter().enumerate() {
         if depth == 0 && pattern.absolute {
             continue;
@@ -721,6 +731,7 @@ fn collect_matches(
                 FilesystemEntry::Missing | FilesystemEntry::File => continue,
                 _ => return Err("pathname prefix type is unresolved".into()),
             }
+            reached_leaf_directory |= last;
             if let Some(name) = component.literal()
                 && (!matching.bounded
                     || !matching.nocase
@@ -792,7 +803,10 @@ fn collect_matches(
     validate_observations(ctx, proof)?;
     let mut fields = paths.into_iter().map(|(_, s)| s).collect::<Vec<_>>();
     fields.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    Ok(fields)
+    Ok(PathnameSearch {
+        fields,
+        reached_leaf_directory,
+    })
 }
 
 fn validate_observations(
