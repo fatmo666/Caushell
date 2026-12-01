@@ -1643,6 +1643,9 @@ pub struct Effect {
     pub resource_namespace: Option<ResourceNamespaceTransfer>,
     pub resource_unless_modifiers: Vec<String>,
     pub resource_environment_absent: Vec<String>,
+    /// Opt into direct HTTP(S) loopback policy, with its own route modifiers.
+    /// The resource selector and environment prerequisites still apply.
+    pub direct_loopback_unless_modifiers: Option<Vec<String>>,
     pub runtime_input_binding: Option<RuntimeInputBinding>,
     /// Optional byte-input contract for this network endpoint only.
     pub input_scope: Option<EndpointInputScope>,
@@ -1670,6 +1673,7 @@ impl Effect {
             resource_namespace: None,
             resource_unless_modifiers: Vec::new(),
             resource_environment_absent: Vec::new(),
+            direct_loopback_unless_modifiers: None,
             kind,
             runtime_input_binding: None,
             input_scope: None,

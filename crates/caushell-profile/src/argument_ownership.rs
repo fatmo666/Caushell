@@ -39,6 +39,34 @@ pub(crate) fn may_be_unmodeled_control(
     }
 }
 
+impl crate::CommandProfile {
+    /// A pathname bound cannot exclude a new action just because the
+    /// directory observation has no matching entry. Check the spelling
+    /// against the native grammar's declared controls before reusing it.
+    pub fn pathname_may_introduce_control_effect(&self, argument: &crate::ProjectedArg) -> bool {
+        let Some(vocabulary) = &self.argument_control_vocabulary else {
+            return false;
+        };
+        let shape = argument_structure(argument);
+        may_be_unmodeled_control(&shape, Some(vocabulary), true)
+            || self.argument_regions.iter().any(|region| {
+                region.start_flags.iter().any(|flag| shape.may_equal(flag))
+            })
+            || self.modifiers.iter().any(|modifier| {
+                modifier.effects.iter().any(|effect| {
+                    !crate::native_effect_contract_allows_effect(
+                        caushell_types::NativeArgvEffectEnvelope::ContentRead,
+                        effect,
+                    )
+                }) && modifier.matcher.flag_names().iter().any(|flag| {
+                    shape.may_equal(flag.as_str())
+                        || flag.as_str().starts_with("--")
+                            && shape.may_start_with(&format!("{}=", flag.as_str()))
+                })
+            })
+    }
+}
+
 fn arity(mode: Option<FlagOperandMode>) -> usize {
     match mode {
         None => 0,

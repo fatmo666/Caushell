@@ -20,6 +20,15 @@ impl NetworkEndpointRef<'_> {
             .is_some_and(|address| endpoint_has_loopback_scope(address, self.kind))
     }
 
+    pub fn has_numeric_http_loopback_scope(&self) -> bool {
+        self.kind == ProvenanceEndpointKind::Url && self.endpoint.is_some_and(|endpoint| {
+            endpoint.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+            }) && endpoint_has_loopback_scope(endpoint, self.kind)
+                && url_host(endpoint).is_some_and(|host| host.parse::<std::net::IpAddr>().is_ok())
+        })
+    }
+
     pub fn description(&self) -> &str {
         self.endpoint.unwrap_or("unknown network endpoint")
     }

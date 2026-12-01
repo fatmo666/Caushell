@@ -2,7 +2,7 @@ use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
 use caushell_runner::{RunnerContext, SessionAnalysisPass, SessionView};
 use caushell_types::{
     Evidence, EvidenceKind, ResourceAuthorizationEvidence, ResourceTargetEvidence, RuleId,
-    StateOperationKind,
+    StateOperationDomain, StateOperationKind, StateResourceSelector,
 };
 
 use crate::support::decision_for_rule_action;
@@ -66,6 +66,41 @@ impl SessionAnalysisPass for StateOperationGuardPass {
                     fact.source().node_id().0
                 );
                 let source = fact.source().node_id();
+                let action = ctx.policy().rule_policy.action_for(rule);
+                if state.domain == StateOperationDomain::RemoteResource
+                    && state.operation == StateOperationKind::Mutate
+                    && fact.direct_http_route_candidate()
+                    && !ctx.resource_authority_required()
+                    && owner_namespace_is_proved(ctx, source)
+                    && !caushell_query::NetworkEndpointQuery::has_transport_target(
+                        staged.graph(),
+                        source,
+                    )
+                {
+                    let endpoints: Vec<_> = caushell_query::NetworkEndpointQuery::for_execution_units(
+                        staged.graph(),
+                        std::slice::from_ref(source),
+                        sequence,
+                    )
+                    .into_iter()
+                    .filter(|endpoint| StateResourceSelector::RequestEndpoints.includes(endpoint.usage))
+                    .collect();
+                    if !endpoints.is_empty()
+                        && endpoints.iter().all(|endpoint| endpoint.has_numeric_http_loopback_scope())
+                    {
+                        ctx.add_evidence(Evidence {
+                            rule_id: rule,
+                            summary: "direct HTTP request endpoints are confined to loopback".into(),
+                            kind: EvidenceKind::StaticLoopbackScope {
+                                node_id: source.0.clone(),
+                                endpoints: endpoints.iter().map(|endpoint| endpoint.description().into()).collect(),
+                            },
+                        });
+                        if action != caushell_types::RuleAction::Deny {
+                            continue;
+                        }
+                    }
+                }
                 let mut proof = ResourceAuthorizationEvidence {
                     node_id: source.0.clone(),
                     operation: *state,
@@ -141,14 +176,10 @@ impl SessionAnalysisPass for StateOperationGuardPass {
                     }),
                     kind: EvidenceKind::ResourceAuthorization(proof),
                 });
-                if !authorized
-                    || ctx.policy().rule_policy.action_for(rule) == caushell_types::RuleAction::Deny
-                {
+                if !authorized || action == caushell_types::RuleAction::Deny {
                     ctx.add_finding(rule, reason.clone());
                 }
-                if let Some(decision) =
-                    decision_for_rule_action(ctx.policy().rule_policy.action_for(rule))
-                {
+                if let Some(decision) = decision_for_rule_action(action) {
                     if !authorized || decision == caushell_types::Decision::Deny {
                         ctx.propose_decision(self.name(), rule, decision, reason);
                     }

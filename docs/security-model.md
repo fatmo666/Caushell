@@ -242,6 +242,15 @@ prerequisites. Curl requires current proxy-environment observations; redirects,
 request-target/header overrides and alternate transports do not gain permission
 from the original endpoint. These declarations describe scope, not authorization.
 
+State operations with a declared direct HTTP route can use the ordinary
+loopback policy when all request endpoints are numeric loopback addresses,
+the owning execution scope is known, and redirects, alternate transports,
+proxy variables, and routing configuration cannot change the route. HTTP
+headers still constrain the separate managed-resource proof. Managed
+executor checks continue to require their own authorization, including
+when a configured authority has no valid snapshot or restored history
+does not establish the original executor mode.
+
 Resource authorization removes only the covered state-operation approval.
 Explicit policy denials, other guards and the non-Shell script approval floor
 remain independent. Single-call approval does not create a resource grant.

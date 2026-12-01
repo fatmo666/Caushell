@@ -795,6 +795,10 @@ impl<'a> ExecutionSemanticsRef<'a> {
     pub fn state_operations(&self) -> &[caushell_types::StateOperation] {
         &self.semantics.state_operations
     }
+    pub fn direct_http_route_candidate(&self) -> bool {
+        self.semantics.direct_http_route_candidate
+    }
+
     pub fn shell_job_operations(&self) -> &[caushell_types::ShellJobOperationKind] {
         &self.semantics.shell_job_operations
     }

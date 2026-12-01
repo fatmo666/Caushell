@@ -3333,7 +3333,9 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
     }
     let surface = normalize_effect_surface(kind, raw.surface)?;
     let repository_operation = normalize_repository_operation(kind, raw.repository_operation)?;
-    if (!raw.resource_unless_modifiers.is_empty() || !raw.resource_environment_absent.is_empty())
+    if (!raw.resource_unless_modifiers.is_empty()
+        || !raw.resource_environment_absent.is_empty()
+        || raw.direct_loopback_unless_modifiers.is_some())
         && raw
             .state_operation
             .is_none_or(|operation| operation.resource.is_none())
@@ -3343,6 +3345,14 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
         ));
     }
     if let Some(operation) = &raw.state_operation {
+        if raw.direct_loopback_unless_modifiers.is_some()
+            && (operation.operation != caushell_types::StateOperationKind::Mutate
+                || operation.resource != Some(caushell_types::StateResourceSelector::RequestEndpoints))
+        {
+            return Err(NormalizeError::InvalidStateOperation(
+                "direct HTTP loopback policy requires a request-endpoint mutation".into(),
+            ));
+        }
         if operation.resource.is_some()
             && operation.domain != caushell_types::StateOperationDomain::RemoteResource
         {
@@ -3420,6 +3430,7 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
         resource_namespace: raw.resource_namespace,
         resource_unless_modifiers: raw.resource_unless_modifiers,
         resource_environment_absent: raw.resource_environment_absent,
+        direct_loopback_unless_modifiers: raw.direct_loopback_unless_modifiers,
         runtime_input_binding: raw.runtime_input_binding,
         input_scope: raw.input_scope,
         path_list: raw.path_list,
@@ -3476,7 +3487,9 @@ fn validate_effect_input_contracts(
     let modifier_slots = slots(modifiers.iter().flat_map(|m| &m.parameters));
     let validate = |effects: &[Effect], available: &BTreeSet<String>| {
         for effect in effects {
-            for name in &effect.resource_unless_modifiers {
+            for name in effect.resource_unless_modifiers.iter().chain(
+                effect.direct_loopback_unless_modifiers.iter().flatten(),
+            ) {
                 if !modifiers.iter().any(|m| m.id.as_str() == name) {
                     return Err(NormalizeError::InvalidStateOperation(format!(
                         "undeclared resource prerequisite modifier {name:?}"
@@ -4665,6 +4678,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,
@@ -4720,6 +4734,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,
@@ -4875,6 +4890,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,
@@ -5007,6 +5023,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,
@@ -5214,6 +5231,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,
@@ -5391,6 +5409,7 @@ mod tests {
                     resource_namespace: None,
                     resource_unless_modifiers: Vec::new(),
                     resource_environment_absent: Vec::new(),
+                    direct_loopback_unless_modifiers: None,
                     runtime_input_binding: None,
                     input_scope: None,
                     path_list: None,

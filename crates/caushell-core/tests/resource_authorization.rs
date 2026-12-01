@@ -148,6 +148,36 @@ fn proof(response: &CheckResponse) -> &ResourceAuthorizationEvidence {
 }
 
 #[test]
+fn direct_loopback_does_not_supply_a_resource_grant_or_override_deny() {
+    let command = format!("curl -q --header 'X-Example: fixture' --data fixture {ENDPOINT}");
+    let mut ordinary = ShellQueryCore::new();
+    let result = ordinary.check(request(1, &command));
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    assert!(result.decision_trace.evidence.iter().any(|e| {
+        matches!(e.kind, EvidenceKind::StaticLoopbackScope { .. })
+    }));
+
+    let registry = Arc::new(ManagedResourceRegistry::default());
+    let registration = register(&registry, "results", ENDPOINT);
+    let _grant = registry
+        .grant(permission(&registration, "exact-result"), Duration::from_secs(60))
+        .unwrap();
+    let mut managed = TestCore::new(&registry);
+    managed.set_resource_authority(registry.clone());
+    let result = managed.check(request(1, &command));
+    assert_eq!(result.decision, Decision::NeedApproval);
+    assert!(!proof(&result).authorized);
+
+    let mut policy = PolicyConfig::default();
+    policy.rule_policy.rules.insert(
+        RuleId::StateMutation,
+        RulePolicyEntry::new(RuleAction::Deny),
+    );
+    ordinary.replace_policy(policy);
+    assert_eq!(ordinary.check(request(2, &command)).decision, Decision::Deny);
+}
+
+#[test]
 fn facts_do_not_authorize_and_grants_require_an_exact_live_instance() {
     let registry = Arc::new(ManagedResourceRegistry::default());
     let mut core = TestCore::new(&registry);
