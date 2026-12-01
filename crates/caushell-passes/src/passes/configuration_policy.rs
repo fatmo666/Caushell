@@ -1,9 +1,10 @@
 use std::path::{Component, Path};
 
-use caushell_runner::RunnerContext;
+use caushell_profile::{ExecutionEnvironment, ImplicitConfigSource};
+use caushell_runner::{ExecutionAccountHome, RunnerContext};
 use caushell_types::{
-    DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemObservation, PathResolution,
-    PathTargetAccess, RuleId, SemanticResolution, ToolConfigInputEvidence,
+    DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemEntry, FilesystemObservation,
+    PathResolution, PathTargetAccess, RuleId, SemanticResolution, ToolConfigInputEvidence,
     ToolConfigInputStatus,
 };
 
@@ -77,6 +78,79 @@ impl ConfigurationBoundary {
             writable,
         })
     }
+}
+
+/// Resolve the first selected default directory. A present directory selector
+/// stays selected even when its configuration directory does not exist.
+pub(super) fn observe_stock_initialization(
+    ctx: &RunnerContext,
+    environment: &ExecutionEnvironment,
+    sources: &[ImplicitConfigSource],
+    node_id: &str,
+    command: &str,
+    input_id: &str,
+) -> Option<ToolConfigInputEvidence> {
+    let view = ctx.filesystem_view();
+    let account_home = || match view.execution_account_home() {
+        ExecutionAccountHome::Present(home) => Some(home),
+        _ => None,
+    };
+    let (index, source, home, suffix) = match sources {
+        [ImplicitConfigSource::AccountHome { suffix }] => {
+            (0, "account_home".into(), account_home()?, suffix)
+        }
+        [
+            ImplicitConfigSource::EnvironmentDirectory { name, suffix, .. },
+            ImplicitConfigSource::AccountHome { suffix: fallback },
+        ] => {
+            let observed = ctx.request().shell_state_before.environment.iter()
+                .find(|entry| entry.name == *name)?;
+            if environment.observation(name) != *observed {
+                return None;
+            }
+            match environment.scalar(name).ok()? {
+                Some(home) => (0, format!("execution_environment:{name}"), home.into(), suffix),
+                None => (1, "account_home".into(), account_home()?, fallback),
+            }
+        }
+        _ => return None,
+    };
+    if ctx.request().home.as_deref() != Some(home.as_str()) || !clean_absolute(&home) {
+        return None;
+    }
+    let spelling = Path::new(&home).join(suffix);
+    let spelling = spelling.to_str()?;
+    let mut namespace = NamespaceResolver::new(view);
+    let location = ConfigurationBoundary::new(ctx, &mut namespace)?
+        .resolve(&mut namespace, spelling)?;
+    if location.writable
+        || location.resolved != spelling
+        || !location.observations.iter().any(|o| {
+            o.path == home
+                && matches!(o.entry, FilesystemEntry::Directory | FilesystemEntry::Missing)
+        })
+        || !location.observations.iter().any(|o| {
+            o.path == spelling && o.entry == FilesystemEntry::Missing
+        })
+        || location.observations.iter().any(|o| {
+            Path::new(spelling).starts_with(&o.path)
+                && matches!(o.entry, FilesystemEntry::Symlink { .. })
+        })
+    {
+        return None;
+    }
+    Some(ToolConfigInputEvidence {
+        node_id: node_id.into(),
+        command: command.into(),
+        input_id: input_id.into(),
+        source_index: index,
+        source,
+        path: Some(spelling.into()),
+        resolved_path: Some(location.resolved),
+        status: ToolConfigInputStatus::ProtectedLocation,
+        observations: location.observations,
+        detail: "stock initialization at a protected, observed missing default directory".into(),
+    })
 }
 
 /// Record the boundary for every reached native configuration file. A

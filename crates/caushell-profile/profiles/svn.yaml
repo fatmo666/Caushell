@@ -9,7 +9,9 @@ opaque_on_unresolved: true
 
 implicit_config_files:
   - id: default_config
-    sources: [{kind: account_home, suffix: .subversion}]
+    sources:
+      - {kind: environment_directory, name: HOME, suffix: .subversion}
+      - {kind: account_home, suffix: .subversion}
     protected_account_defaults:
       kind: stock_initialization
       form: local_status
@@ -58,5 +60,5 @@ extensions:
     - https://github.com/apache/subversion/blob/1.14.x/subversion/libsvn_subr/config_file.c
     - https://github.com/apache/subversion/blob/1.14.x/subversion/svn/status-cmd.c
   caushell.profile/known_limitations:
-    - The default user configuration directory depends on the native environment and account; the profile does not infer that path from the guard process.
+    - The implicit configuration directory uses the invocation's HOME when present and the account home only when HOME is absent. The stock initialization rule requires a protected, observed missing directory.
     - Remote status, URLs, peg revisions, additional targets and other subcommands remain unresolved. No complete stream or working-copy metadata proof is supplied.
