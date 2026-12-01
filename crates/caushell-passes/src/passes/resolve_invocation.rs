@@ -82,7 +82,9 @@ impl SessionTransformPass for ResolveInvocationPass {
         }
         let mut candidate = base;
         self.run_once(session, &mut candidate, &mut observed);
-        if super::observed_native_inputs::accept(session, &mut candidate, &mut observed) {
+        if super::observed_native_inputs::accept(
+            session, &mut candidate, &mut observed, &self.registry,
+        ) {
             for proof in observed.effect_proofs {
                 super::observed_native_inputs::emit_proof(&mut candidate, proof);
             }
@@ -3281,7 +3283,6 @@ fn materialize_pathname_fields(
     // A directory-only glob requires evidence about directory membership,
     // including symlinks followed by a trailing slash.
     let process_parent_proved = entry.origin_kind == ExecutionUnitOriginKind::ProcessSubstitutionBody
-        && entry.bindings.pathname_options().is_none()
         && resolved.projection.args.iter().all(|arg| {
             match caushell_profile::PathnamePattern::from_argument(arg, entry.shell_kind) {
                 Ok(Some(pattern)) => !pattern.absolute && pattern.components.len() == 2
@@ -3348,6 +3349,31 @@ fn materialize_pathname_fields(
     } else {
         None
     };
+    // An observed option frame may produce exact argv rather than an effect
+    // envelope. Under the read-only process-scope proof it may still only
+    // refine a read-only invocation.
+    let exact_read_only = if process_parent_proved && envelope.is_none() {
+        if !proofs.iter().all(|proof| proof.complete) {
+            return;
+        }
+        let mut bindings = entry.bindings.clone();
+        bindings.set_pathname_fields(proofs.clone());
+        let candidate = resolve_invocation_artifact_with_bindings(
+            registry, source_command, runtime_context.clone(), &bindings,
+        );
+        let ResolveInvocationArtifactResult::Resolved(candidate) = candidate else {
+            return;
+        };
+        if candidate.bound.operation_semantics_unresolved
+            || !candidate.bound.residuals.is_empty()
+            || !candidate.bound.effects.iter().all(super::symbolic_native_inputs::read_effect)
+        {
+            return;
+        }
+        Some(candidate)
+    } else {
+        None
+    };
     if envelope.is_some() {
         for proof in &mut proofs {
             proof.exact_fields_required = false;
@@ -3358,7 +3384,7 @@ fn materialize_pathname_fields(
         ctx.add_evidence(super::pathname_fields::evidence(proof.clone()));
     }
     entry.bindings.set_pathname_fields(proofs);
-    entry.result = match envelope {
+    entry.result = match envelope.or(exact_read_only) {
         Some(resolved) => ResolveInvocationArtifactResult::Resolved(resolved),
         None => resolve_invocation_artifact_with_bindings(
             registry, source_command, runtime_context, &entry.bindings,
