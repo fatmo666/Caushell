@@ -3328,6 +3328,9 @@ fn materialize_pathname_fields(
     if proofs.is_empty() {
         return;
     }
+    if entry.origin_kind == ExecutionUnitOriginKind::TopLevel {
+        super::pathname_fields::retain_observed_literal_operands(registry, resolved, &mut proofs);
+    }
     let envelope = if (entry.origin_kind == ExecutionUnitOriginKind::TopLevel || process_parent_proved)
         && proofs.iter().all(|proof| {
             proof.unmatched_literal.is_some() || proof.single_match_bound.is_some()

@@ -654,6 +654,49 @@ fn no_reachable_parent_uses_shell_options_with_unknown_collation() {
 }
 
 #[test]
+fn observed_zero_match_retains_only_paths_already_bound_as_operands() {
+    for (command, exact) in [
+        ("wc -c -- report*.fixture", true),
+        ("rename 's/^image/photo/' image*", true),
+        ("find *", false),
+    ] {
+        let mut input = request(command);
+        let pathname = input.shell_state_before.pathname.as_mut().unwrap();
+        pathname.lc_all = ShellEnvironmentValue::Absent;
+        pathname.lc_ctype = ShellEnvironmentValue::Present {
+            value: "C.UTF-8".into(),
+        };
+        let response = check(input, Files::new(&["ordinary"]));
+        let proof = proofs(&response)[0];
+        assert_eq!(proof.complete, exact, "{command}: {proof:?}");
+        if exact {
+            assert_eq!(proof.fields, [proof.source_word.as_str()]);
+            assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+        } else {
+            assert_eq!(response.decision, Decision::NeedApproval);
+        }
+    }
+}
+
+#[test]
+fn pathname_operand_fallback_requires_the_observed_literal_layout() {
+    for (enabled_nullglob, names) in [
+        (true, &["ordinary"][..]),
+        (false, &["report1.fixture", "report2.fixture"][..]),
+    ] {
+        let mut input = request("wc -c -- report*.fixture");
+        let pathname = input.shell_state_before.pathname.as_mut().unwrap();
+        pathname.lc_all = ShellEnvironmentValue::Absent;
+        pathname.lc_ctype = ShellEnvironmentValue::Present {
+            value: "C.UTF-8".into(),
+        };
+        pathname.nullglob = enabled_nullglob;
+        let response = check(input, Files::new(names));
+        assert!(!proofs(&response)[0].complete);
+    }
+}
+
+#[test]
 fn unknown_collation_keeps_only_small_match_bounds_with_checked_effects() {
     for (command, names, expected) in [
         ("chmod u+w ./entry-*.txt", &["other"][..], Decision::Allow),
