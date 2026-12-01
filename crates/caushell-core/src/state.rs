@@ -55,6 +55,7 @@ pub struct SessionState {
     graph: SessionGraph,
     summary: SessionSummary,
     approval_state: caushell_types::SessionApprovalState,
+    unclassified_executor_history: bool,
 }
 
 impl SessionState {
@@ -67,7 +68,18 @@ impl SessionState {
             graph: SessionGraph::from_snapshot(snapshot.graph)?,
             summary: snapshot.summary,
             approval_state: snapshot.approval_state,
+            unclassified_executor_history: false,
         })
+    }
+
+    /// Stored frame bindings do not record whether their owner used resource
+    /// authority. A restored frame must not be silently treated as ordinary.
+    pub(crate) fn mark_restored_executor_history(&mut self) {
+        self.unclassified_executor_history = self.summary.execution_frame_executor().is_some();
+    }
+
+    pub(crate) fn has_unclassified_executor_history(&self) -> bool {
+        self.unclassified_executor_history
     }
 
     pub fn graph(&self) -> &SessionGraph {

@@ -93,34 +93,12 @@ fn project_execution_semantics_mutation(
         && stdout_is_proven_nonterminal(ctx, record);
     let mut semantics =
         execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_nonterminal);
-    if bound.effects.iter().any(|e| {
-        !e.resource_unless_modifiers.is_empty() || !e.resource_environment_absent.is_empty()
+    if bound.effects.iter().any(|effect| {
+        effect.direct_loopback_unless_modifiers.is_some()
+            || !effect.resource_unless_modifiers.is_empty()
+            || !effect.resource_environment_absent.is_empty()
     }) {
-        let environment = record.command().map_or_else(
-            || crate::support::ExecutionEnvironment::inherited(record.bindings()),
-            |command| crate::support::ExecutionEnvironment::for_command(record.bindings(), command),
-        );
-        semantics.state_operations.clear();
-        for effect in &bound.effects {
-            let Some(mut operation) = effect.state_operation else {
-                continue;
-            };
-            let blocked = effect.resource_unless_modifiers.iter().any(|name| bound.applied_modifiers.iter().any(|m| m.as_str() == name))
-                || effect.resource_environment_absent.iter().any(|name| {
-                    if environment.prefix_value(name).is_none() && !current_environment.iter().any(|entry| entry.name == *name) {
-                        return true;
-                    }
-                    let value = environment.value(name);
-                    !matches!(value, caushell_profile::EnvironmentValueRef::Absent)
-                        && !matches!(value, caushell_profile::EnvironmentValueRef::Present(caushell_profile::SessionValue::ExactScalar(s)) if s.is_empty())
-                });
-            if blocked {
-                operation.resource = None;
-            }
-            if !semantics.state_operations.contains(&operation) {
-                semantics.state_operations.push(operation);
-            }
-        }
+        project_state_operations(&mut semantics, bound, record.environment(), current_environment);
     }
     semantics.network_listeners = crate::support::network_listeners(record);
     Some(PendingMutation::AddExecutionSemantics {
@@ -128,6 +106,60 @@ fn project_execution_semantics_mutation(
         node_id: execution_semantics_node_id(record.source_node_id()),
         semantics,
     })
+}
+
+fn project_state_operations(
+    semantics: &mut ExecutionSemantics,
+    bound: &BoundInvocation,
+    environment: crate::support::ExecutionEnvironment<'_>,
+    current_environment: &[caushell_types::ShellEnvironmentSnapshot],
+) {
+    let loopback_eligible = !semantics.operation_semantics_unresolved
+        && !semantics.loads_startup_config
+        && !semantics.loads_project_config
+        && !semantics.loads_tool_config
+        && !semantics.loads_in_process_code;
+    let modifier_is_applied = |name: &String| {
+        bound.applied_modifiers.iter().any(|modifier| modifier.as_str() == name)
+    };
+    let mut saw_remote_mutation = false;
+    let mut remote_mutations_are_direct = true;
+    semantics.state_operations.clear();
+    for effect in &bound.effects {
+        let Some(declared_operation) = effect.state_operation else {
+            continue;
+        };
+        let mut operation = declared_operation;
+        let environment_proved = effect.resource_environment_absent.iter().all(|name| {
+            (environment.prefix_value(name).is_some()
+                || current_environment.iter().any(|entry| entry.name == *name))
+                && match environment.value(name) {
+                    caushell_profile::EnvironmentValueRef::Absent => true,
+                    caushell_profile::EnvironmentValueRef::Present(
+                        caushell_profile::SessionValue::ExactScalar(value),
+                    ) => value.is_empty(),
+                    _ => false,
+                }
+        });
+        if !environment_proved || effect.resource_unless_modifiers.iter().any(modifier_is_applied) {
+            operation.resource = None;
+        }
+        if !semantics.state_operations.contains(&operation) {
+            semantics.state_operations.push(operation);
+        }
+
+        if operation.domain == caushell_types::StateOperationDomain::RemoteResource
+            && operation.operation == caushell_types::StateOperationKind::Mutate
+        {
+            saw_remote_mutation = true;
+            remote_mutations_are_direct &= environment_proved
+                && effect.direct_loopback_unless_modifiers.as_ref().is_some_and(|modifiers| {
+                    !modifiers.iter().any(modifier_is_applied)
+                });
+        }
+    }
+    semantics.direct_http_route_candidate =
+        loopback_eligible && saw_remote_mutation && remote_mutations_are_direct;
 }
 
 fn execution_semantics_for_bound(

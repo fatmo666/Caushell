@@ -295,6 +295,9 @@ impl ShellQueryCore {
             ctx.set_module_contract_scope(scope.clone());
         }
 
+        if self.resource_authority.is_some() || session.has_unclassified_executor_history() {
+            ctx.require_resource_authority();
+        }
         if let Some(snapshot) = resource_snapshot {
             ctx.set_resource_authority(snapshot);
         }
@@ -549,7 +552,8 @@ impl ShellQueryCore {
         self.sessions.get(session_id).map(SessionState::graph)
     }
 
-    pub fn insert_session_state(&mut self, session_id: SessionId, state: SessionState) {
+    pub fn insert_session_state(&mut self, session_id: SessionId, mut state: SessionState) {
+        state.mark_restored_executor_history();
         self.sessions.insert(session_id, state);
     }
 

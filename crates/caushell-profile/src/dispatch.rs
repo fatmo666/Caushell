@@ -862,6 +862,7 @@ mod tests {
             resource_namespace: None,
             resource_unless_modifiers: Vec::new(),
             resource_environment_absent: Vec::new(),
+            direct_loopback_unless_modifiers: None,
             runtime_input_binding: None,
             input_scope: None,
             path_list: None,

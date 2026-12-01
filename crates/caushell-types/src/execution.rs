@@ -135,6 +135,10 @@ pub enum ProcessControlTargetKind {
 pub struct ExecutionSemantics {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub state_operations: Vec<StateOperation>,
+    /// The transport for remote request mutations has no unresolved override.
+    /// Endpoint scope is checked separately by the state guard.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct_http_route_candidate: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell_job_operations: Vec<ShellJobOperationKind>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -184,6 +188,7 @@ impl ExecutionSemantics {
             operation_semantics_unresolved: false,
             database_operations: Vec::new(),
             state_operations: Vec::new(),
+            direct_http_route_candidate: false,
             network_listeners: Vec::new(),
             normalized_command_name: normalized_command_name.into(),
             form_id: form_id.into(),

@@ -955,6 +955,8 @@ pub struct RawEffect {
     #[serde(default)]
     pub resource_environment_absent: Vec<String>,
     #[serde(default)]
+    pub direct_loopback_unless_modifiers: Option<Vec<String>>,
+    #[serde(default)]
     pub runtime_input_binding: Option<crate::RuntimeInputBinding>,
     #[serde(default)]
     pub input_scope: Option<crate::EndpointInputScope>,

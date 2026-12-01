@@ -1,6 +1,6 @@
 use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
 use caushell_runner::{
-    ExecutionUnitOriginKind, ExecutionUnitResolveRecord, NestedPayloadParentRef,
+    ExecutionUnitOriginKind, ExecutionUnitOriginLocator, ExecutionUnitResolveRecord, NestedPayloadParentRef,
     NestedPayloadResolution, RunnerContext,
 };
 
@@ -64,18 +64,7 @@ pub(crate) fn owner_namespace_is_proved(
             .find(|parent| parent.source_node_id == record.parent_execution_node_id)
             .or_else(|| parsed_payload_owner(ctx, record))
         else {
-            return record.origin_kind == ExecutionUnitOriginKind::FunctionExpansion
-                && record.depth == 1
-                && ctx.parsed_command().is_some_and(|parsed| {
-                    parsed.commands.iter().enumerate().any(|(index, command)| {
-                        crate::support::source_node_id_for_command(
-                            ctx.request(),
-                            parsed,
-                            index,
-                            command,
-                        ) == record.parent_execution_node_id
-                    })
-                });
+            return belongs_to_root_shell(ctx, record);
         };
         if matches!(
             record.origin_kind,
@@ -103,6 +92,48 @@ pub(crate) fn owner_namespace_is_proved(
         current = &parent.source_node_id;
     }
     false
+}
+
+/// Assignment-only roots do not resolve to an executable invocation. Match the
+/// parser's owning assignment or declaration and its exact substitution body.
+fn belongs_to_root_shell(ctx: &RunnerContext, record: &ExecutionUnitResolveRecord) -> bool {
+    use crate::support::top_level_units::TopLevelUnitKind;
+    let Some(parsed) = ctx.parsed_command().filter(|_| record.depth == 1) else {
+        return false;
+    };
+    if record.origin_kind == ExecutionUnitOriginKind::FunctionExpansion {
+        return parsed.commands.iter().enumerate().any(|(index, command)| {
+            crate::support::source_node_id_for_command(ctx.request(), parsed, index, command)
+                == record.parent_execution_node_id
+        });
+    }
+    let ExecutionUnitOriginLocator::CommandSubstitutionAssignmentValue {
+        assignment_scope_key: None,
+        assignment_index,
+        substitution_index,
+        substitution_body_text,
+        ..
+    } = &record.origin_locator
+    else {
+        return false;
+    };
+    if record.origin_kind != ExecutionUnitOriginKind::CommandSubstitutionBody {
+        return false;
+    }
+    crate::support::collect_top_level_units(parsed)
+        .into_iter()
+        .find(|unit| {
+            unit.unit_index == record.root_command_index
+                && unit.node_id(ctx.request()) == record.parent_execution_node_id
+        })
+        .and_then(|unit| match unit.kind {
+            TopLevelUnitKind::Assignment(fact) => Some(&fact.assignments),
+            TopLevelUnitKind::Declaration(fact) => Some(&fact.assignments),
+            _ => None,
+        })
+        .and_then(|assignments| assignments.get(*assignment_index))
+        .and_then(|assignment| assignment.value.command_substitutions.get(*substitution_index))
+        .is_some_and(|substitution| substitution.body_text == *substitution_body_text)
 }
 
 /// Script-file/stdin payloads have a synthetic payload container as their

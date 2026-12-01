@@ -474,6 +474,7 @@ pub enum ShellSourceCwdAnchor {
 pub struct RunnerContext {
     module_contract_scope: Option<crate::ModuleContractScope>,
     resource_authority: Option<crate::ResourceAuthoritySnapshot>,
+    resource_authority_required: bool,
     filesystem: crate::filesystem::FilesystemViewHandle,
     directory_budget: crate::DirectoryReadBudget,
     target_path_policy: Option<crate::PathExemptionPolicy>,
@@ -516,6 +517,7 @@ impl RunnerContext {
         Self {
             module_contract_scope: None,
             resource_authority: None,
+            resource_authority_required: false,
             filesystem: Default::default(),
             directory_budget: Default::default(),
             target_path_policy: None,
@@ -559,7 +561,16 @@ impl RunnerContext {
     }
 
     pub fn set_resource_authority(&mut self, authority: crate::ResourceAuthoritySnapshot) {
+        self.require_resource_authority();
         self.resource_authority = Some(authority);
+    }
+
+    pub fn require_resource_authority(&mut self) {
+        self.resource_authority_required = true;
+    }
+
+    pub fn resource_authority_required(&self) -> bool {
+        self.resource_authority_required
     }
 
     pub fn resource_authority(&self) -> Option<&crate::ResourceAuthoritySnapshot> {

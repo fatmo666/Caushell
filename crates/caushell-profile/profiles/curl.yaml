@@ -635,6 +635,9 @@ modifiers:
         state_operation: {domain: remote_resource, operation: mutate, resource: {kind: request_endpoints}}
         resource_unless_modifiers: [follow_redirects, request_headers, request_target, socket_route, explicit_transport, explicit_route_override, url_query]
         resource_environment_absent: [http_proxy, HTTP_PROXY, https_proxy, HTTPS_PROXY, all_proxy, ALL_PROXY]
+        # HTTP headers can change the resource selected at the receiving
+        # service. They do not change the peer of a direct HTTP connection.
+        direct_loopback_unless_modifiers: [follow_redirects, request_target, socket_route, explicit_transport, explicit_route_override, state_file]
         target: {kind: none}
 
   - id: implicit_post
