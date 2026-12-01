@@ -632,6 +632,30 @@ fn without_pathname_options(command: &str) -> CheckRequest {
 }
 
 #[test]
+fn unknown_collation_keeps_only_small_match_bounds_with_checked_effects() {
+    for (command, names, expected) in [
+        ("chmod u+w ./entry-*.txt", &["other"][..], Decision::Allow),
+        ("chmod u+w ./entry-*.txt", &["entry-a.txt"][..], Decision::Allow),
+        ("file *.txt", &["-fixture.txt"][..], Decision::NeedApproval),
+        ("find *", &[][..], Decision::NeedApproval),
+        ("find *-iname wanted.txt", &[][..], Decision::Allow),
+    ] {
+        let mut input = request(command);
+        let pathname = input.shell_state_before.pathname.as_mut().unwrap();
+        pathname.lc_all = ShellEnvironmentValue::Absent;
+        pathname.lc_ctype = ShellEnvironmentValue::Present { value: "C.UTF-8".into() };
+        let response = check(input, Files::new(names));
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+        let evidence = proofs(&response);
+        let [proof] = evidence.as_slice() else {
+            panic!("{command} did not reach pathname analysis: {:?}", response.reasons);
+        };
+        assert!(!proof.complete && proof.fields.is_empty(), "{proof:?}");
+        assert_eq!(proof.gap.is_none(), expected == Decision::Allow);
+    }
+}
+
+#[test]
 fn no_match_keeps_literal_targets_and_native_defaults_without_claiming_exact_argv() {
     let response = check(
         without_pathname_options("find */201111 -name '*.jpg'"),

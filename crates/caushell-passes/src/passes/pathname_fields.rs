@@ -164,6 +164,9 @@ pub(super) fn possible_pathname_effects(
                     && arg.span.end_byte == proof.end_byte
                     && arg.text == proof.source_word
             })?;
+            if profile.pathname_may_introduce_control_effect(arg) {
+                return None;
+            }
             Some(ArgumentFieldsProof {
                 span: arg.span.clone(),
                 source_word: proof.source_word.clone(),
@@ -572,24 +575,10 @@ fn expand(
                     nocase: true,
                     unicode: true,
                     skip_dots: false,
-                    option_independent: true,
+                    bounded: true,
                 },
             )?;
-            // An absent cwd or a metadata-only view can yield no paths
-            // before pathname matching begins. Require a completed read in
-            // the execution namespace before using the negative result.
-            if !proof.directory_observations.is_empty() {
-                match matches.as_slice() {
-                    [] => proof.unmatched_literal = Some(pattern.literal.clone()),
-                    [possible_match] => {
-                        proof.single_match_bound = Some(PathnameSingleMatchBound {
-                            literal: pattern.literal.clone(),
-                            possible_match: possible_match.clone(),
-                        });
-                    }
-                    _ => {}
-                }
-            }
+            retain_small_match_bound(pattern, proof, &matches);
         }
         return Err("pathname shell options are not observed".into());
     };
@@ -607,9 +596,12 @@ fn expand(
     if options.globstar && pattern.recursive_star {
         return Err("recursive pathname generation is unsupported".into());
     }
-    let unicode = c_locale(&options.lc_all, &options.lc_ctype, &options.lang)
-        .filter(|_| c_locale(&options.lc_all, &options.lc_collate, &options.lang).is_some())
-        .ok_or("pathname collation or character locale is unknown or unsupported")?;
+    let locale_gap = "pathname collation or character locale is unknown or unsupported";
+    let unicode = c_locale(&options.lc_all, &options.lc_ctype, &options.lang).ok_or(locale_gap)?;
+    let known_collation = c_locale(&options.lc_all, &options.lc_collate, &options.lang).is_some();
+    if !known_collation && !pattern.supports_option_independent_match_bound() {
+        return Err(locale_gap.into());
+    }
     let mut fields = collect_matches(
         ctx,
         pattern,
@@ -619,19 +611,45 @@ fn expand(
             nocase: options.nocaseglob,
             unicode,
             skip_dots: options.globskipdots,
-            option_independent: false,
+            bounded: !known_collation,
         },
     )?;
-    if fields.is_empty() {
-        if options.failglob {
-            proof.exact_fields_required = true;
-            return Err("pathname expansion has no matches with failglob enabled".into());
-        }
-        if !options.nullglob {
-            fields.push(pattern.literal.clone());
-        }
+    if fields.is_empty() && options.failglob {
+        proof.exact_fields_required = true;
+        return Err("pathname expansion has no matches with failglob enabled".into());
+    }
+    if !known_collation {
+        // A simple pattern with at most one match does not need sorting.
+        // Audit the possible argv layouts against the native effects before
+        // using this evidence. Do not publish an exact argv here.
+        retain_small_match_bound(pattern, proof, &fields);
+        return Err(locale_gap.into());
+    }
+    if fields.is_empty() && !options.nullglob {
+        fields.push(pattern.literal.clone());
     }
     Ok(fields)
+}
+
+fn retain_small_match_bound(
+    pattern: &PathnamePattern,
+    proof: &mut PathnameFieldsEvidence,
+    matches: &[String],
+) {
+    // A missing prefix can stop the walk before any directory is observed.
+    if proof.directory_observations.is_empty() {
+        return;
+    }
+    match matches {
+        [] => proof.unmatched_literal = Some(pattern.literal.clone()),
+        [possible_match] => {
+            proof.single_match_bound = Some(PathnameSingleMatchBound {
+                literal: pattern.literal.clone(),
+                possible_match: possible_match.clone(),
+            });
+        }
+        _ => {}
+    }
 }
 
 struct Matching {
@@ -639,7 +657,7 @@ struct Matching {
     nocase: bool,
     unicode: bool,
     skip_dots: bool,
-    option_independent: bool,
+    bounded: bool,
 }
 
 fn collect_matches(
@@ -653,7 +671,7 @@ fn collect_matches(
         .as_deref()
         .ok_or("pathname shell cwd is unresolved")?;
     let mut namespace = NamespaceResolver::new(ctx.filesystem_view());
-    if matching.option_independent {
+    if matching.bounded {
         // An absolute glob can scan a directory even when the request's
         // executor cwd is fictitious. That is not an observed shell frame.
         let (cwd_resolution, observations) = namespace.resolve(cwd, PathTargetAccess::Follow);
@@ -704,7 +722,8 @@ fn collect_matches(
                 _ => return Err("pathname prefix type is unresolved".into()),
             }
             if let Some(name) = component.literal()
-                && (!matching.option_independent
+                && (!matching.bounded
+                    || !matching.nocase
                     || !name.bytes().any(|byte| byte.is_ascii_alphabetic()))
             {
                 let target = format!("{}/{name}", path.trim_end_matches('/'));
