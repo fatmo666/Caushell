@@ -1087,9 +1087,10 @@ fn resolve_invocation_with_proofs<'a>(
                     &mut bound,
                 );
             }
-            let gzip_read_mode = native_variant
-                .and(materialized_projection.invocation.args.first())
-                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, bindings));
+            let gzip_read_mode = (ordinary_native_lookup || native_variant.is_some())
+                .then(|| materialized_projection.invocation.args.first())
+                .flatten()
+                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, bindings, ordinary_native_lookup));
             crate::native_effect_envelope::close_symbolic_shell_argv(
                 profile, &materialized_projection, gzip_read_mode, &mut bound,
             );
@@ -1227,7 +1228,7 @@ fn bind_native_option_rejection<'a>(
     let proof = if bzip2_short_option_rejected(profile, &materialized.invocation, environment) {
         NativeRejection::Bzip2ShortOption
     } else {
-        native_rejection(profile, variant, ordinary_native_lookup, args.iter().map(|arg| {
+        native_rejection(profile, ordinary_native_lookup, args.iter().map(|arg| {
             if arg.implicit_input_source.is_some() {
                 return None;
             }

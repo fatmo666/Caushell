@@ -2280,6 +2280,12 @@ pub struct BoundInvocation {
 }
 
 impl BoundInvocation {
+    /// Preserve the resolver's lookup result when refining only argv effects.
+    pub fn retain_native_lookup_from(&mut self, original: &Self) {
+        self.ordinary_native_lookup =
+            self.command_name == original.command_name && original.ordinary_native_lookup;
+    }
+
     pub fn definitely_terminates_current_shell(&self) -> bool {
         !self.operation_semantics_unresolved
             && !self.conditional_shell_termination

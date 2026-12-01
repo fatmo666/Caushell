@@ -253,11 +253,14 @@ pub fn native_effect_contract_allows_parameter(
 }
 
 fn native_surface_is_direct(profile: &CommandProfile) -> bool {
+    profile.environment_inputs.is_empty() && native_controls_are_direct(profile)
+}
+
+fn native_controls_are_direct(profile: &CommandProfile) -> bool {
     profile.subcommands.is_none()
         && profile.dispatch_overrides.is_empty()
         && profile.argument_regions.is_empty()
         && profile.argument_files.is_empty()
-        && profile.environment_inputs.is_empty()
         && profile.option_environment.is_none()
         && profile.archive_extraction.is_none()
         && profile.implicit_config_files.is_empty()
@@ -376,7 +379,6 @@ fn native_rejected_first_option(
 
 pub(crate) fn native_rejection(
     profile: &CommandProfile,
-    variant: Option<&str>,
     ordinary_native_lookup: bool,
     mut argv: impl Iterator<Item = Option<String>>,
 ) -> Option<NativeRejection> {
@@ -391,29 +393,40 @@ pub(crate) fn native_rejection(
     }
 
     let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
-    if Some(contract.as_str()?) != variant || first != "-i" {
+    if !cfg!(target_os = "linux") || !ordinary_native_lookup || contract.as_bool() != Some(true) {
         return None;
     }
 
-    // GNU sed accepts the optional short -i suffix only in the same word.
-    // With no -e/-f, a dot in the first byte of the script is rejected before
-    // compilation can open any files. -E changes regex syntax only.
-    let script = argv.next()??;
-    if !script.starts_with('.') {
+    // Account for both interspersed and leading-only option scanning. Only
+    // mode switches without operands or effects may precede the script.
+    // After the script these same switches can be options or file operands.
+    // The remaining argv must be certified as operands by the caller.
+    let is_mode = |word: &str| matches!(word, "-i" | "-E" | "-r" | "--regexp-extended" | "--posix");
+    let mut words = std::iter::once(Some(first)).chain(argv).peekable();
+    let mut prefix_len = 0;
+    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
+        words.next();
+        prefix_len += 1;
+    }
+    let script = words.next()??;
+    if !crate::sed_payload::rejects_before_first_operation(&script) {
         return None;
     }
-    let prefix_len = 2 + usize::from(argv.next().flatten().as_deref() == Some("-E"));
+    prefix_len += 1;
+    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
+        words.next();
+        prefix_len += 1;
+    }
     Some(NativeRejection::PositionalScript { prefix_len })
 }
 
 /// An operand-only rejection may depend on a certified native argv producer.
 pub fn native_rejection_requires_operand_tail(
     profile: &CommandProfile,
-    variant: Option<&str>,
     ordinary_native_lookup: bool,
     argv: impl Iterator<Item = Option<String>>,
 ) -> bool {
-    native_rejection(profile, variant, ordinary_native_lookup, argv).is_some_and(NativeRejection::requires_operand_tail)
+    native_rejection(profile, ordinary_native_lookup, argv).is_some_and(NativeRejection::requires_operand_tail)
 }
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
@@ -592,16 +605,28 @@ pub fn gnu_gzip_read_mode(
     profile: &CommandProfile,
     flag: &crate::ProjectedArg,
     bindings: &crate::SessionBindings,
+    ordinary_native_lookup: bool,
 ) -> Option<GnuGzipReadMode> {
     use GnuGzipReadMode::*;
+    use crate::{EnvironmentValueRef, SessionValue};
+    let no_defaults = match bindings.environment_value("GZIP") {
+        EnvironmentValueRef::Absent => true,
+        EnvironmentValueRef::Present(SessionValue::ExactScalar(value)) => value.is_empty(),
+        _ => false,
+    };
+    let attested = bindings.native_variant("gzip") == Some("gnu_modern");
     let wrapper = match profile.primary_name() {
-        "gzip" => false,
-        "gunzip" if bindings.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
+        "gzip" if cfg!(target_os = "linux") && ordinary_native_lookup && no_defaults || attested => false,
+        "gunzip" if attested && bindings.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
         _ => return None,
     };
-    if bindings.native_variant("gzip") != Some("gnu_modern")
-        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
-        || !native_surface_is_direct(profile)
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_controls_are_direct(profile)
+        || profile.environment_inputs.iter().any(|input| {
+            input.environment.name != "GZIP"
+                || input.semantic != crate::SemanticType::PlainValue
+                || input.structured_projection.is_some()
+        })
         || profile.native_variable_writes.is_some()
         || profile.modifiers.iter().any(|modifier| {
             modifier.effects.iter().any(|effect| {

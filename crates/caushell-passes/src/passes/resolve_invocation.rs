@@ -7863,7 +7863,7 @@ fn expanded_static_xargs_children(
                 let ordinary_lookup = candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
                     && entry.bindings.ordinary_native_lookup_available();
                 caushell_profile::native_rejection_requires_operand_tail(
-                    profile, variant, ordinary_lookup, argv(),
+                    profile, ordinary_lookup, argv(),
                 ) || variant.is_some_and(|variant| {
                     caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
                 })

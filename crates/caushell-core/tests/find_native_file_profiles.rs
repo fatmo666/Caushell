@@ -99,7 +99,12 @@ fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
     let result = check(pipeline, false);
-    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+    let expected = if cfg!(target_os = "linux") {
+        Decision::Allow
+    } else {
+        Decision::NeedApproval
+    };
+    assert_eq!(result.decision, expected, "{:?}", result.reasons);
 }
 
 #[test]
