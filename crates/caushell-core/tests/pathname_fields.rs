@@ -914,12 +914,10 @@ fn glob_pipeline_order_requires_direct_stdin_and_reviewed_output_mode() {
 
 #[test]
 fn read_only_process_substitution_siblings_share_the_directory_observation() {
-    let response = check(
-        without_pathname_options(
-            "comm -3 <(printf '%s\\n' */ | sed 's|/.*||' | sort) <(find */ -type d -name example | cut -d/ -f1 | uniq)",
-        ),
-        Files::new(&["ordinary"]),
-    );
+    let command = "comm -3 <(printf '%s\\n' */ | sed 's|/.*||' | sort) <(find */ -type d -name example | cut -d/ -f1 | uniq)";
+    let observed = check(request(command), Files::new(&["ordinary"]));
+    assert_eq!(observed.decision, Decision::Allow, "{:?}", observed.reasons);
+    let response = check(without_pathname_options(command), Files::new(&["ordinary"]));
     assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
     assert!(proofs(&response).iter().any(|proof| {
         proof.unmatched_literal.as_deref() == Some("*/") && !proof.complete && proof.gap.is_none()
@@ -938,8 +936,10 @@ fn directory_glob_keeps_the_gap_for_unproved_process_substitution_effects() {
         "comm -3 >(cat) <(find */ -type d -name example)",
         "comm -3 <(cat <(printf '%s\\n' ordinary)) <(find */ -type d -name example)",
     ] {
-        let response = check(without_pathname_options(command), Files::new(&["ordinary"]));
-        assert_ne!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+        for proposal in [request(command), without_pathname_options(command)] {
+            let response = check(proposal, Files::new(&["ordinary"]));
+            assert_ne!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+        }
     }
     let mut files = Files::new(&["ordinary"]);
     files.changed = true;

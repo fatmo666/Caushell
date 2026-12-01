@@ -81,12 +81,20 @@ fn direct_stdin(output: &StdoutRecordsEvidence) -> Option<String> {
     String::from_utf8(records.iter().flat_map(|record| record.bytes.iter().copied()).collect()).ok()
 }
 
-// A limited producer observation may refine argv only when the original
-// dispatch's effects are already closed and read-only.
+// A symbolic dispatch needs a profile-wide read envelope. When the complete
+// output and resulting argv are revalidated, the selected form can prove its
+// own effects instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchReadProof {
+    Symbolic,
+    RevalidatedArgv,
+}
+
 fn has_closed_read_only_dispatch(
     ctx: &RunnerContext,
     registry: &caushell_profile::ProfileRegistry,
     consumer: &NodeId,
+    proof: DispatchReadProof,
 ) -> bool {
     let records = ctx.execution_unit_resolve_records();
     let mut children = records.iter().filter(|record| {
@@ -103,11 +111,12 @@ fn has_closed_read_only_dispatch(
             && !records.iter().any(|record| record.parent_execution_node_id == child.source_node_id)
             && registry.lookup(&resolved.normalized_command_name).profile.is_some_and(|profile| {
                 profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
-                    && caushell_profile::native_effect_contract_is_closed_in_domain(
-                        profile,
-                        caushell_types::NativeArgvEffectEnvelope::ContentRead,
-                        child.bindings.command_lookup_domain(),
-                    )
+                    && (proof == DispatchReadProof::RevalidatedArgv
+                        || caushell_profile::native_effect_contract_is_closed_in_domain(
+                            profile,
+                            caushell_types::NativeArgvEffectEnvelope::ContentRead,
+                            child.bindings.command_lookup_domain(),
+                        ))
             })
     })
 }
@@ -259,7 +268,9 @@ pub(super) fn prepare(
         let mut empty_nul_path_snapshot = false;
         if output.complete
             && let Some(gap) = limited_dispatch_gap
-            && !has_closed_read_only_dispatch(ctx, registry, consumer.source_node_id())
+            && !has_closed_read_only_dispatch(
+                ctx, registry, consumer.source_node_id(), DispatchReadProof::Symbolic,
+            )
         {
             // A missing start still leaves the direct NUL path contract.
             // Retain the input gap and let the separate effect audit check
@@ -404,6 +415,7 @@ pub(super) fn accept(
     session: SessionView<'_>,
     ctx: &mut RunnerContext,
     input: &mut ObservedInputs,
+    registry: &ProfileRegistry,
 ) -> bool {
     if input.decoded.is_empty()
         || input.decoded.len() != input.inputs.len()
@@ -423,25 +435,40 @@ pub(super) fn accept(
     ObserveStdoutRecordsPass.run(session, ctx);
     let mut accepted = true;
     for (node, decoded) in &mut input.decoded {
-        let expected = input.inputs.get(node).map(|i| &i.records);
+        let observed = input.inputs.get(node);
+        let expected = observed.map(|i| &i.records);
         let current = expected.and_then(|expected| {
             ctx.evidence.iter().find_map(|e| match &e.kind {
                 EvidenceKind::StdoutRecords(p) if p.node_id == expected.node_id => Some(p),
                 _ => None,
             })
         });
-        if expected.is_none() || current != expected {
+        let gap = if expected.is_none() || current != expected {
+            Some(format!(
+                "producer input revalidation failed: {}",
+                current
+                    .and_then(|p| p.gap.as_deref())
+                    .unwrap_or("observation identity or content changed")
+            ))
+        } else if observed.is_some_and(|input| {
+            input.direct_stdin.is_none()
+                && input.records.encoding == Some(caushell_types::StreamRecordEncoding::Lines)
+                && !input.records.records.is_empty()
+        }) && !has_closed_read_only_dispatch(ctx, registry, node, DispatchReadProof::RevalidatedArgv)
+        {
+            // Unambiguous spellings in an observed set can refine read-only
+            // dispatch, but cannot close the effects of a mutating dispatch.
+            Some("line-delimited path observations do not close mutating dispatch effects".into())
+        } else {
+            None
+        };
+        if let Some(gap) = gap {
             accepted = false;
             decoded.complete = false;
             decoded.rejected_candidate_encoding = expected
                 .filter(|output| output.complete && !output.records.is_empty())
                 .and_then(|output| output.encoding);
-            decoded.gap = Some(format!(
-                "producer input revalidation failed: {}",
-                current
-                    .and_then(|p| p.gap.as_deref())
-                    .unwrap_or("observation identity or content changed")
-            ));
+            decoded.gap = Some(gap);
         }
     }
     accepted
