@@ -311,6 +311,7 @@ pub enum SelectorPredicate {
     InteractiveSession,
     HasSubcommandPath(Vec<String>),
     HasRuntimeFeature(RuntimeFeature),
+    HasOrdinaryNativeLookup,
     HasNativeVariant(String),
 }
 
@@ -2244,7 +2245,7 @@ pub struct BoundInvocation {
     /// Retained after form selection for command-independent stream projection.
     pub stream_contract: Option<StreamContract>,
     pub stdout_growth: Option<StreamGrowthContract>,
-    pub(crate) gnu_find_identity_verified: bool,
+    pub(crate) ordinary_native_lookup: bool,
     pub(crate) find_name_glob_output: Option<crate::find_name_glob::FindNameGlobOutput>,
     /// Whole-argv accounting for extent guarantees, not a global risk policy.
     pub stdout_growth_complete: bool,
@@ -2279,6 +2280,12 @@ pub struct BoundInvocation {
 }
 
 impl BoundInvocation {
+    /// Preserve the resolver's lookup result when refining only argv effects.
+    pub fn retain_native_lookup_from(&mut self, original: &Self) {
+        self.ordinary_native_lookup =
+            self.command_name == original.command_name && original.ordinary_native_lookup;
+    }
+
     pub fn definitely_terminates_current_shell(&self) -> bool {
         !self.operation_semantics_unresolved
             && !self.conditional_shell_termination
@@ -2325,7 +2332,7 @@ impl BoundInvocation {
             form_id,
             stream_contract: None,
             stdout_growth: None,
-            gnu_find_identity_verified: false,
+            ordinary_native_lookup: false,
             find_name_glob_output: None,
             stdout_growth_complete: false,
             stdout_records: None,

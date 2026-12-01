@@ -66,7 +66,7 @@ modifiers:
 
 extensions:
   caushell.profile/native_rejected_first_long_option:
-    variant: gnu_coreutils_9_1
-    option: --summary
+    # Native options left to the ordinary binder, including abbreviations.
+    additional_options: [--inodes]
     tail: read_only
   caushell.profile/sources: [https://github.com/coreutils/coreutils/blob/master/src/du.c]

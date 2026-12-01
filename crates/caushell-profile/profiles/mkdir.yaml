@@ -10,7 +10,7 @@ forms:
     selector:
       kind: "all"
       items:
-        - {kind: has_native_variant, variant: gnu_coreutils_9_1}
+        - {kind: has_ordinary_native_lookup}
         - {kind: no_arguments}
     stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
   - id: "show_help"

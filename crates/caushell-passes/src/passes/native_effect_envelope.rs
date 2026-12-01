@@ -32,6 +32,9 @@ pub(super) fn refine(
     let Some(profile) = registry.lookup(&name).profile else {
         return;
     };
+    let ordinary_native_lookup = matches!(result,
+        ResolveInvocationArtifactResult::Resolved(invocation)
+            if invocation.has_ordinary_native_lookup());
     let contract = profile
         .native_argv_effect_envelope
         .unwrap_or(NativeArgvEffectEnvelope::ContentRead);
@@ -67,12 +70,10 @@ pub(super) fn refine(
         && command.command_name.as_deref() == Some(profile.primary_name())
         && command.prefix_assignments.is_empty()
         && matches!(bindings.command_lookup_domain(), CommandLookupDomain::External)
-        && gnu_gzip_read_mode(profile, &argv.args[0], bindings).is_some_and(|mode| {
-            mode.is_inspection()
-                && matches!(result, ResolveInvocationArtifactResult::Resolved(r)
-                    if mode.owns_argv_gap(&r.bound)
-                        && r.bound.effects.iter().all(super::symbolic_native_inputs::read_effect))
-        });
+        && matches!(result, ResolveInvocationArtifactResult::Resolved(r)
+            if gnu_gzip_read_mode(profile, &argv.args[0], bindings, ordinary_native_lookup)
+                .is_some_and(|mode| mode.is_inspection() && mode.owns_argv_gap(&r.bound))
+                && r.bound.effects.iter().all(super::symbolic_native_inputs::read_effect));
     if !effect_profile && !gzip_inspection {
         return;
     }
@@ -341,6 +342,9 @@ pub(super) fn refine(
     let mut stdin = Effect::new(EffectKind::ConsumeStdin);
     stdin.target = EffectTarget::ImplicitInput(ImplicitInputSource::StdinData);
     bound.effects.push(stdin);
+    if let ResolveInvocationArtifactResult::Resolved(original) = result {
+        bound.retain_native_lookup_from(&original.bound);
+    }
     *result = ResolveInvocationArtifactResult::Resolved(ResolvedInvocationArtifact {
         normalized_command_name: name,
         projection,

@@ -366,6 +366,7 @@ pub enum RawSelectorExpr {
     HasRuntimeFeature {
         feature: RawRuntimeFeature,
     },
+    HasOrdinaryNativeLookup,
     HasNativeVariant {
         variant: String,
     },

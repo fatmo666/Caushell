@@ -409,7 +409,7 @@ impl SessionBindings {
         (!self.native_lookup_invalidated && same_lookup).then_some(observation)
     }
 
-    pub(crate) fn ordinary_native_lookup_available(&self) -> bool {
+    pub fn ordinary_native_lookup_available(&self) -> bool {
         !self.native_lookup_invalidated
             && match self.environment_value("PATH") {
                 EnvironmentValueRef::Unknown => !self.child_environment.overrides("PATH"),

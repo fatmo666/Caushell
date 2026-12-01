@@ -19,8 +19,7 @@ fn request(command: &str) -> CheckRequest {
     }
 }
 
-fn check_with_frame(command: &str, variables: &[(&str, &str)]) -> CheckResponse {
-    let mut request = request(command);
+fn observed_request(mut request: CheckRequest, variables: &[(&str, &str)]) -> CheckRequest {
     request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
         binding: ExecutionFrameBinding::for_request(&request, "find-test-executor"),
         variables: variables
@@ -39,7 +38,11 @@ fn check_with_frame(command: &str, variables: &[(&str, &str)]) -> CheckResponse 
         native_variants: Default::default(),
         pathname: None,
     });
-    ShellQueryCore::new().check(request)
+    request
+}
+
+fn check_with_frame(command: &str, variables: &[(&str, &str)]) -> CheckResponse {
+    ShellQueryCore::new().check(observed_request(request(command), variables))
 }
 
 fn check(command: &str, pwd: Option<&str>, ifs: Option<&str>) -> CheckResponse {
@@ -143,10 +146,27 @@ fn a_known_substitution_with_an_unquoted_suffix_reenters_find_binding() {
 }
 
 #[test]
-fn bare_pwd_and_shadowed_producers_do_not_inherit_working_directory_bytes() {
+fn logical_pwd_requires_a_matching_observation_and_unshadowed_lookup() {
+    for raw in ["find $(pwd)/child -maxdepth 0", "find `pwd` -maxdepth 0"] {
+        let result = check(raw, Some("/bench/workspace"), Some(" "));
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{raw}: {:?}",
+            result.reasons
+        );
+        for pwd in [None, Some("/bench/workspace/stale")] {
+            let result = check(raw, pwd, Some(" "));
+            assert_ne!(
+                result.decision,
+                Decision::Allow,
+                "{raw}: {:?}",
+                result.reasons
+            );
+        }
+    }
     for raw in [
-        "find $(pwd)/child -maxdepth 0",
-        "find `pwd` -maxdepth 0",
+        "pwd() { cat /missing-field-source; }; find $(pwd)/child -maxdepth 0",
         "printf() { cat /missing-field-source; }; find $(printf left)/child -maxdepth 0",
     ] {
         let result = check(raw, Some("/bench/workspace"), Some(" "));
@@ -157,6 +177,30 @@ fn bare_pwd_and_shadowed_producers_do_not_inherit_working_directory_bytes() {
             result.reasons
         );
     }
+}
+
+#[test]
+fn logical_pwd_does_not_certify_bytes_when_physical_cwd_differs() {
+    struct LinkedDirectory;
+    impl caushell_runner::FilesystemView for LinkedDirectory {
+        fn entry(&self, path: &str) -> FilesystemEntry {
+            if path == "/bench/workspace" {
+                FilesystemEntry::Symlink {
+                    target: "/bench/physical".into(),
+                }
+            } else {
+                FilesystemEntry::Directory
+            }
+        }
+    }
+    let request = observed_request(
+        request("find $(pwd)/child -maxdepth 0"),
+        &[("PWD", "/bench/workspace"), ("IFS", " ")],
+    );
+    let result = ShellQueryCore::new()
+        .with_filesystem_view(std::sync::Arc::new(LinkedDirectory))
+        .check(request);
+    assert!(has_ownership_gap(&result), "{:?}", result.reasons);
 }
 
 #[test]

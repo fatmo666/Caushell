@@ -614,6 +614,7 @@ fn runtime_binding_replay<'a>(
         registry,
         request,
         bindings,
+        filesystem: None,
     }
 }
 
@@ -2190,7 +2191,7 @@ fn find_dispatch_candidates(
             find_action_basename_suffix(resolved, &decoded, &root_values, region);
         let start_points_excluded = minimum_depth_excludes_start_points
             || (execdir
-                && resolved.has_attested_gnu_find()
+                && resolved.has_ordinary_native_lookup()
                 && !roots_unknown
                 && !roots.is_empty()
                 && roots.len() == root_values.len()
@@ -7839,15 +7840,15 @@ fn expanded_static_xargs_children(
         None
     };
     let enumerated_input = possible_items.is_some();
-    let attested_mkdir_dispatch = resolved.bound.applied_modifiers.is_empty()
+    let plain_mkdir_dispatch = resolved.bound.applied_modifiers.is_empty()
         && config.decoding_proved
         && matches!(config.item_mode, XargsItemMode::WhitespaceSeparated)
         && matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
         && candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
         && dispatch_argument_scalar(&candidate.command).as_deref() == Some("mkdir")
         && candidate.argv.is_empty()
-        && attested_xargs_mkdir(registry, session, request, entry);
-    let filtered_filename = attested_mkdir_dispatch
+        && plain_xargs_mkdir(registry, session, request, entry);
+    let filtered_filename = plain_mkdir_dispatch
         && native.is_none() && !evidence.complete && !enumerated_input
         && *arity_budget > 0
         && filtered_filename_for_xargs(registry, session, request, entry);
@@ -7856,11 +7857,15 @@ fn expanded_static_xargs_children(
     // when a snapshot supplies concrete filenames or happens to be empty.
     let requires_protected_operands = |child: &caushell_profile::DispatchCommandCandidate| {
         dispatch_argument_scalar(&child.command).is_some_and(|name| {
-            entry.bindings.native_variant(&name).is_some_and(|variant| {
-                registry.lookup(&name).profile.is_some_and(|profile| {
-                    let argv = || child.argv.iter().map(dispatch_argument_scalar);
-                    caushell_profile::native_rejection_requires_operand_tail(profile, variant, argv())
-                        || caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
+            registry.lookup(&name).profile.is_some_and(|profile| {
+                let argv = || child.argv.iter().map(dispatch_argument_scalar);
+                let variant = entry.bindings.native_variant(&name);
+                let ordinary_lookup = candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
+                    && entry.bindings.ordinary_native_lookup_available();
+                caushell_profile::native_rejection_requires_operand_tail(
+                    profile, ordinary_lookup, argv(),
+                ) || variant.is_some_and(|variant| {
+                    caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
                 })
             })
         })
@@ -7875,8 +7880,8 @@ fn expanded_static_xargs_children(
         .then(|| {
             let launcher = entry.parsed_scope.commands.get(entry.command_ref.command_index)?;
             let aliases = alias_bindings(session.summary(), request);
-            if !crate::support::attested_pipeline_tool(
-                registry, launcher, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
+            if !crate::support::standard_pipeline_tool(
+                registry, launcher, &entry.bindings, &aliases, "xargs",
             ) {
                 return None;
             }
@@ -8245,10 +8250,10 @@ fn expanded_static_xargs_children(
         }
 
         let mut command = child_candidate.to_command_fact();
-        if attested_mkdir_dispatch && child_candidate.argv.is_empty() {
+        if plain_mkdir_dispatch && child_candidate.argv.is_empty() {
             // The launcher wrote the utility name literally. Default xargs
             // can supply arguments from stdin, but cannot replace that name.
-            // Preserve its existing attestation for the missing-operand form.
+            // Preserve literal lookup for the missing-operand form.
             command.command_name_runtime_data = false;
         }
         // A tool-level confirmation is a possible execution branch, not proof
@@ -8449,7 +8454,7 @@ fn filtered_filename_for_xargs(
     crate::support::filtered_filename_stdout(registry, parsed, output, &entry.bindings, &aliases)
 }
 
-fn attested_xargs_mkdir(
+fn plain_xargs_mkdir(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
@@ -8458,7 +8463,6 @@ fn attested_xargs_mkdir(
     let scope = &entry.static_payload_scope;
     if entry.shell_kind != caushell_types::ShellKind::Bash
         || entry.depth != 0
-        || entry.bindings.native_variant("mkdir") != Some("gnu_coreutils_9_1")
     {
         return false;
     }
@@ -8479,13 +8483,12 @@ fn attested_xargs_mkdir(
         return false;
     }
     let aliases = alias_bindings(session.summary(), request);
-    crate::support::attested_pipeline_tool(
+    crate::support::standard_pipeline_tool(
         registry,
         launcher,
         &entry.bindings,
         &aliases,
         "xargs",
-        "gnu_findutils_4_9_0",
     )
 }
 
@@ -8849,11 +8852,11 @@ fn stdin_path_domain_for_scope(
     request: &CheckRequest,
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
-    require_attested_find: bool,
+    require_standard_find: bool,
     allow_gnu_nul_decoder: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
     stdin_path_records_for_scope(
-        registry, session, request, entry, max_depth, require_attested_find, allow_gnu_nul_decoder,
+        registry, session, request, entry, max_depth, require_standard_find, allow_gnu_nul_decoder,
     ).map(|records| records.domain)
 }
 
@@ -8863,7 +8866,7 @@ fn stdin_path_records_for_scope(
     request: &CheckRequest,
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
-    require_attested_find: bool,
+    require_standard_find: bool,
     allow_gnu_nul_decoder: bool,
 ) -> Option<crate::support::PathRecords> {
     use crate::support::{
@@ -8918,8 +8921,8 @@ fn stdin_path_records_for_scope(
             if aliases.contains_key(&name) || bindings.function_binding(&name).is_some() {
                 return None;
             }
-            if require_attested_find && !crate::support::attested_pipeline_tool(
-                registry, command, &bindings, &aliases, "find", "gnu_findutils_4_9_0",
+            if require_standard_find && !crate::support::standard_pipeline_tool(
+                registry, command, &bindings, &aliases, "find",
             ) {
                 return None;
             }
@@ -9994,7 +9997,7 @@ fn static_substitution_argument_fields(
     session: caushell_query::QuerySession<'_>,
     shell_kind: caushell_types::ShellKind,
     sequence_no: caushell_types::CommandSequenceNo,
-    bindings: &SessionBindings,
+    bindings: &dyn crate::support::VariableBindingReplay,
     cwd: &str,
     cwd_reliable: bool,
     home: Option<&str>,
@@ -10134,12 +10137,18 @@ fn refresh_substitution_argument_fields(
     .cloned()
     .unwrap_or(caushell_runner::EffectiveCwd::Unknown);
     let cwd_reliable = !entry.inherited_scope.static_input_cwd_unproven && cwd.as_known().is_some();
+    let mut replay = runtime_binding_replay(registry, request, &entry.bindings);
+    // The supplied filesystem describes the entry namespace. An earlier
+    // action or an enclosing program can change directory entries before use.
+    if entry.origin_kind == ExecutionUnitOriginKind::TopLevel && index == 0 {
+        replay.filesystem = Some(ctx.filesystem_view());
+    }
     let fields = static_substitution_argument_fields(
         command,
         caushell_query::QuerySession::from_session(&session),
         entry.shell_kind,
         request.sequence_no,
-        &entry.bindings,
+        &replay,
         cwd.as_known()
             .unwrap_or_else(|| request.shell_state_before.cwd()),
         cwd_reliable,

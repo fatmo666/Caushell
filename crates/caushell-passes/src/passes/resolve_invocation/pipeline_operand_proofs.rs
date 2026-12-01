@@ -7,7 +7,7 @@ use caushell_profile::{
 use caushell_types::{RuntimeArgumentDomain, ShellKind};
 
 use super::{InvocationRuntimeContext, runtime_context_for_top_level_command};
-use crate::support::{attested_pipeline_tool, stdout_route_is_plain};
+use crate::support::{standard_pipeline_tool, stdout_route_is_plain};
 
 struct FindOutput {
     roots: Vec<String>,
@@ -44,9 +44,11 @@ fn find_output(
 ) -> Option<FindOutput> {
     let producer = parsed.commands.first()?;
     let aliases = bindings.alias_bindings().map(|a| (a.name.clone(), a.clone())).collect();
-    if !attested_pipeline_tool(
-        registry, producer, bindings, &aliases, "find", "gnu_findutils_4_9_0",
-    ) || bindings.native_variant("grep") != Some("gnu_grep_3_8_c_locales")
+    if !standard_pipeline_tool(
+        registry, producer, bindings, &aliases, "find",
+    ) || bindings.environment_value("GREP_OPTIONS") != EnvironmentValueRef::Absent
+        || bindings.profile_has_alias_shadow("grep")
+        || bindings.function_binding("grep").is_some()
         || !stdout_route_is_plain(parsed, 0)
     {
         return None;
@@ -80,9 +82,9 @@ pub(super) fn xargs_operands(
         return None;
     }
     let aliases = bindings.alias_bindings().map(|a| (a.name.clone(), a.clone())).collect();
-    if !attested_pipeline_tool(
-        registry, consumer, bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
-    ) || bindings.native_variant("sed") != Some("gnu_sed_4_9")
+    if !standard_pipeline_tool(
+        registry, consumer, bindings, &aliases, "xargs",
+    )
         || !registry.lookup("sed").profile.is_some_and(|profile| {
             profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn
         })
@@ -136,7 +138,7 @@ fn loop_variable(
         return None;
     }
     let aliases = bindings.alias_bindings().map(|a| (a.name.clone(), a.clone())).collect();
-    if !attested_pipeline_tool(registry, body, bindings, &aliases, "sed", "gnu_sed_4_9")
+    if !standard_pipeline_tool(registry, body, bindings, &aliases, "sed")
         || read.command_name.as_deref() != Some("read")
         || read.command_name_runtime_data
         || aliases.contains_key("read")

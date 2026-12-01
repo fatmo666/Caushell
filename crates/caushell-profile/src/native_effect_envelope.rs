@@ -253,11 +253,14 @@ pub fn native_effect_contract_allows_parameter(
 }
 
 fn native_surface_is_direct(profile: &CommandProfile) -> bool {
+    profile.environment_inputs.is_empty() && native_controls_are_direct(profile)
+}
+
+fn native_controls_are_direct(profile: &CommandProfile) -> bool {
     profile.subcommands.is_none()
         && profile.dispatch_overrides.is_empty()
         && profile.argument_regions.is_empty()
         && profile.argument_files.is_empty()
-        && profile.environment_inputs.is_empty()
         && profile.option_environment.is_none()
         && profile.archive_extraction.is_none()
         && profile.implicit_config_files.is_empty()
@@ -345,14 +348,26 @@ pub(crate) fn bzip2_short_option_rejected(
 
 fn native_rejected_first_option(
     profile: &CommandProfile,
-    variant: &str,
+    ordinary_native_lookup: bool,
     first: &str,
 ) -> Option<NativeRejection> {
-    if !first.starts_with("--") {
+    let option = first.strip_prefix("--")?;
+    let name = option.split_once('=').map_or(option, |(name, _)| name);
+    if !ordinary_native_lookup || name.is_empty() {
         return None;
     }
+
     let contract = profile.extensions.get("caushell.profile/native_rejected_first_long_option")?;
-    if contract.get("variant")?.as_str()? != variant || contract.get("option")?.as_str()? != first {
+    // getopt_long accepts unique prefixes. Even ambiguous prefixes are left
+    // to the ordinary binder so the rejection path never erases their effects.
+    let matches_native_name = |flag: &str| {
+        flag.strip_prefix("--").is_some_and(|flag| flag.starts_with(name))
+    };
+    if profile.modifiers.iter().any(|modifier| {
+        modifier.matcher.flag_names().iter().any(|flag| matches_native_name(flag.as_str()))
+    }) || contract.get("additional_options")?.as_array()?.iter().any(|flag| {
+        flag.as_str().is_none_or(matches_native_name)
+    }) {
         return None;
     }
     match contract.get("tail")?.as_str()? {
@@ -364,7 +379,7 @@ fn native_rejected_first_option(
 
 pub(crate) fn native_rejection(
     profile: &CommandProfile,
-    variant: &str,
+    ordinary_native_lookup: bool,
     mut argv: impl Iterator<Item = Option<String>>,
 ) -> Option<NativeRejection> {
     if profile.trust.source != crate::ProfileSourceKind::BuiltIn
@@ -373,33 +388,45 @@ pub(crate) fn native_rejection(
         return None;
     }
     let first = argv.next()??;
-    if let Some(rejection) = native_rejected_first_option(profile, variant, &first) {
+    if let Some(rejection) = native_rejected_first_option(profile, ordinary_native_lookup, &first) {
         return Some(rejection);
     }
 
     let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
-    if contract.as_str()? != variant || first != "-i" {
+    if !cfg!(target_os = "linux") || !ordinary_native_lookup || contract.as_bool() != Some(true) {
         return None;
     }
 
-    // GNU sed accepts the optional short -i suffix only in the same word.
-    // With no -e/-f, a dot in the first byte of the script is rejected before
-    // compilation can open any files. -E changes regex syntax only.
-    let script = argv.next()??;
-    if !script.starts_with('.') {
+    // Account for both interspersed and leading-only option scanning. Only
+    // mode switches without operands or effects may precede the script.
+    // After the script these same switches can be options or file operands.
+    // The remaining argv must be certified as operands by the caller.
+    let is_mode = |word: &str| matches!(word, "-i" | "-E" | "-r" | "--regexp-extended" | "--posix");
+    let mut words = std::iter::once(Some(first)).chain(argv).peekable();
+    let mut prefix_len = 0;
+    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
+        words.next();
+        prefix_len += 1;
+    }
+    let script = words.next()??;
+    if !crate::sed_payload::rejects_before_first_operation(&script) {
         return None;
     }
-    let prefix_len = 2 + usize::from(argv.next().flatten().as_deref() == Some("-E"));
+    prefix_len += 1;
+    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
+        words.next();
+        prefix_len += 1;
+    }
     Some(NativeRejection::PositionalScript { prefix_len })
 }
 
 /// An operand-only rejection may depend on a certified native argv producer.
 pub fn native_rejection_requires_operand_tail(
     profile: &CommandProfile,
-    variant: &str,
+    ordinary_native_lookup: bool,
     argv: impl Iterator<Item = Option<String>>,
 ) -> bool {
-    native_rejection(profile, variant, argv).is_some_and(NativeRejection::requires_operand_tail)
+    native_rejection(profile, ordinary_native_lookup, argv).is_some_and(NativeRejection::requires_operand_tail)
 }
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
@@ -578,16 +605,28 @@ pub fn gnu_gzip_read_mode(
     profile: &CommandProfile,
     flag: &crate::ProjectedArg,
     bindings: &crate::SessionBindings,
+    ordinary_native_lookup: bool,
 ) -> Option<GnuGzipReadMode> {
     use GnuGzipReadMode::*;
+    use crate::{EnvironmentValueRef, SessionValue};
+    let no_defaults = match bindings.environment_value("GZIP") {
+        EnvironmentValueRef::Absent => true,
+        EnvironmentValueRef::Present(SessionValue::ExactScalar(value)) => value.is_empty(),
+        _ => false,
+    };
+    let attested = bindings.native_variant("gzip") == Some("gnu_modern");
     let wrapper = match profile.primary_name() {
-        "gzip" => false,
-        "gunzip" if bindings.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
+        "gzip" if cfg!(target_os = "linux") && ordinary_native_lookup && no_defaults || attested => false,
+        "gunzip" if attested && bindings.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
         _ => return None,
     };
-    if bindings.native_variant("gzip") != Some("gnu_modern")
-        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
-        || !native_surface_is_direct(profile)
+    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !native_controls_are_direct(profile)
+        || profile.environment_inputs.iter().any(|input| {
+            input.environment.name != "GZIP"
+                || input.semantic != crate::SemanticType::PlainValue
+                || input.structured_projection.is_some()
+        })
         || profile.native_variable_writes.is_some()
         || profile.modifiers.iter().any(|modifier| {
             modifier.effects.iter().any(|effect| {
@@ -629,7 +668,7 @@ pub fn gnu_gzip_read_mode(
 pub(crate) fn retain_gnu_date_query_effects(
     profile: &CommandProfile,
     materialized: &crate::MaterializedProjectedInvocation,
-    variant: Option<&str>,
+    ordinary_native_lookup: bool,
     bound: &mut crate::BoundInvocation,
 ) {
     use crate::argument_structure;
@@ -638,7 +677,7 @@ pub(crate) fn retain_gnu_date_query_effects(
         return;
     };
     let contract = NativeArgvEffectEnvelope::ContentRead.union(NativeArgvEffectEnvelope::MetadataQuery);
-    if variant != Some("gnu_coreutils_9_1")
+    if !ordinary_native_lookup
         || profile.primary_name() != "date"
         || profile.trust.source != crate::ProfileSourceKind::BuiltIn
         || !native_surface_is_direct(profile)

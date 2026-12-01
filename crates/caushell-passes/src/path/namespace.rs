@@ -24,6 +24,12 @@ pub(crate) fn unresolved(
     }
 }
 
+pub(crate) fn directory_has_physical_spelling(view: Arc<dyn FilesystemView>, path: &str) -> bool {
+    let (resolution, observations) = NamespaceResolver::new(view).resolve(path, PathTargetAccess::Follow);
+    matches!(resolution, SemanticResolution::Resolved { value } if value.concrete_path() == Some(path))
+        && observations.iter().all(|observation| observation.entry == FilesystemEntry::Directory)
+}
+
 pub(crate) struct NamespaceResolver {
     view: Arc<dyn FilesystemView>,
     cache: BTreeMap<String, FilesystemEntry>,
