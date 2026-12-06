@@ -40,6 +40,11 @@ pub enum ExecutionAccountHome {
 }
 
 pub trait FilesystemView: Send + Sync {
+    /// Identifies a live view backed by the execution filesystem.
+    fn execution_filesystem_identity(&self) -> Option<caushell_types::ExecutionFilesystemIdentity> {
+        None
+    }
+
     /// Optional operator-attested native layout on the private host boundary.
     /// No process probe is permitted; ordinary request transports supply none.
     /// A private owning-executor native inventory entry, not a command probe.

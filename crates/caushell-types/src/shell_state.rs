@@ -145,6 +145,8 @@ pub struct ShellStateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_frame: Option<crate::ExecutionFrameObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filesystem_identity: Option<crate::ExecutionFilesystemIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_startup: Option<crate::GitStartupObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathname: Option<ShellPathnameSnapshot>,
@@ -266,6 +268,7 @@ impl ShellStateSnapshot {
         Self {
             cwd: cwd.into(),
             execution_frame: None,
+            filesystem_identity: None,
             git_startup: None,
             pathname: None,
             environment: Vec::new(),
@@ -500,6 +503,7 @@ mod tests {
         let snapshot = ShellStateSnapshot {
             cwd: "/tmp/project".to_string(),
             execution_frame: None,
+            filesystem_identity: None,
             git_startup: None,
             pathname: None,
             environment: Vec::new(),

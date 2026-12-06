@@ -4,8 +4,9 @@ use std::ffi::OsString;
 use super::*;
 use caushell_runtime_security::write_private_file_atomic_new;
 use caushell_types::{
-    GitStartupObservation, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellPathnameSnapshot,
-    ShellStateKnowledge, ShellStateSnapshot, ShellValueSnapshot, ShellVariableSnapshot,
+    ExecutionFilesystemIdentity, GitStartupObservation, ShellEnvironmentSnapshot,
+    ShellEnvironmentValue, ShellPathnameSnapshot, ShellStateKnowledge, ShellStateSnapshot,
+    ShellValueSnapshot, ShellVariableSnapshot,
 };
 
 const SCRIPT: &str = include_str!("capture-first-bash.bash");
@@ -49,6 +50,8 @@ pub(crate) struct Observation {
     glob_options: BTreeMap<String, Option<bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git_startup: Option<GitStartupObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filesystem_identity: Option<ExecutionFilesystemIdentity>,
 }
 
 impl Observation {
@@ -90,6 +93,7 @@ impl Observation {
         );
         state.pathname = self.pathname();
         state.git_startup = self.git_startup.clone();
+        state.filesystem_identity = self.filesystem_identity.clone();
     }
 
     fn pathname(&self) -> Option<ShellPathnameSnapshot> {
@@ -349,6 +353,7 @@ fn parse_capture(
         shell_variables,
         glob_options,
         git_startup,
+        filesystem_identity: None,
     })
 }
 
@@ -383,9 +388,10 @@ pub(crate) fn capture(mut args: impl Iterator<Item = String>) -> Result<(), Hook
     let Some(child_environment) = collect_environment(env::vars_os()) else {
         return Ok(());
     };
-    let Some(observation) = parse_capture(session, pid, start, &bytes, child_environment) else {
+    let Some(mut observation) = parse_capture(session, pid, start, &bytes, child_environment) else {
         return Ok(());
     };
+    observation.filesystem_identity = ExecutionFilesystemIdentity::current_process();
     match write_private_file_atomic_new(&path, serde_json::to_vec(&observation)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -431,6 +437,7 @@ mod tests {
             shell_variables: BTreeMap::new(),
             glob_options: BTreeMap::new(),
             git_startup: None,
+            filesystem_identity: None,
         };
         let mut state = ShellStateSnapshot::new("/workspace");
         observation.apply(&mut state);

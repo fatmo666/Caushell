@@ -4,6 +4,10 @@ use caushell_types::FilesystemEntry;
 pub struct LocalFilesystem;
 
 impl FilesystemView for LocalFilesystem {
+    fn execution_filesystem_identity(&self) -> Option<caushell_types::ExecutionFilesystemIdentity> {
+        caushell_types::ExecutionFilesystemIdentity::current_process()
+    }
+
     fn runtime_file(&self, path: &str) -> caushell_types::RuntimeFileObservation {
         crate::runtime_file::read(path)
     }

@@ -17,7 +17,8 @@ pub use evidence::{NonShellScriptExecutionEvidence, ShellArgumentFieldsEvidence}
 pub use evidence::{ArchiveMemberEvidence, ArchiveMembersEvidence};
 mod file_content;
 pub use file_content::{
-    FileContentIdentity, FileContentObservation, FileContentSource, FileContentStatus,
+    ExecutionFilesystemIdentity, FileContentIdentity, FileContentObservation, FileContentSource,
+    FileContentStatus,
 };
 mod execution;
 mod execution_frame;

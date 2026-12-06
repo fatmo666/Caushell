@@ -793,6 +793,14 @@ pub(super) fn refresh(
             && entry.bindings.native_variant(spelling) == Some(layout.variant.as_str()))
         .then_some(layout)
     });
+    let at_current_entry = native_layout.is_some()
+        || request
+            .shell_state_before
+            .filesystem_identity
+            .as_ref()
+            .is_some_and(|observed| {
+                filesystem.execution_filesystem_identity().as_ref() == Some(observed)
+            });
     let count = ctx
         .evidence
         .iter()
@@ -817,11 +825,8 @@ pub(super) fn refresh(
                 &observations,
                 &cwds,
                 &context.source_scopes,
-                // The owning executor holds a snapshot at entry to this request.
-                // Retain same-action writes, including enclosing source scopes.
-                native_layout
-                    .as_ref()
-                    .map(|_| crate::support::StaticFileContent::Unobserved),
+                // Use the current entry view and apply earlier writes within this request.
+                at_current_entry.then_some(crate::support::StaticFileContent::Unobserved),
             )
         }),
         paths: vec![],
