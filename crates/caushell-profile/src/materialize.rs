@@ -747,6 +747,11 @@ impl SessionBindings {
                             .session_variables
                             .insert(variable.name.clone(), value);
                     }
+                    ShellStateKnowledge::ExportedOnly if !variable.exported => {
+                        bindings
+                            .session_variables
+                            .insert(variable.name.clone(), value);
+                    }
                     ShellStateKnowledge::ExportedOnly | ShellStateKnowledge::Unknown => {
                         if variable.exported {
                             bindings
