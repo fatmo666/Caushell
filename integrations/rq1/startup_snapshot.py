@@ -112,10 +112,10 @@ def observe_archive_defaults(kind, executable, names):
         return {}
     program = Path(executable)
     try:
-        if not all(protected_path(Path(entry)) and protected_path(Path(entry) / "tar")
-                   for entry in path_entries):
+        if program.name != "tar" or not protected_path(program):
             return {}
-        if str(program.parent) not in path_entries or program.name != "tar":
+        lookup_entries = path_entries[:path_entries.index(str(program.parent)) + 1]
+        if not all(Path(entry).is_absolute() for entry in lookup_entries):
             return {}
         if not program.is_file() or not os.access(program, os.X_OK):
             return {}
@@ -137,7 +137,7 @@ def observe_archive_defaults(kind, executable, names):
     )
     if result.stderr or default is None:
         return {}
-    return {"tar": {"executable": str(program), "search_path": search_path, "archive": default[1]}}
+    return {"tar": {"executable": str(program), "search_path": ":".join(lookup_entries), "archive": default[1]}}
 
 
 def capture_startup(cases, image_id, requirements):
