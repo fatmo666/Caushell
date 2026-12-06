@@ -312,7 +312,7 @@ fn closed_find_dispatch(
     {
         return false;
     }
-    strictly_bound_invocation(profile, compare, &leaf.bindings).is_some_and(|strict| {
+    strictly_bound_invocation(profile, compare).is_some_and(|strict| {
         strict.effects == compare.bound.effects
             && strict.effects.iter().all(|effect| read_effect(effect) && modeled(&strict, effect, false))
     })
@@ -400,7 +400,7 @@ fn prove(
         ) {
             Some((rebound, script_slot, reference)) => (rebound, Some((script_slot, reference))),
             None => (
-                super::symbolic_native_inputs::strictly_bound_invocation(profile, invocation, &child.bindings)?,
+                super::symbolic_native_inputs::strictly_bound_invocation(profile, invocation)?,
                 None,
             ),
         };

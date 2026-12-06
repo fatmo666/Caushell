@@ -53,14 +53,12 @@ impl ResolvedInvocationArtifact {
         );
     }
 
-    /// A bounded path producer and whether every successful layout emits NUL
-    /// records. Mixed encodings require an independently verified decoder.
-    pub fn find_name_glob_record_root(&self) -> Option<(&str, bool)> {
-        let output = self.bound.find_name_glob_output.as_ref()?;
+    /// A bounded path producer whose successful layouts emit NUL records.
+    pub fn find_name_glob_record_root(&self) -> Option<&str> {
         if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
             return None;
         }
-        Some((&output.root, !output.line_stream))
+        self.bound.find_name_glob_root.as_deref()
     }
 
     /// Positive scalar contract; only explicitly declared shape inputs may
@@ -831,7 +829,7 @@ fn resolve_invocation_with_proofs<'a>(
         && bindings.pathname_options().is_some_and(|options| !options.nullglob);
     if !candidate_argv_only
         && let Some((selection, bound)) = crate::find_name_glob::bind_find_name_globs(
-            profile, original_projection, native_variant, patterns_do_not_disappear,
+            profile, original_projection, patterns_do_not_disappear,
         )
     {
         return ResolveInvocationResult::Resolved(ResolvedInvocation {
@@ -843,35 +841,7 @@ fn resolve_invocation_with_proofs<'a>(
             bound,
         });
     }
-    let directory_operand_selection = (!candidate_argv_only
-        && !materialized_projection.shell_expansion_unresolved)
-        .then(|| {
-            if let Some(variant) = native_variant.or(dispatched_variant) {
-                return crate::select_gnu_sed_directory_operands(
-                    profile, original_projection, bindings, variant,
-                );
-            }
-            // This assignment changes getopt mode without changing executable lookup.
-            if command_name != "sed"
-                || literal_executable != Some(command_name)
-                || lookup_domain != crate::CommandLookupDomain::Shell
-                || bindings.profile_has_alias_shadow(command_name)
-                || bindings.function_binding(command_name).is_some()
-                || !command.prefix_assignments.iter().all(|assignment| {
-                    assignment.name.as_str() == "POSIXLY_CORRECT"
-                })
-                || command.prefix_assignments.is_empty()
-            {
-                return None;
-            }
-            let variant = bindings.native_variant(command_name)?;
-            let child = environment.projected_bindings();
-            crate::select_gnu_sed_directory_operands(profile, original_projection, &child, variant)
-        })
-        .flatten();
-    let original_selection = if let Some(selection) = directory_operand_selection {
-        Ok(selection)
-    } else if leading_options {
+    let original_selection = if leading_options {
         crate::bind::select_invocation_with_option_scope(
             profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
         )

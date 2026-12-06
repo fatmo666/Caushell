@@ -177,18 +177,11 @@ impl ResolvedInvocationArtifact {
         {
             return None;
         }
-        // The observed variant denotes GNU grep with binary notices on stderr
-        // and no GREP_OPTIONS support. Other implementations need an explicit
-        // binary policy and known absence of injected options.
-        let modern_gnu = bindings.native_variant("grep") == Some("gnu_grep_3_5_or_newer");
-        if !modern_gnu
-            && !(modifiers
-                .iter()
-                .any(|modifier| modifier.as_str() == "as_text")
-                && matches!(
-                    bindings.environment_value("GREP_OPTIONS"),
-                    EnvironmentValueRef::Absent
-                ))
+        if !modifiers.iter().any(|modifier| modifier.as_str() == "as_text")
+            || !matches!(
+                bindings.environment_value("GREP_OPTIONS"),
+                EnvironmentValueRef::Absent
+            )
         {
             return None;
         }

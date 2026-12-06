@@ -157,12 +157,6 @@ forms:
                 item:
                   kind: any
                   items:
-                    - {kind: has_native_variant, variant: gnu_sed_directory_operand}
-                    - {kind: has_native_variant, variant: gnu_sed_directory_operand_posix_possible}
-              - kind: not
-                item:
-                  kind: any
-                  items:
                     - kind: has_modifier
                       modifier: inline_script
                     - kind: has_modifier
@@ -213,37 +207,6 @@ forms:
     payload_projections: *positional_script_transform_payload
     stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
     effects: *sed_effects
-
-  # The native binder attests an empty script, one directory-spelled
-  # operand and a remaining operand-only tail before selecting these forms.
-  - id: gnu_in_place_directory_operand
-    selector: {kind: has_native_variant, variant: gnu_sed_directory_operand}
-    parameters:
-      - &gnu_empty_script {name: script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
-      - &gnu_directory_operand {name: directory_operand, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
-      - *positional_stdin_markers
-      - *input_paths
-    stream_contract: &gnu_directory_operand_stream {stdin_mode: declared_effects, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
-    effects:
-      - &directory_operand_read {kind: read_path, path_access: content_open, target: {kind: slot, name: directory_operand}}
-      - &directory_operand_inputs_read {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
-      - &directory_operand_dash_read {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
-
-  - id: gnu_in_place_directory_operand_posix_possible
-    selector: {kind: has_native_variant, variant: gnu_sed_directory_operand_posix_possible}
-    parameters:
-      - *gnu_empty_script
-      - {name: posix_dash_e_operand, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
-      - *gnu_directory_operand
-      - *positional_stdin_markers
-      - *input_paths
-    stream_contract: *gnu_directory_operand_stream
-    effects:
-      - *directory_operand_read
-      - *directory_operand_inputs_read
-      - *directory_operand_dash_read
-      - {kind: read_path, path_access: content_open, target: &gnu_posix_dash_e {kind: slot, name: posix_dash_e_operand}}
-      - {kind: write_path, namespace_effect: regular_file_write, target: *gnu_posix_dash_e}
 
   - id: positional_script_transform_in_place
     selector:

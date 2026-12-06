@@ -7628,7 +7628,7 @@ fn expanded_native_parallel_children(
     // proven to remain argv data, keeping their arity/domain and input origin.
     if !evidence.complete {
         let domain = (delimiter == '\0' && !has_applied_modifier(&resolved.bound, "arg_file"))
-            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
+            .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
             .flatten()
             .unwrap_or(caushell_types::RuntimeArgumentDomain::Unbounded);
         let Some(symbolic) = crate::support::parallel_jobs::symbolic_job(
@@ -7891,14 +7891,11 @@ fn expanded_static_xargs_children(
         dispatch_argument_scalar(&child.command).is_some_and(|name| {
             registry.lookup(&name).profile.is_some_and(|profile| {
                 let argv = || child.argv.iter().map(dispatch_argument_scalar);
-                let variant = entry.bindings.native_variant(&name);
                 let ordinary_lookup = candidate.lookup_domain == caushell_profile::CommandLookupDomain::External
                     && entry.bindings.ordinary_native_lookup_available();
                 caushell_profile::native_rejection_requires_operand_tail(
                     profile, ordinary_lookup, argv(),
-                ) || variant.is_some_and(|variant| {
-                    caushell_profile::gnu_sed_directory_operand_prefix(profile, variant, argv()).is_some()
-                })
+                )
             })
         })
     };
@@ -7918,7 +7915,7 @@ fn expanded_static_xargs_children(
                 return None;
             }
             stdin_path_domain_for_scope(
-                registry, session, request, entry, max_nested_parse_depth, true, true,
+                registry, session, request, entry, max_nested_parse_depth, true,
             )
         })
         .flatten();
@@ -7954,10 +7951,6 @@ fn expanded_static_xargs_children(
                 } else {
                     stdin_path_records_for_scope(
                         registry, session, request, entry, max_nested_parse_depth, false,
-                        matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
-                            && insertion_index.is_none()
-                            && !config.requires_confirmation
-                            && config.eof_marker.is_none(),
                     ).map(|records| {
                         regular_file_batch = records.regular_files_only;
                         records.domain
@@ -8773,7 +8766,7 @@ fn refresh_path_list_targets(
                 })
         });
     let domain = (!evidence.complete && wants_nul)
-        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false, false))
+        .then(|| stdin_path_domain_for_scope(registry, session, request, entry, max_depth, false))
         .flatten();
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         crate::support::bind_path_list_targets(&mut resolved.bound, evidence, domain);
@@ -8885,10 +8878,9 @@ fn stdin_path_domain_for_scope(
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
     require_standard_find: bool,
-    allow_gnu_nul_decoder: bool,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
     stdin_path_records_for_scope(
-        registry, session, request, entry, max_depth, require_standard_find, allow_gnu_nul_decoder,
+        registry, session, request, entry, max_depth, require_standard_find,
     ).map(|records| records.domain)
 }
 
@@ -8899,7 +8891,6 @@ fn stdin_path_records_for_scope(
     entry: &ExpandedFrontierEntry,
     max_depth: u8,
     require_standard_find: bool,
-    allow_gnu_nul_decoder: bool,
 ) -> Option<crate::support::PathRecords> {
     use crate::support::{
         VariableBindingReplay, scope_has_prior_directory_transition, stdin_path_records,
@@ -8915,23 +8906,12 @@ fn stdin_path_records_for_scope(
     }
     let cwd = request.shell_state_before.cwd();
     let replay = runtime_binding_replay(registry, request, &scope.scope_base_bindings);
-    let attested_decoder = allow_gnu_nul_decoder
-        && scope.parsed_scope.commands.get(scope.command_index).is_some_and(|command| {
-            let mut aliases = alias_bindings(session.summary(), request);
-            for earlier in scope.parsed_scope.commands.iter().take(scope.command_index) {
-                apply_alias_command(&mut aliases, earlier, request.sequence_no);
-            }
-            crate::support::attested_pipeline_tool(
-                registry, command, &entry.bindings, &aliases, "xargs", "gnu_findutils_4_9_0",
-            )
-        });
     let records = stdin_path_records(
         &scope.parsed_scope,
         scope.command_index,
         cwd,
         request.home.as_deref(),
         usize::from(max_depth.saturating_sub(entry.depth)).min(64),
-        attested_decoder,
         |index| {
             let command = scope.parsed_scope.commands.get(index)?;
             let mut aliases = alias_bindings(session.summary(), request);
@@ -8974,9 +8954,7 @@ fn stdin_path_records_for_scope(
             }
         },
     )?;
-    (records.separator == Some(caushell_profile::StreamRecordSeparator::Nul)
-        || records.separator.is_none() && attested_decoder)
-        .then_some(records)
+    (records.separator == caushell_profile::StreamRecordSeparator::Nul).then_some(records)
 }
 
 fn static_arg_file_evidence_for_xargs_scope(

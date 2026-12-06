@@ -22,13 +22,6 @@ pub fn execution_frame_requirements<'a>(
                     .map(|(name, _)| (*name).to_owned()),
             );
         }
-        if profile.native_configuration == Some(NativeConfigurationSyntax::Pip25_3Linux) {
-            requirements.environment_names.extend(
-                crate::PIP_CONFIGURATION_ENVIRONMENT
-                    .iter()
-                    .map(|s| (*s).into()),
-            );
-        }
         if profile.native_configuration == Some(NativeConfigurationSyntax::Git) {
             requirements.environment_names.extend(
                 crate::GIT_CONFIGURATION_ENVIRONMENT

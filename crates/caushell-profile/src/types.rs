@@ -2250,7 +2250,7 @@ pub struct BoundInvocation {
     pub stream_contract: Option<StreamContract>,
     pub stdout_growth: Option<StreamGrowthContract>,
     pub(crate) ordinary_native_lookup: bool,
-    pub(crate) find_name_glob_output: Option<crate::find_name_glob::FindNameGlobOutput>,
+    pub(crate) find_name_glob_root: Option<String>,
     /// Whole-argv accounting for extent guarantees, not a global risk policy.
     pub stdout_growth_complete: bool,
     pub stdout_records: Option<StdoutRecordContract>,
@@ -2337,7 +2337,7 @@ impl BoundInvocation {
             stream_contract: None,
             stdout_growth: None,
             ordinary_native_lookup: false,
-            find_name_glob_output: None,
+            find_name_glob_root: None,
             stdout_growth_complete: false,
             stdout_records: None,
             stdout_scalar: None,
@@ -2622,7 +2622,6 @@ pub enum ConfigurationSyntax {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeConfigurationSyntax {
-    Pip25_3Linux,
     Git,
 }
 

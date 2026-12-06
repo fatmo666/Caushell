@@ -11,8 +11,6 @@ mod binding_map;
 mod brace_expansion;
 mod builtin;
 mod configuration;
-mod pip_configuration;
-pub use pip_configuration::{PIP_CONFIGURATION_ENVIRONMENT, PipConfiguration, pip_boolean};
 mod dispatch;
 mod dispatch_string;
 mod environment_inputs;
@@ -44,7 +42,6 @@ pub use native_effect_envelope::{
     GnuGzipReadMode, gnu_gzip_read_mode,
     is_info_zip_listing_profile,
     native_rejection_requires_operand_tail, NATIVE_OPTION_REJECTION_FORM,
-    gnu_sed_directory_operand_prefix, select_gnu_sed_directory_operands,
     native_effect_contract_allows_effect, native_effect_contract_allows_parameter,
     native_effect_contract_is_closed, native_effect_contract_is_closed_in_domain,
     retain_symbolic_argv_stream_contract,

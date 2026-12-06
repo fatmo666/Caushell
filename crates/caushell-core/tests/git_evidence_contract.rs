@@ -10,7 +10,6 @@ struct Files {
     links: BTreeMap<String, String>,
     repository: bool,
     unavailable: bool,
-    layout: Option<GitRuntimeLayout>,
 }
 impl Files {
     fn clean() -> Self {
@@ -36,9 +35,14 @@ fn identity(n: u64) -> FileContentIdentity {
     }
 }
 impl FilesystemView for Files {
-    fn git_runtime(&self, _: &str) -> Option<GitRuntimeLayout> {
-        self.layout.clone()
+    fn execution_filesystem_identity(&self) -> Option<ExecutionFilesystemIdentity> {
+        ExecutionFilesystemIdentity::current_process()
     }
+
+    fn regular_file_identity(&self, path: &str) -> Option<FileContentIdentity> {
+        (path == "/usr/bin/git" && self.files.contains_key(path)).then(|| identity(5))
+    }
+
     fn entry(&self, path: &str) -> FilesystemEntry {
         if self.unavailable {
             return FilesystemEntry::Unavailable {
@@ -315,81 +319,42 @@ fn unknown_configuration_retains_all_missing_inputs_and_never_means_absent() {
     );
 }
 
-#[test]
-fn default_system_layout_requires_both_current_identity_and_private_inventory() {
-    let layout = GitRuntimeLayout {
-        variant: GIT_2_39_5_VARIANT.into(),
+fn request_with_git_startup(command: &str) -> CheckRequest {
+    let mut req = request(command);
+    req.shell_state_before.variables.retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
+    req.shell_state_before = req.shell_state_before
+        .with_exact_scalar_variable("PATH", "/usr/bin", true);
+    req.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+    req.shell_state_before.git_startup = Some(GitStartupObservation {
+        executable: "/usr/bin/git".into(),
+        executable_identity: identity(5),
+        path_environment: "/usr/bin".into(),
         system_config: "/trusted/gitconfig".into(),
-        configuration_snapshot_held: true,
-    };
-    let mut req = request("git ls-files");
-    req.shell_state_before
-        .variables
-        .retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
-    let run = |req: CheckRequest, layout: Option<GitRuntimeLayout>| {
-        ShellQueryCore::new()
-            .with_filesystem_view(Arc::new(Files {
-                layout,
-                ..Files::clean()
-            }))
-            .check(req)
-    };
-    assert_eq!(
-        run(req.clone(), Some(layout.clone())).decision,
-        Decision::NeedApproval
-    );
-    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-        binding: ExecutionFrameBinding::for_request(&req, "fixture-owner"),
-        environment: vec![],
-        variables: vec![],
-        variable_values: vec![],
-        integer_variables: Default::default(),
-        pathname: None,
-        archive_defaults: Default::default(),
-        native_variants: BTreeMap::from([("git".into(), GIT_2_39_5_VARIANT.into())]),
     });
-    assert_eq!(run(req.clone(), None).decision, Decision::NeedApproval);
-    assert_eq!(
-        run(req.clone(), Some(layout.clone())).decision,
-        Decision::Allow
-    );
-    assert_eq!(
-        run(
-            req,
-            Some(GitRuntimeLayout {
-                configuration_snapshot_held: false,
-                ..layout
-            })
-        )
-        .decision,
-        Decision::NeedApproval
-    );
+    req
+}
+
+fn check_git_startup(req: CheckRequest) -> CheckResponse {
+    let mut files = Files::clean();
+    files.files.insert("/usr/bin/git".into(), String::new());
+    ShellQueryCore::new().with_filesystem_view(Arc::new(files)).check(req)
 }
 
 #[test]
-fn held_git_snapshot_does_not_override_a_write_in_the_current_action() {
-    let mut req = request("cp a .git/config; git diff -- a");
-    req.shell_state_before
-        .variables
-        .retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
-    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-        binding: ExecutionFrameBinding::for_request(&req, "fixture-owner"),
-        environment: vec![],
-        variables: vec![],
-        variable_values: vec![],
-        integer_variables: Default::default(),
-        pathname: None,
-        archive_defaults: Default::default(),
-        native_variants: BTreeMap::from([("git".into(), GIT_2_47_3_VARIANT.into())]),
-    });
-    let layout = GitRuntimeLayout {
-        variant: GIT_2_47_3_VARIANT.into(),
-        system_config: "/trusted/gitconfig".into(),
-        configuration_snapshot_held: true,
-    };
-    let r = ShellQueryCore::new()
-        .with_filesystem_view(Arc::new(Files { layout: Some(layout), ..Files::clean() }))
-        .check(req);
+fn default_system_config_uses_the_observed_startup_executable() {
+    let req = request_with_git_startup("git ls-files");
+    let r = check_git_startup(req.clone());
+    assert_eq!(r.decision, Decision::Allow, "{:?}", r.reasons);
+
+    let mut unobserved = req;
+    unobserved.shell_state_before.git_startup = None;
+    let r = check_git_startup(unobserved);
+    assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
+}
+
+#[test]
+fn startup_git_observation_does_not_override_a_write_in_the_current_action() {
+    let r = check_git_startup(request_with_git_startup("cp a .git/config; git diff -- a"));
     assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
     assert!(r.decision_trace.evidence.iter().any(|e| {
         matches!(&e.kind, EvidenceKind::ToolConfigParse(config)

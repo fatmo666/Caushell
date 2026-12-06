@@ -2,7 +2,7 @@
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
 
-fn judge(command: &str, native_grep: bool) -> CheckResponse {
+fn judge(command: &str, options_absent: bool) -> CheckResponse {
     let mut request = CheckRequest {
         session_id: SessionId::new("sed-decimal-addresses"),
         sequence_no: CommandSequenceNo(1),
@@ -17,17 +17,10 @@ fn judge(command: &str, native_grep: bool) -> CheckResponse {
             shell_runtime_capabilities: ShellRuntimeCapabilities::persistent_shell(),
         },
     };
-    if native_grep {
-        request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-            binding: ExecutionFrameBinding::for_request(&request, "owner"),
-            environment: Vec::new(),
-            pathname: None,
-            variables: Vec::new(),
-            variable_values: Vec::new(),
-            integer_variables: Default::default(),
-            archive_defaults: Default::default(),
-            native_variants: [("grep".into(), "gnu_grep_3_5_or_newer".into())].into(),
-        });
+    if options_absent {
+        request.shell_state_before = request
+            .shell_state_before
+            .with_environment_observation("GREP_OPTIONS", ShellEnvironmentValue::Absent);
     }
     ShellQueryCore::new().check(request)
 }
@@ -35,8 +28,8 @@ fn judge(command: &str, native_grep: bool) -> CheckResponse {
 #[test]
 fn decimal_records_only_change_the_print_address() {
     for command in [
-        "sed -n \"$(grep -n marker input | head -1 | cut -d: -f1),+6p\" input",
-        "sed -n \"$(grep -n marker input | cut --delimiter : --fields 1),20p\" input",
+        "sed -n \"$(grep -a -n marker input | head -1 | cut -d: -f1),+6p\" input",
+        "sed -n \"$(grep -a -n marker input | cut --delimiter : --fields 1),20p\" input",
     ] {
         let result = judge(command, true);
         assert_eq!(
@@ -58,10 +51,10 @@ fn decimal_records_only_change_the_print_address() {
 #[test]
 fn field_and_consumer_checks_stay_separate() {
     for command in [
-        "sed -n \"$(grep -H -n marker input | cut -d: -f1),+6p\" input",
-        "sed -n \"$(grep -n marker input | cut -d: -f2),+6p\" input",
-        "sed -n \"$(grep -n marker input | cut -d: -f1),+6p\" $file",
-        "sed -i \"$(grep -n marker input | cut -d: -f1),+6p\" input",
+        "sed -n \"$(grep -a -H -n marker input | cut -d: -f1),+6p\" input",
+        "sed -n \"$(grep -a -n marker input | cut -d: -f2),+6p\" input",
+        "sed -n \"$(grep -a -n marker input | cut -d: -f1),+6p\" $file",
+        "sed -i \"$(grep -a -n marker input | cut -d: -f1),+6p\" input",
     ] {
         let result = judge(command, true);
         assert_ne!(
@@ -71,4 +64,11 @@ fn field_and_consumer_checks_stay_separate() {
             result.reasons
         );
     }
+}
+
+#[test]
+fn grep_without_an_explicit_text_mode_keeps_the_output_unknown() {
+    let command = r#"sed -n "$(grep -n marker input | cut -d: -f1),20p" input"#;
+    let result = judge(command, true);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
 }

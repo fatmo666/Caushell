@@ -420,18 +420,6 @@ pub(crate) fn substitution_shapes(
         .collect()
 }
 
-pub(crate) fn attested_pipeline_tool(
-    registry: &ProfileRegistry,
-    command: &CommandFact,
-    bindings: &SessionBindings,
-    aliases: &BTreeMap<String, SessionAliasBinding>,
-    name: &str,
-    variant: &str,
-) -> bool {
-    literal_builtin_stream_tool(registry, command, bindings, aliases, name)
-        && bindings.native_variant(name) == Some(variant)
-}
-
 pub(crate) fn standard_pipeline_tool(
     registry: &ProfileRegistry,
     command: &CommandFact,

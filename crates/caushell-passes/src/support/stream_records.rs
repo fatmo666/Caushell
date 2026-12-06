@@ -17,7 +17,7 @@ pub(crate) struct PathRecords {
     pub domain: RuntimeArgumentDomain,
     /// None is a bound on GNU xargs -0's decoded arguments only. The
     /// producer itself can switch between NUL records and a line stream.
-    pub separator: Option<StreamRecordSeparator>,
+    pub separator: StreamRecordSeparator,
 }
 
 /// Resolve only the effective, immediately connected upstream chain. A byte
@@ -29,7 +29,6 @@ pub(crate) fn stdin_path_records(
     _cwd: &str,
     home: Option<&str>,
     max_hops: usize,
-    allow_direct_gnu_nul_decoder: bool,
     mut resolve: impl FnMut(usize) -> Option<ResolvedInvocationArtifact>,
 ) -> Option<PathRecords> {
     if max_hops == 0 || effective_stdin_source(parsed, consumer) != EffectiveStdinSource::Inherited
@@ -57,8 +56,7 @@ pub(crate) fn stdin_path_records(
         }
         let mut resolved = resolve(upstream.command_index)?;
         if downstream.command_index == consumer
-            && let Some((root, only_nul)) = resolved.find_name_glob_record_root()
-            && (only_nul || allow_direct_gnu_nul_decoder)
+            && let Some(root) = resolved.find_name_glob_record_root()
         {
             return Some(PathRecords {
                 regular_files_only: false,
@@ -70,7 +68,7 @@ pub(crate) fn stdin_path_records(
                     dot_relative_components: false,
                     execdir_leaf: false,
                 },
-                separator: only_nul.then_some(StreamRecordSeparator::Nul),
+                separator: StreamRecordSeparator::Nul,
             });
         }
         // The producer's request home is a positive shell-expansion fact.
@@ -232,7 +230,7 @@ pub(crate) fn stdin_path_records(
                     return projected.then(|| PathRecords {
                         regular_files_only: false,
                         domain: RuntimeArgumentDomain::ShallowPathColumn { root: root.clone() },
-                        separator: Some(StreamRecordSeparator::Nul),
+                        separator: StreamRecordSeparator::Nul,
                     });
                 }
                 let separator = match &records.projection {
@@ -259,7 +257,7 @@ pub(crate) fn stdin_path_records(
                         dot_relative_components: false,
                         execdir_leaf: false,
                     },
-                    separator: Some(separator),
+                    separator,
                 });
             }
             StdoutRecordProjection::Stdin | StdoutRecordProjection::StdinTransform { .. } => {
@@ -389,7 +387,6 @@ mod tests {
             "/tmp/project",
             Some("/home/alice"),
             max_hops,
-            false,
             |i| match resolve_invocation_artifact_with_bindings(
                 &registry,
                 &parsed.commands[i],
@@ -411,7 +408,8 @@ mod tests {
             assert_eq!(
                 proof(command, 8),
                 Some(PathRecords {
-                    separator: Some(StreamRecordSeparator::Nul),
+                    regular_files_only: false,
+                    separator: StreamRecordSeparator::Nul,
                     domain: RuntimeArgumentDomain::PathSet {
                         roots: vec!["./src".into(), "/opt/shared".into()],
                         may_escape: false,
@@ -499,7 +497,7 @@ mod tests {
             ("projected_paths other=/opt/shared | consumer", None),
         ] {
             let parsed = parse_command(command, ShellKind::Bash).unwrap();
-            let result = stdin_path_records(&parsed, 1, "/tmp/project", None, 8, false, |i| {
+            let result = stdin_path_records(&parsed, 1, "/tmp/project", None, 8, |i| {
                 match resolve_invocation_artifact_with_bindings(
                     &registry,
                     &parsed.commands[i],

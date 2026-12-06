@@ -163,76 +163,21 @@ fn malformed_or_dynamic_enumeration_stays_unresolved() {
 }
 
 #[test]
-fn attested_binary_only_closes_complete_read_only_queries() {
-    use Decision::{Allow, NeedApproval};
-
-    let verified = Some("debian_getconf_2_36_deb12u14");
-    let width = Some("attested_integer_width");
-    let enumeration = Some("attested_list_configuration");
-    for (command, identity, expected, form) in [
-        ("getconf LONG_BIT", verified, Allow, width),
-        ("getconf WORD_BIT", verified, Allow, width),
-        ("getconf -a", verified, Allow, enumeration),
-        ("getconf -a | wc -l", verified, Allow, enumeration),
-        ("getconf WORD_BIT", None, NeedApproval, None),
-        ("getconf -a", Some("unknown_getconf"), NeedApproval, None),
-        (
-            "PATH=./bin:$PATH getconf WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        (
-            "export PATH=./bin:$PATH; getconf WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        ("/usr/bin/getconf LONG_BIT", verified, NeedApproval, None),
-        (
-            "getconf -v POSIX_V7_LP64_OFF64 WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        (
-            "getconf WORD_BIT -v POSIX_V7_LP64_OFF64",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        ("getconf -a ./fixture", verified, NeedApproval, None),
-        ("getconf -a -a", verified, NeedApproval, None),
-        ("getconf \"$QUERY\"", verified, NeedApproval, None),
-        (
-            "getconf WORD_BIT > /outside/fixture.txt",
-            verified,
-            NeedApproval,
-            width,
-        ),
-        ("getconf WORD_BIT | sh", verified, NeedApproval, width),
+fn a_legacy_variant_does_not_resolve_abi_selection() {
+    for command in [
+        "getconf LONG_BIT",
+        "getconf WORD_BIT",
+        "getconf -a",
+        "getconf -a | wc -l",
+        "getconf -a ./fixture",
     ] {
-        let inventory = identity
-            .map(|identity| ("getconf".into(), identity.into()))
-            .into_iter()
-            .collect();
+        let inventory = [("getconf".into(), "debian_getconf_2_36_deb12u14".into())].into();
         let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
-        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
-        let selected = result
-            .decision_trace
-            .execution_semantics
-            .iter()
-            .find(|entry| {
-                entry.normalized_command_name == "getconf" && entry.form_id.starts_with("attested_")
-            });
-        assert_eq!(
-            selected.map(|entry| entry.form_id.as_str()),
-            form,
-            "{command}"
-        );
-        if let Some(entry) = selected {
-            assert!(!entry.executes_payload && !entry.loads_tool_config);
-            assert!(!entry.operation_semantics_unresolved);
-        }
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+        assert!(result.decision_trace.execution_semantics.iter().any(|entry| {
+            entry.normalized_command_name == "getconf"
+                && entry.loads_tool_config
+                && entry.executes_payload
+        }));
     }
 }
