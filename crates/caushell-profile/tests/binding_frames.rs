@@ -1,11 +1,38 @@
 use caushell_profile::{BindingOrigin, EnvironmentValueRef as E, SessionBindings, SessionValue};
-use caushell_types::{CommandSequenceNo, SessionSummary};
+use caushell_types::{CommandSequenceNo, SessionSummary, ShellStateKnowledge, ShellStateSnapshot};
 
 fn summary(sequence: u64) -> SessionSummary {
     let mut summary = SessionSummary::new();
     summary.set_exact_scalar_variable("EXPORTED", "outside", true, CommandSequenceNo(sequence));
     summary.set_exact_scalar_variable("LOCAL", "local", false, CommandSequenceNo(sequence));
     summary
+}
+
+#[test]
+fn complete_exports_keep_observed_shell_locals_and_mark_missing_exports_absent() {
+    let entry = ShellStateSnapshot::new("/workspace")
+        .with_variable_knowledge(ShellStateKnowledge::ExportedOnly)
+        .with_exact_scalar_variable("EMPTY_EXPORT", "", true)
+        .with_exact_scalar_variable("IFS", ":", false);
+    let bindings = SessionBindings::from_summary_and_shell_state(&summary(1), &entry);
+    assert_eq!(bindings.environment_value("EXPORTED"), E::Absent);
+    assert_eq!(bindings.environment_value("IFS"), E::Absent);
+    assert_eq!(
+        bindings.environment_value("EMPTY_EXPORT"),
+        E::Present(&SessionValue::exact_scalar("")),
+    );
+    assert_eq!(
+        bindings.get("IFS").unwrap().value,
+        &SessionValue::exact_scalar(":")
+    );
+    assert_eq!(
+        SessionBindings::from_summary_and_shell_state(
+            &summary(1),
+            &ShellStateSnapshot::new("/workspace"),
+        )
+        .environment_value("UNOBSERVED"),
+        E::Unknown,
+    );
 }
 
 #[test]

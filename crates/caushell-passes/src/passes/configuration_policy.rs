@@ -4,8 +4,8 @@ use caushell_profile::{ExecutionEnvironment, ImplicitConfigSource};
 use caushell_runner::{ExecutionAccountHome, RunnerContext};
 use caushell_types::{
     DEFAULT_TEMPORARY_PATH_ROOTS, Evidence, EvidenceKind, FilesystemEntry, FilesystemObservation,
-    PathResolution, PathTargetAccess, RuleId, SemanticResolution, ToolConfigInputEvidence,
-    ToolConfigInputStatus,
+    PathResolution, PathTargetAccess, RuleId, SemanticResolution, ShellEnvironmentSnapshot,
+    ShellEnvironmentValue, ShellStateKnowledge, ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
 use crate::path::namespace::NamespaceResolver;
@@ -103,9 +103,17 @@ pub(super) fn observe_stock_initialization(
             ImplicitConfigSource::EnvironmentDirectory { name, suffix, .. },
             ImplicitConfigSource::AccountHome { suffix: fallback },
         ] => {
-            let observed = ctx.request().shell_state_before.environment.iter()
-                .find(|entry| entry.name == *name)?;
-            if environment.observation(name) != *observed {
+            let state = &ctx.request().shell_state_before;
+            let observed = state.environment.iter().find(|entry| entry.name == *name)
+                .cloned()
+                .or_else(|| {
+                    (state.observability.variables != ShellStateKnowledge::Unknown
+                        && state.exported_variable(name).is_none()).then(|| ShellEnvironmentSnapshot {
+                            name: name.clone(),
+                            value: ShellEnvironmentValue::Absent,
+                        })
+                })?;
+            if environment.observation(name) != observed {
                 return None;
             }
             match environment.scalar(name).ok()? {
