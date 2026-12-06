@@ -1662,6 +1662,7 @@ subcommands:
                 path: .git/index
                 convention: git.index
                 purpose: generic_operand
+            - {kind: load_config, target: {kind: tool_convention_path, path: .git/config, convention: git.local_config, purpose: tool_config}}
       modifiers:
         - id: dry_run
           matcher:

@@ -51,6 +51,9 @@ pub(crate) fn hook_kind(bound: &caushell_profile::BoundInvocation) -> Option<Git
         [sub] if sub == "checkout" && invocation_has_modifier(bound, "conflict_stage") => {
             Some(GitHookKind::CheckoutPaths)
         }
+        [sub] if sub == "add" && bound.form_id.as_str() == "update_index" => {
+            Some(GitHookKind::IndexUpdate)
+        }
         _ => None,
     }
 }
@@ -61,6 +64,7 @@ pub(crate) enum GitHookKind {
     Am,
     Merge,
     CheckoutPaths,
+    IndexUpdate,
 }
 
 pub(crate) fn git_hook_stages(
@@ -95,13 +99,17 @@ pub(crate) fn git_hook_stages(
             stages
         }
         GitHookKind::Merge => {
+            let mut stages = vec!["post-index-change"];
             if invocation_has_modifier(invocation, "no_verify") {
-                vec!["prepare-commit-msg", "post-merge"]
+                stages.push("prepare-commit-msg");
             } else {
-                vec!["pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge"]
+                stages.extend(["pre-merge-commit", "prepare-commit-msg", "commit-msg"]);
             }
+            stages.extend(["reference-transaction", "post-merge"]);
+            stages
         }
-        GitHookKind::CheckoutPaths => vec!["post-checkout"],
+        GitHookKind::CheckoutPaths => vec!["post-index-change", "post-checkout"],
+        GitHookKind::IndexUpdate => vec!["post-index-change"],
     }
 }
 

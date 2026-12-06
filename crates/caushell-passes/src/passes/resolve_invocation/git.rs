@@ -1121,8 +1121,12 @@ pub(super) fn refresh(
     }
     let no_repository = matches!(repository, repository::Repository::Absent)
         && environment.scalar("GIT_DIR") == Ok(None);
-    let checkout_paths = hook_kind == Some(crate::support::git_hooks::GitHookKind::CheckoutPaths);
-    let checkout_index = if checkout_paths && !no_repository {
+    let writes_index = matches!(
+        hook_kind,
+        Some(crate::support::git_hooks::GitHookKind::CheckoutPaths
+            | crate::support::git_hooks::GitHookKind::IndexUpdate)
+    );
+    let index_path = if writes_index && !no_repository {
         match environment.scalar("GIT_INDEX_FILE") {
             Ok(None) => resolved_gitdir
                 .as_deref()
@@ -1475,7 +1479,7 @@ pub(super) fn refresh(
                 }
         });
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
-        if let Some(index_path) = checkout_index {
+        if let Some(index_path) = index_path {
             for effect in &mut resolved.bound.effects {
                 if let EffectTarget::ToolConventionPath(target) = &mut effect.target
                     && target.convention == "git.index"
@@ -1483,12 +1487,12 @@ pub(super) fn refresh(
                     target.path.clone_from(&index_path);
                 }
             }
-        } else if checkout_paths && !no_repository {
+        } else if writes_index && !no_repository {
             resolved.bound.operation_semantics_unresolved = true;
             resolved.bound.residuals.push(caushell_profile::Residual::new(
                 caushell_profile::ResidualKind::UnboundControlSurface,
                 caushell_profile::ResidualSurface::Control,
-                "Git checkout index location unresolved",
+                "Git index location unresolved",
             ));
         }
         if sources.iter().any(|s| s.may_execute) {
