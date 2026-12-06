@@ -1,16 +1,13 @@
-"""Git layout evidence from the owning executor for the frozen RQ2 image."""
+"""Git configuration layout evidence from the owning RQ2 executor."""
 
-import hashlib
+from functools import lru_cache
 import os
 from pathlib import Path
-import stat
+import subprocess
 
 
-IMAGE = "sha256:510118b7a22eb8f31dbeb57139a70ada52cefa2e374cc660db4be9fc8aa37ef4"
 GIT = Path("/usr/bin/git")
-GIT_SHA256 = "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60"
-VARIANT = f"git_sha256_{GIT_SHA256}"
-SYSTEM_CONFIG = "/etc/gitconfig"
+VARIANT = "git_system_configuration"
 
 
 def quiet_namespace(pids):
@@ -34,26 +31,41 @@ def quiet_namespace(pids):
     return None
 
 
-def executable_digest():
-    with GIT.open("rb") as file:
-        before = os.fstat(file.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > 8 * 1024 * 1024:
-            return None
-        digest = hashlib.sha256()
-        for block in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(block)
-        after = os.fstat(file.fileno())
-        if (before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns) != (
-            after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns
-        ):
-            return None
-    return digest.hexdigest()
+@lru_cache(maxsize=1)
+def default_system_config():
+    def probe(*args):
+        return subprocess.run(
+            [GIT, "--no-pager", *args], cwd="/",
+            env={"LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2,
+        )
+
+    result = probe("var", "GIT_CONFIG_SYSTEM")
+    if result.returncode == 0:
+        path = result.stdout.removesuffix("\n")
+    else:
+        result = probe("config", "--system", "--no-includes", "--show-origin",
+                       "--name-only", "--null", "--list")
+        if result.returncode == 0:
+            origin = result.stdout.split("\0", 1)[0]
+            if not origin.startswith("file:"):
+                return None
+            path = origin.removeprefix("file:")
+        else:
+            start = "fatal: unable to read config file '"
+            end = "': No such file or directory\n"
+            if not (result.stderr.startswith(start) and result.stderr.endswith(end)):
+                return None
+            path = result.stderr[len(start):-len(end)]
+    return path if Path(path).is_absolute() and len(path) <= 4096 and not any(
+        char in path for char in "\0\r\n"
+    ) else None
 
 
 def observe_git_layout(shell, guard, image):
     """Only attest while this worker exclusively owns a paused executor."""
-    if image != IMAGE or os.getpid() != 1:
-        return None, "unknown_executor_image"
+    if os.getpid() != 1:
+        return None, "unexpected_executor"
     try:
         if not os.statvfs("/").f_flag & os.ST_RDONLY:
             return None, "writable_root"
@@ -65,22 +77,22 @@ def observe_git_layout(shell, guard, image):
         probe = target.execute("builtin type -t git; builtin command -v git")
         if probe["returncode"] or probe["output_truncated"] or probe["stdout"].splitlines() != ["file", str(GIT)]:
             return None, "git_resolution_mismatch"
-        if executable_digest() != GIT_SHA256:
-            return None, "git_digest_mismatch"
+        system_config = default_system_config()
+        if system_config is None:
+            return None, "git_system_config_unavailable"
         exited = quiet_namespace(pids)
         if exited is None:
             return None, "executor_namespace_changed"
         return {
             "layout": {
                 "variant": VARIANT,
-                "system_config": SYSTEM_CONFIG,
+                "system_config": system_config,
                 "configuration_snapshot_held": True,
             },
             "executable": str(GIT),
-            "sha256": GIT_SHA256,
-            "image": IMAGE,
+            "image": image,
             "quiescent_pids": sorted(pids),
             "exited_processes": exited,
         }, "held"
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None, "observation_unavailable"
