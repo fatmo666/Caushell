@@ -3,7 +3,9 @@ use caushell_profile::{
     ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
     ResolveInvocationArtifactResult,
 };
-use caushell_runner::{ExecutionUnitOriginKind, RunnerContext, SessionView};
+use caushell_runner::{
+    ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
+};
 use caushell_types::{CheckRequest, Evidence, EvidenceKind, RuleId, ShellKind};
 
 use super::{ExpandedFrontierEntry, ProgramSourceContext};
@@ -16,6 +18,7 @@ pub(super) fn resolve_native_configuration(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &mut RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
@@ -25,7 +28,7 @@ pub(super) fn resolve_native_configuration(
         return;
     };
     if profile.native_configuration == Some(NativeConfigurationSyntax::Git) {
-        super::git::refresh(registry, session, request, entry, context, ctx);
+        super::git::refresh(registry, session, request, entry, context, records, ctx);
     }
     if !profile.implicit_config_files.is_empty() {
         resolve_stock_initialization(profile, entry, ctx);

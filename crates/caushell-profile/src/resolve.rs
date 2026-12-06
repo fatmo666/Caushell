@@ -11033,7 +11033,7 @@ mod tests {
     fn resolve_invocation_resolves_git_diff_output_write() {
         let registry = built_in_registry();
         let artifact = parse_command(
-            "git diff --output patch.diff -- src/main.rs",
+            "git diff --output patch.diff HEAD~1 topic -- src/main.rs",
             ShellKind::Bash,
         )
         .expect("expected parse to succeed");
@@ -11052,6 +11052,16 @@ mod tests {
                 assert_eq!(
                     first_argument_text(&resolved.bound, "output_path"),
                     "patch.diff"
+                );
+                let revisions = resolved.bound.bound_parameters.iter()
+                    .find(|parameter| parameter.name.as_str() == "revision_args")
+                    .expect("expected revisions to be bound");
+                assert!(matches!(revisions.values.as_slice(),
+                    [BoundValue::Argument { text: left, .. }, BoundValue::Argument { text: right, .. }]
+                        if left == "HEAD~1" && right == "topic"));
+                assert_eq!(
+                    first_argument_text(&resolved.bound, "pathspecs"),
+                    "src/main.rs"
                 );
                 let effects = effect_kinds(&resolved.bound);
                 assert!(effects.contains(&EffectKind::ReadPath));

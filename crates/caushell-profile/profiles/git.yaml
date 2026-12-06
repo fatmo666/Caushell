@@ -1002,6 +1002,12 @@ subcommands:
               binding:
                 kind: remaining_positionals_after_dash_dash
               cardinality: optional_many
+            - name: revision_args
+              semantic:
+                kind: plain_value
+              binding:
+                kind: remaining_positionals
+              cardinality: optional_many
           stream_contract:
             stdin_mode: ignored
             stdout_mode: data
