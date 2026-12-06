@@ -3834,7 +3834,9 @@ fn collect_execution_unit_resolve_records(
         );
     }
 
-    for record in top_level_records {
+    // The frontier is a stack. Resolve earlier commands before later commands
+    // that consume their effects.
+    for record in top_level_records.iter().rev() {
         let Some(command) = parsed_request
             .commands
             .get(record.command_ref.command_index)
@@ -4669,6 +4671,7 @@ fn collect_execution_unit_resolve_records(
             request,
             &mut entry,
             &program_context,
+            &records,
             pathname_context,
         );
         if let Some(record) = records

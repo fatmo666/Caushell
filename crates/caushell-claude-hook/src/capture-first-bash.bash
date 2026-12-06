@@ -24,4 +24,9 @@ caushell_first_bash_scalar() (
     for caushell_name in PATH HOME TMPDIR IFS GLOBIGNORE LANG LC_ALL LC_COLLATE LC_CTYPE; do
         caushell_first_bash_scalar "$caushell_name"
     done
+    caushell_git=
+    if [[ $(builtin type -t git) == file ]]; then
+        caushell_git=$(builtin command -v git)
+    fi
+    builtin printf 'git\0%s\0' "$caushell_git"
 } | "$1" CaptureFirstBash "$2" "$3" "$4" "$5"

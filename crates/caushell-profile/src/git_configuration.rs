@@ -82,6 +82,11 @@ impl GitConfiguration {
             .cloned()
             .collect()
     }
+    pub fn has_smudge_filter(&self) -> bool {
+        self.values
+            .keys()
+            .any(|key| key.starts_with("filter.") && key.ends_with(".smudge"))
+    }
     pub fn unresolved_reasons(&self) -> &[String] {
         &self.unknown
     }

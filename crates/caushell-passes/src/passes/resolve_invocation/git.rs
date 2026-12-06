@@ -2,7 +2,7 @@
 mod repository;
 use super::*;
 use caushell_profile::{
-    ConfiguredExecutionSource, ConfiguredExecutionValue, GitConfigEvent, GitConfigValue,
+    BoundInvocation, ConfiguredExecutionSource, ConfiguredExecutionValue, GitConfigEvent, GitConfigValue,
     GitConfiguration, git_boolean, parse_git_config_parameters, parse_git_configuration,
 };
 use caushell_runner::{FileContentRead, FilesystemView, MAX_FILE_CONTENT_BYTES};
@@ -415,6 +415,72 @@ fn native_pathname(path: &str, home: Option<&str>) -> Option<String> {
     }
 }
 
+fn startup_system_config<'a>(
+    request: &'a CheckRequest,
+    spelling: Option<&str>,
+    environment: &crate::support::ExecutionEnvironment<'_>,
+    shell_cwd: Option<&str>,
+    inputs: &mut Inputs<'_>,
+) -> Option<&'a str> {
+    use caushell_types::FilesystemEntry;
+    use std::path::Path;
+
+    let lookup_path = |path: &Path| {
+        let absolute = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            Path::new(shell_cwd?).join(path)
+        };
+        absolute.into_os_string().into_string().ok()
+    };
+    let observation = request.shell_state_before.git_startup.as_ref()?;
+    let spelling = spelling?;
+    let executable = if spelling == "git" {
+        let path = environment.scalar("PATH").ok().flatten()?;
+        if path != observation.path_environment {
+            return None;
+        }
+        let mut resolved = None;
+        for directory in path.split(':') {
+            let candidate = lookup_path(&Path::new(directory).join("git"))?;
+            match inputs.entry(&candidate) {
+                FilesystemEntry::Missing => (),
+                FilesystemEntry::File => {
+                    resolved = Some(candidate);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        resolved?
+    } else if spelling.contains('/') {
+        lookup_path(Path::new(spelling))?
+    } else {
+        return None;
+    };
+    if executable != observation.executable
+        || !matches!(
+            (inputs.visible)(&executable),
+            crate::support::StaticFileContent::Unobserved
+        )
+        || inputs.view.regular_file_identity(&executable).as_ref()
+            != Some(&observation.executable_identity)
+    {
+        return None;
+    }
+    inputs
+        .evidence
+        .options
+        .push(caushell_types::ToolConfigOptionEvidence {
+            path: executable,
+            line: 0,
+            order: inputs.evidence.options.len(),
+            option: "git.shell_startup_executable".into(),
+            argument_sha256: None,
+        });
+    Some(&observation.system_config)
+}
+
 fn historical_nonexecutable(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
@@ -594,6 +660,14 @@ fn diff_index_use(
             return IndexUse::Index;
         }
     }
+    // Repository diff with an explicit pathspec boundary can only enter
+    // implicit no-index mode through the two-operand pre-scan above.
+    if root.is_some()
+        && raw.len() != i + 2
+        && selection.form.id.as_str() == "inspect_diff_pathspecs"
+    {
+        return IndexUse::Index;
+    }
     if decoded_task_arguments(bound, "revision_args").map_or_else(
         || decoded_task_arguments(bound, "pathspecs").is_none_or(|v| v.len() == 2),
         |v| v.len() >= 2,
@@ -623,6 +697,42 @@ fn last_owned_control(
         .map(|(_, flag)| flag.as_str().to_owned())
 }
 
+fn declares_index(bound: &BoundInvocation) -> bool {
+    bound.effects.iter().any(
+        |effect| matches!(&effect.target, EffectTarget::ToolConventionPath(path) if path.convention == "git.index"),
+    )
+}
+
+fn apply_prior_git_effects(
+    observations: &mut [(ResolveInvocationArtifactResult, SessionBindings)],
+    before: usize,
+    records: &[ExecutionUnitResolveRecord],
+    in_scope: impl Fn(&ExecutionUnitResolveRecord) -> bool,
+) {
+    for (index, (result, bindings)) in observations.iter_mut().take(before).enumerate() {
+        let ResolveInvocationArtifactResult::Resolved(raw) = result else {
+            continue;
+        };
+        if !declares_index(&raw.bound) && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
+        {
+            continue;
+        }
+        let canonical = records.iter().find(|record| {
+            record.command_ref.command_index == index && in_scope(record)
+        });
+        if let Some(record) = canonical
+            && matches!(&record.result, ResolveInvocationArtifactResult::Resolved(resolved)
+                if resolved.bound.native_configuration_resolved)
+        {
+            *result = record.result.clone();
+            *bindings = record.bindings.clone();
+        } else {
+            // Raw argument binding cannot rule out a configured executable.
+            raw.bound.operation_semantics_unresolved = true;
+        }
+    }
+}
+
 /// Called exactly once for each canonical invocation, before any source is
 /// admitted. No command-name policy exception; native index/hook declarations
 /// select the configuration consumer.
@@ -632,6 +742,7 @@ pub(super) fn refresh(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &mut RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
@@ -641,9 +752,7 @@ pub(super) fn refresh(
         return;
     }
     let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound);
-    let declared_index = resolved.bound.effects.iter().any(
-        |e| matches!(&e.target,EffectTarget::ToolConventionPath(t) if t.convention=="git.index"),
-    );
+    let declared_index = declares_index(&resolved.bound);
     if !declared_index && hook_kind.is_none() {
         return;
     }
@@ -656,13 +765,19 @@ pub(super) fn refresh(
     let bound = resolved.bound.clone();
     let command_index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let observations = source_scope_observations(
+    let mut observations = source_scope_observations(
         registry,
         request,
         parsed,
         command_index,
         program_scope_bindings(entry),
     );
+    apply_prior_git_effects(&mut observations, command_index, records, |record| {
+        record.origin_kind == entry.origin_kind
+            && record.parsed_scope == *parsed
+            && (entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+                || record.parent_execution_node_id == entry.parent_execution_node_id)
+    });
     let (shells, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
         parsed,
         request,
@@ -673,13 +788,17 @@ pub(super) fn refresh(
         .source_scopes
         .iter()
         .map(|scope| {
-            let obs = source_scope_observations(
+            let mut obs = source_scope_observations(
                 registry,
                 request,
                 &scope.parsed,
                 scope.before_command_index,
                 &scope.bindings,
             );
+            apply_prior_git_effects(&mut obs, scope.before_command_index, records, |record| {
+                record.origin_kind == ExecutionUnitOriginKind::TopLevel
+                    && record.parsed_scope == *scope.parsed
+            });
             let cwds = super::super::compute_effective_cwd::source_scope_execution_cwds(
                 &scope.parsed,
                 request,
@@ -694,6 +813,7 @@ pub(super) fn refresh(
         let k = c.known_cwds();
         (k.len() == 1 && !c.has_unknown() && c.bounded_roots().is_empty()).then(|| k[0].to_string())
     });
+    let shell_cwd = cwd.clone();
     let directories = decoded_task_arguments(&bound, "working_directory");
     if let Some(directories) = directories {
         for dir in directories {
@@ -726,6 +846,14 @@ pub(super) fn refresh(
             && entry.bindings.native_variant(spelling) == Some(layout.variant.as_str()))
         .then_some(layout)
     });
+    let at_current_entry = native_layout.is_some()
+        || request
+            .shell_state_before
+            .filesystem_identity
+            .as_ref()
+            .is_some_and(|observed| {
+                filesystem.execution_filesystem_identity().as_ref() == Some(observed)
+            });
     let count = ctx
         .evidence
         .iter()
@@ -740,6 +868,25 @@ pub(super) fn refresh(
     let mut inputs = Inputs {
         view: filesystem,
         visible: Box::new(|p| {
+            // Start from the request's entry view, then apply source-visible
+            // effects from the enclosing scopes and the current command list.
+            let mut content =
+                at_current_entry.then_some(crate::support::StaticFileContent::Unobserved);
+            for (scope, (observations, cwds)) in
+                context.source_scopes.iter().zip(&scope_observations)
+            {
+                content = Some(crate::support::static_file_content_before_scoped_command(
+                    caushell_query::QuerySession::from_session(&session),
+                    registry,
+                    request,
+                    &scope.parsed,
+                    scope.before_command_index,
+                    p,
+                    observations,
+                    cwds,
+                    content,
+                ));
+            }
             source_visible_file_content(
                 registry,
                 session,
@@ -749,12 +896,8 @@ pub(super) fn refresh(
                 p,
                 &observations,
                 &cwds,
-                &context.source_scopes,
-                // The owning executor holds a snapshot at entry to this request.
-                // Retain same-action writes, including enclosing source scopes.
-                native_layout
-                    .as_ref()
-                    .map(|_| crate::support::StaticFileContent::Unobserved),
+                &[],
+                content,
             )
         }),
         paths: vec![],
@@ -818,10 +961,25 @@ pub(super) fn refresh(
                 )),
             });
     }
+    let startup_system_config = if native_layout.is_none() {
+        startup_system_config(
+            request,
+            spelling,
+            &environment,
+            shell_cwd.as_deref(),
+            &mut inputs,
+        )
+    } else {
+        None
+    };
+    let system_config = native_layout
+        .as_ref()
+        .map(|layout| layout.system_config.as_str())
+        .or(startup_system_config);
     for source in crate::support::git_hooks::git_nonlocal_config_sources(
         &environment,
         base,
-        native_layout.as_ref().map(|l| l.system_config.as_str()),
+        system_config,
     ) {
         named_inputs.push(caushell_profile::ConfiguredInputSource {
             id: source.slot_name.into(),
@@ -963,6 +1121,30 @@ pub(super) fn refresh(
     }
     let no_repository = matches!(repository, repository::Repository::Absent)
         && environment.scalar("GIT_DIR") == Ok(None);
+    let writes_index = matches!(
+        hook_kind,
+        Some(crate::support::git_hooks::GitHookKind::CheckoutPaths
+            | crate::support::git_hooks::GitHookKind::IndexUpdate)
+    );
+    let index_path = if writes_index && !no_repository {
+        match environment.scalar("GIT_INDEX_FILE") {
+            Ok(None) => resolved_gitdir
+                .as_deref()
+                .map(|dir| crate::path::join_shell_path(dir, "index")),
+            Ok(Some(path)) if path.starts_with('/') => path
+                .rsplit_once('/')
+                .filter(|(_, name)| !name.is_empty() && !matches!(*name, "." | ".."))
+                .and_then(|(parent, name)| {
+                    let parent = if parent.is_empty() { "/" } else { parent };
+                    inputs
+                        .working_directory(parent)
+                        .map(|dir| crate::path::join_shell_path(&dir, name))
+                }),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let index_use = diff_index_use(registry, resolved, root.as_deref(), &mut inputs);
     let index = declared_index && !no_repository && index_use != IndexUse::Never;
     let mut sources = Vec::new();
@@ -1070,11 +1252,20 @@ pub(super) fn refresh(
     // Git attributes-selected content conversion used by diff and status.
     let checks_modified_paths = bound.subcommand_path == ["ls-files"]
         && bound.form_id.as_str() == "list_modified_worktree_paths";
+    let writes_worktree = matches!(
+        hook_kind,
+        Some(crate::support::git_hooks::GitHookKind::Merge
+            | crate::support::git_hooks::GitHookKind::CheckoutPaths)
+    );
     if !no_repository
         && (bound.subcommand_path == ["diff"]
             || bound.subcommand_path == ["status"]
-            || checks_modified_paths)
-        && (!state.conversion_filter_keys().is_empty() || !state.is_complete())
+            || bound.subcommand_path == ["add"]
+            || checks_modified_paths
+            || writes_worktree)
+        && (!state.conversion_filter_keys().is_empty()
+            || (writes_worktree && state.has_smudge_filter())
+            || !state.is_complete())
     {
         sources.push(ConfiguredExecutionSource { id: "git-config:conversion_filter".into(), may_execute: true,
             config_source: "<Git attribute-selected conversion filter>".into(), cwd: root.clone(),
@@ -1288,6 +1479,22 @@ pub(super) fn refresh(
                 }
         });
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        if let Some(index_path) = index_path {
+            for effect in &mut resolved.bound.effects {
+                if let EffectTarget::ToolConventionPath(target) = &mut effect.target
+                    && target.convention == "git.index"
+                {
+                    target.path.clone_from(&index_path);
+                }
+            }
+        } else if writes_index && !no_repository {
+            resolved.bound.operation_semantics_unresolved = true;
+            resolved.bound.residuals.push(caushell_profile::Residual::new(
+                caushell_profile::ResidualKind::UnboundControlSurface,
+                caushell_profile::ResidualSurface::Control,
+                "Git index location unresolved",
+            ));
+        }
         if sources.iter().any(|s| s.may_execute) {
             resolved.bound.effects.push(caushell_profile::Effect::new(
                 EffectKind::ExecuteConfigDefinedTask,
@@ -1298,19 +1505,18 @@ pub(super) fn refresh(
             // branch contributes file/stdin reads even when revision-vs-path
             // interpretation is still uncertain. Preserve that union, plus
             // the original index effect, rather than dropping either branch.
-            if let Some(original) = bound
+            let file_operands = bound
                 .bound_parameters
                 .iter()
-                .find(|p| p.name.as_str() == "revision_args")
-                .or_else(|| {
-                    bound
-                        .bound_parameters
-                        .iter()
-                        .find(|p| p.name.as_str() == "pathspecs")
-                })
-            {
+                .filter(|p| matches!(p.name.as_str(), "revision_args" | "pathspecs"))
+                .collect::<Vec<_>>();
+            if let Some(original) = file_operands.iter().copied().find(|p| !p.values.is_empty()) {
                 let mut paths = original.clone();
-                let recursive_or_unknown = original.values.iter().any(|v| {
+                paths.values = file_operands
+                    .iter()
+                    .flat_map(|parameter| parameter.values.iter().cloned())
+                    .collect();
+                let recursive_or_unknown = paths.values.iter().any(|v| {
                     match caushell_profile::project_value(
                         &caushell_profile::ValueProjection::Identity,
                         v,
@@ -1542,6 +1748,7 @@ pub(super) fn frontier_entries(
                         matches!(
                             *s,
                             "pre-commit" | "post-commit" | "pre-applypatch" | "post-applypatch"
+                                | "pre-merge-commit"
                         )
                     })
                     .map(|_| Vec::new());

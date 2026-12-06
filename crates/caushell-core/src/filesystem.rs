@@ -4,6 +4,10 @@ use caushell_types::FilesystemEntry;
 pub struct LocalFilesystem;
 
 impl FilesystemView for LocalFilesystem {
+    fn execution_filesystem_identity(&self) -> Option<caushell_types::ExecutionFilesystemIdentity> {
+        caushell_types::ExecutionFilesystemIdentity::current_process()
+    }
+
     fn runtime_file(&self, path: &str) -> caushell_types::RuntimeFileObservation {
         crate::runtime_file::read(path)
     }
@@ -81,6 +85,13 @@ impl FilesystemView for LocalFilesystem {
     }
     fn is_regular_file(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+    #[cfg(unix)]
+    fn regular_file_identity(&self, path: &str) -> Option<caushell_types::FileContentIdentity> {
+        let metadata = std::fs::metadata(path).ok()?;
+        metadata
+            .is_file()
+            .then(|| caushell_types::FileContentIdentity::from_metadata(&metadata))
     }
     fn entry(&self, path: &str) -> FilesystemEntry {
         match std::fs::symlink_metadata(path) {

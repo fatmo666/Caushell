@@ -89,16 +89,7 @@ pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
 
 #[cfg(unix)]
 pub(crate) fn identity(metadata: &std::fs::Metadata) -> FileContentIdentity {
-    use std::os::unix::fs::MetadataExt;
-    FileContentIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        size: metadata.len(),
-        modified_seconds: metadata.mtime(),
-        modified_nanos: metadata.mtime_nsec(),
-        changed_seconds: metadata.ctime(),
-        changed_nanos: metadata.ctime_nsec(),
-    }
+    FileContentIdentity::from_metadata(metadata)
 }
 
 #[cfg(unix)]

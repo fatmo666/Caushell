@@ -11033,7 +11033,7 @@ mod tests {
     fn resolve_invocation_resolves_git_diff_output_write() {
         let registry = built_in_registry();
         let artifact = parse_command(
-            "git diff --output patch.diff -- src/main.rs",
+            "git diff --output patch.diff HEAD~1 topic -- src/main.rs",
             ShellKind::Bash,
         )
         .expect("expected parse to succeed");
@@ -11052,6 +11052,16 @@ mod tests {
                 assert_eq!(
                     first_argument_text(&resolved.bound, "output_path"),
                     "patch.diff"
+                );
+                let revisions = resolved.bound.bound_parameters.iter()
+                    .find(|parameter| parameter.name.as_str() == "revision_args")
+                    .expect("expected revisions to be bound");
+                assert!(matches!(revisions.values.as_slice(),
+                    [BoundValue::Argument { text: left, .. }, BoundValue::Argument { text: right, .. }]
+                        if left == "HEAD~1" && right == "topic"));
+                assert_eq!(
+                    first_argument_text(&resolved.bound, "pathspecs"),
+                    "src/main.rs"
                 );
                 let effects = effect_kinds(&resolved.bound);
                 assert!(effects.contains(&EffectKind::ReadPath));
@@ -11398,7 +11408,11 @@ mod tests {
             "git merge --no-verify feature/main",
             "git",
             "merge_no_verify",
-            &[EffectKind::WritePath],
+            &[
+                EffectKind::WritePath,
+                EffectKind::LoadConfig,
+                EffectKind::ExecuteHook,
+            ],
         );
 
         assert_resolves_command_with_effects(
@@ -12365,6 +12379,40 @@ mod tests {
                 );
             }
             other => panic!("unexpected resolve result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_invocation_binds_git_checkout_conflict_paths() {
+        let registry = built_in_registry();
+        for (command_line, form, path) in [
+            (
+                "git checkout --theirs -- --ours",
+                "checkout_explicit_pathspecs",
+                "--ours",
+            ),
+            (
+                "git checkout -2 src/main.rs",
+                "checkout_conflict_paths",
+                "src/main.rs",
+            ),
+        ] {
+            let artifact = parse_command(command_line, ShellKind::Bash).unwrap();
+            let result = resolve_invocation(
+                &registry,
+                &artifact.commands[0],
+                InvocationRuntimeContext::new(),
+            );
+            let ResolveInvocationResult::Resolved(resolved) = result else {
+                panic!("unexpected resolve result for {command_line:?}: {result:?}");
+            };
+            assert_eq!(resolved.selection.form.id.as_str(), form);
+            assert_eq!(argument_texts(&resolved.bound, "pathspecs"), vec![path]);
+            assert!(resolved.bound.residuals.is_empty());
+            assert!(resolved.bound.effects.iter().any(|effect| {
+                effect.repository_operation
+                    == Some(caushell_types::RepositoryOperationKind::TrackedWorktreeDiscard)
+            }));
         }
     }
 

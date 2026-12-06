@@ -4,8 +4,9 @@ use std::ffi::OsString;
 use super::*;
 use caushell_runtime_security::write_private_file_atomic_new;
 use caushell_types::{
-    ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellPathnameSnapshot, ShellStateKnowledge,
-    ShellStateSnapshot, ShellValueSnapshot, ShellVariableSnapshot,
+    ExecutionFilesystemIdentity, GitStartupObservation, ShellEnvironmentSnapshot,
+    ShellEnvironmentValue, ShellPathnameSnapshot, ShellStateKnowledge, ShellStateSnapshot,
+    ShellValueSnapshot, ShellVariableSnapshot,
 };
 
 const SCRIPT: &str = include_str!("capture-first-bash.bash");
@@ -47,6 +48,10 @@ pub(crate) struct Observation {
     child_environment: BTreeMap<String, ShellEnvironmentValue>,
     shell_variables: BTreeMap<String, ShellEnvironmentValue>,
     glob_options: BTreeMap<String, Option<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_startup: Option<GitStartupObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filesystem_identity: Option<ExecutionFilesystemIdentity>,
 }
 
 impl Observation {
@@ -87,6 +92,8 @@ impl Observation {
                 .filter_map(|(name, value)| observed_variable(name, value, false)),
         );
         state.pathname = self.pathname();
+        state.git_startup = self.git_startup.clone();
+        state.filesystem_identity = self.filesystem_identity.clone();
     }
 
     fn pathname(&self) -> Option<ShellPathnameSnapshot> {
@@ -314,9 +321,28 @@ fn parse_capture(
         };
         shell_variables.insert(name.to_owned(), value);
     }
+    let git_candidate = match values.next() {
+        Some(b"git") => Some(values.next()?),
+        None => None,
+        Some(_) => return None,
+    };
     if values.next().is_some() {
         return None;
     }
+    #[cfg(unix)]
+    let git_startup = match (git_candidate, shell_variables.get("PATH")) {
+        (Some(bytes), Some(ShellEnvironmentValue::Present { value })) if !bytes.is_empty() => {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|candidate| super::git_startup::observe(candidate, value))
+        }
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let git_startup = {
+        let _ = git_candidate;
+        None
+    };
     Some(Observation {
         schema: SCHEMA,
         session_id,
@@ -326,6 +352,8 @@ fn parse_capture(
         child_environment,
         shell_variables,
         glob_options,
+        git_startup,
+        filesystem_identity: None,
     })
 }
 
@@ -360,9 +388,10 @@ pub(crate) fn capture(mut args: impl Iterator<Item = String>) -> Result<(), Hook
     let Some(child_environment) = collect_environment(env::vars_os()) else {
         return Ok(());
     };
-    let Some(observation) = parse_capture(session, pid, start, &bytes, child_environment) else {
+    let Some(mut observation) = parse_capture(session, pid, start, &bytes, child_environment) else {
         return Ok(());
     };
+    observation.filesystem_identity = ExecutionFilesystemIdentity::current_process();
     match write_private_file_atomic_new(&path, serde_json::to_vec(&observation)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -407,6 +436,8 @@ mod tests {
             child_environment: environment,
             shell_variables: BTreeMap::new(),
             glob_options: BTreeMap::new(),
+            git_startup: None,
+            filesystem_identity: None,
         };
         let mut state = ShellStateSnapshot::new("/workspace");
         observation.apply(&mut state);

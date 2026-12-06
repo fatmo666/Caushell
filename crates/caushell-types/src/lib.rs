@@ -17,7 +17,8 @@ pub use evidence::{NonShellScriptExecutionEvidence, ShellArgumentFieldsEvidence}
 pub use evidence::{ArchiveMemberEvidence, ArchiveMembersEvidence};
 mod file_content;
 pub use file_content::{
-    FileContentIdentity, FileContentObservation, FileContentSource, FileContentStatus,
+    ExecutionFilesystemIdentity, FileContentIdentity, FileContentObservation, FileContentSource,
+    FileContentStatus,
 };
 mod execution;
 mod execution_frame;
@@ -25,7 +26,7 @@ mod execution_frame_variable;
 mod git_runtime;
 mod pip_runtime;
 pub use execution_frame_variable::{ExecutionFrameVariable, ExecutionFrameVariableValue};
-pub use git_runtime::{GIT_2_39_5_VARIANT, GIT_2_47_3_VARIANT, GitRuntimeLayout};
+pub use git_runtime::{GIT_2_39_5_VARIANT, GIT_2_47_3_VARIANT, GitRuntimeLayout, GitStartupObservation};
 pub use pip_runtime::{PIP_25_3_LINUX_VARIANT, PipRuntimeLayout};
 mod resource;
 pub use execution_frame::{
