@@ -529,12 +529,14 @@ pub(super) fn invalidate_command(
         Some("cd" | "pushd" | "popd" | "eval" | "source" | "." | "alias" | "unalias")
     ) || (command.command_name.as_deref() == Some("export") && !path_only_export)
         || (caushell_profile::non_path_prefix_assignments(command).next().is_some() && !reads_to_plain_scalars)
-        || parsed
-            .redirections
-            .iter()
-            .any(|r| r.parent_command_span.as_ref() == Some(&command.span))
     {
         bindings.forget_native_variants();
+    } else if parsed
+        .redirections
+        .iter()
+        .any(|r| r.parent_command_span.as_ref() == Some(&command.span))
+    {
+        bindings.forget_native_observations();
     }
     if bindings.has_native_variants() && !reads_to_plain_scalars && !path_only_export {
         let preserves = registry.is_some_and(|registry| {

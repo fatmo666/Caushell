@@ -77,7 +77,7 @@ pub(super) fn apply_variable_overlay(
         .iter()
         .any(|r| r.span.end_byte <= span_start_byte)
     {
-        bindings.forget_native_variants();
+        bindings.forget_native_observations();
     }
     let mut events = Vec::new();
     let mut touched = std::collections::BTreeSet::new();

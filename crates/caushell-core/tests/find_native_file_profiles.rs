@@ -263,6 +263,32 @@ fn inherited_search_path_does_not_gate_builtin_tool_profiles() {
 }
 
 #[test]
+fn prior_redirections_keep_standard_tool_rules() {
+    for command in [
+        "true < ./fixture; zipinfo -1 ./report.zip",
+        "printf '%s' fixture > ./note; zipinfo -1 ./report.zip",
+        "printf '%s' fixture 1>&2; zipinfo -1 ./report.zip",
+        "printf '%s' fixture > ./note; mkdir",
+    ] {
+        let result = check(command, true);
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+    }
+
+    let result = check(
+        "printf '%s' fixture > /opt/shared/note; zipinfo -1 ./report.zip",
+        true,
+    );
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+    assert!(result.decision_trace.path_targets.iter().any(|target| {
+        target.slot_name.starts_with("redirect_target_")
+            && target.spelling.as_deref() == Some("/opt/shared/note")
+    }));
+    assert!(result.decision_trace.execution_semantics.iter().any(|invocation| {
+        invocation.normalized_command_name == "zipinfo" && invocation.form_id == "list_members"
+    }));
+}
+
+#[test]
 fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip",
