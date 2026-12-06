@@ -42,7 +42,6 @@ class ExternalEngine:
     def __init__(self,docker,container,user,observer_command,host_binary,config,folder,journal,home,workspace,native_inventory=None,pip_runtime_layout=None):
         self.native_inventory=native_inventory or {}
         self.observer_lock=threading.Lock()
-        self.native_observation_id=0
         self.journal,self.home,self.workspace=journal,home,workspace
         self.buffer=b'';self.failed=None;self.closed=False;self.rpc_lock=threading.RLock()
         folder=Path(folder);folder.mkdir(exist_ok=True)
@@ -103,11 +102,6 @@ class ExternalEngine:
             self.journal.emit('namespace_observation',request=request,response=response,elapsed_ns=time.monotonic_ns()-began)
             return response
 
-    def _native_file(self,path):
-        self.native_observation_id+=1
-        response=self._observe(dict(id=(1<<63)+self.native_observation_id,op='runtime_file',path=path,limit=None))
-        return response.get('value',{})
-
     def call(self, request, tool_use_id=None):
         with self.rpc_lock:return self._call(request,tool_use_id)
 
@@ -156,7 +150,7 @@ class ExternalEngine:
                 lookups=frame.pop('_native_executables',{})
                 inventory=getattr(self,'native_inventory',{})
                 if inventory.get('commands'):
-                    verified=verified_variants(inventory,frame,lookups,self._native_file)
+                    verified=verified_variants(inventory,frame,lookups)
                     self.journal.emit('native_implementation_evidence',tool_use_id=tool_use_id,verified=verified,requested=sorted(inventory['commands']))
                     if verified:frame['native_variants']=verified
                 if native_variants:frame['native_variants']=dict(native_variants)

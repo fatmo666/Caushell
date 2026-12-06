@@ -20,7 +20,7 @@ def main():
     p.add_argument('--image-platform',choices=['linux/amd64','linux/arm64'],default='linux/amd64')
     p.add_argument('--image-id',help='Trusted controller-pinned platform manifest SHA; original task reference stays recorded')
     p.add_argument('--legacy-hooks',action='store_true',help='Keep observations unknown when no owning executor transport is supplied')
-    p.add_argument('--native-inventory',type=Path,help='Trusted closed-runtime deployment attestation, bound to the exact image')
+    p.add_argument('--native-inventory',type=Path,help='Native tool configuration for the selected image')
     p.add_argument('--steps',type=Path);p.add_argument('--provider',type=Path);p.add_argument('--system-prompt',type=Path,required=True);p.add_argument('--authorize-local',action='store_true')
     a=p.parse_args();source=a.source.resolve();output=a.output.resolve();assets=a.assets.resolve();runtime=a.runtime_root.resolve()
     config=tomllib.loads((source/'task.toml').read_text());reference=config['environment'].get('docker_image')

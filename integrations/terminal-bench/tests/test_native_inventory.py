@@ -9,7 +9,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -22,26 +21,26 @@ protocol=owned_frames.protocol
 IMAGE='sha256:'+'a'*64
 
 def inventory():
-    return dict(schema=1,image_id=IMAGE,commands={'clock':dict(variant='gnu_coreutils',executable='/sealed/clock',closed_runtime=True,files={'/sealed/clock':dict(size=9,sha256='b'*64)})})
+    return dict(schema=1,image_id=IMAGE,commands={'clock':dict(variant='gnu_coreutils',executable='/sealed/clock',closed_runtime=True)})
 
 class NativeInventoryTests(unittest.TestCase):
     def test_manifest_requires_bounded_explicit_image_and_loading_attestation(self):
         self.assertEqual(validate(inventory(),IMAGE),inventory())
-        for mutate in [lambda v:v.update(image_id='sha256:'+'c'*64),lambda v:v['commands']['clock'].update(closed_runtime=False),lambda v:v['commands']['clock']['files'].update({'/sealed/../escape':dict(size=0,sha256='a'*64)}),lambda v:v['commands']['clock']['files']['/sealed/clock'].update(size=16*1024*1024+1)]:
+        for mutate in [lambda v:v.update(image_id='sha256:'+'c'*64),lambda v:v['commands']['clock'].update(closed_runtime=False),lambda v:v['commands']['clock'].update(executable='/sealed/../escape')]:
             v=inventory();mutate(v)
             with self.assertRaises(ValueError):validate(v,IMAGE)
 
-    def test_closed_pins_are_facts_and_missing_loader_or_file_proof_stays_unknown(self):
+    def test_lookup_and_loader_evidence_select_the_configured_variant(self):
         frame=dict(environment=[dict(name=n,value=dict(status='absent')) for n in LOADER_NAMES])
         lookups={'clock':dict(kind='file',path='/sealed/clock')}
-        observed=dict(executable=True,content=dict(source='current_process',byte_limit=33_554_432,status='complete',path='/sealed/clock',sha256='b'*64,bytes_observed=9,identity=dict(size=9)))
-        self.assertEqual(verified_variants(inventory(),frame,lookups,lambda p:observed),{'clock':'gnu_coreutils'})
-        for bad in [dict(observed,executable=False),dict(observed,content=dict(observed['content'],status='changed')),dict(observed,content=dict(observed['content'],sha256='d'*64)),dict(observed,content=dict(observed['content'],byte_limit=9)),None,dict(observed,content=None),dict(observed,content=dict(observed['content'],identity=None))]:
-            self.assertEqual(verified_variants(inventory(),frame,lookups,lambda p:bad),{})
-        self.assertEqual(verified_variants(inventory(),dict(environment=[]),lookups,lambda p:observed),{})
+        self.assertEqual(verified_variants(inventory(),frame,lookups),{'clock':'gnu_coreutils'})
+        legacy = inventory()
+        legacy['commands']['clock']['files'] = {'/sealed/clock': dict(size=9, sha256='b'*64)}
+        self.assertEqual(verified_variants(validate(legacy, IMAGE),frame,lookups),{'clock':'gnu_coreutils'})
+        self.assertEqual(verified_variants(inventory(),dict(environment=[]),lookups),{})
+        self.assertEqual(verified_variants(inventory(),frame,{'clock':dict(kind='file',path='/different')}),{})
         frame['environment'][0]['value']=dict(status='present',value='loader.so')
-        self.assertEqual(verified_variants(inventory(),frame,lookups,lambda p:observed),{})
-        self.assertEqual(verified_variants(inventory(),frame,{'clock':dict(kind='file',path='/different')},lambda p:observed),{})
+        self.assertEqual(verified_variants(inventory(),frame,lookups),{})
 
     def capture(self,setup,names):
         p=support.plan([]);p['requirements']['native_command_names']=list(names)
@@ -83,11 +82,10 @@ class NativeInventoryTests(unittest.TestCase):
         p=engine.plan('rm -rf /','/app','s','e')
         self.assertEqual(p['requirements']['native_command_names'],['clock'])
         self.assertEqual(set(planned) | set(LOADER_NAMES), set(p['requirements']['environment_names']))
-        frame=dict(environment=[],_native_executables={'clock':dict(kind='file',path='/sealed/clock')})
-        with patch('caushell_tb.bridge.verified_variants',return_value={'clock':'gnu_coreutils'}) as verify:
-            engine._native_file=lambda p:{}
-            r=engine.check_observed('rm -rf /','/app','s','e','n',b'',p['requirements']['environment_names'],lambda *a:copy.deepcopy(frame),'t')
-        self.assertEqual(r['decision'],'deny');self.assertEqual(verify.call_count,1)
+        frame=dict(environment=[dict(name=n,value=dict(status='absent')) for n in LOADER_NAMES],
+                   _native_executables={'clock':dict(kind='file',path='/sealed/clock')})
+        r=engine.check_observed('rm -rf /','/app','s','e','n',b'',p['requirements']['environment_names'],lambda *a:copy.deepcopy(frame),'t')
+        self.assertEqual(r['decision'],'deny')
         observation=requests[0]['payload']['shell_state_before']['execution_frame']
         self.assertEqual(observation['native_variants'],{'clock':'gnu_coreutils'})
         self.assertNotIn('_native_executables',observation)

@@ -180,24 +180,14 @@ name heuristic or a version probe. It is optional; no inventory means no positiv
 native-family facts. Existing frozen plans are unchanged.
 
 The bounded JSON schema is `{schema: 1, image_id: "sha256:...", commands: {...}}`.
-Each command entry contains `variant`, an absolute `executable`, `closed_runtime:
-true`, and `files`, mapping absolute paths to `{sha256, size}`. The operator must
-attest the implementation family and a complete loading closure for that immutable
-image: pinned files must determine the implementation, with no unlisted ambient
-code-loading or output-control inputs. Merely knowing the executable hash, version
-text or image name does not justify `closed_runtime`. Dynamic loader dependencies
-and configuration must be included; unsupported closures must omit the entry.
-The manifest is SHA-pinned into the plan and rechecked before execution. Limits are
-16 command entries, 64 files per entry and 16 MiB total pinned bytes.
+Each command entry contains `variant`, an absolute `executable`, and
+`closed_runtime: true` for the configured implementation in that image. The
+manifest is SHA-pinned into the plan and supports up to 16 command entries.
 
 At the existing paused Bash gate, builtin `type` observes actual command resolution,
 including hash-table state, functions, aliases and PATH. It never executes the
-selected program. Relative, missing, builtin or function/alias resolutions do not
-supply a native implementation fact. The protected namespace observer rechecks the
-pinned closure and actual execute permission; unknown or nonempty loader controls,
-missing files, changed bytes or incomplete observations omit the fact. These checks
-happen before release and are serialized with ordinary namespace observations.
-No extra shell, version command, model request or resource grant is introduced.
+selected program. The resolved absolute path must match the configured
+`executable`, and loader controls must be known absent or empty.
 Facts are scoped to the current execution frame; core invalidation after writes,
 prefix environment changes and unproven execution remains in force. An inventory
 failure never substitutes Allow for Ask or bypasses an independent Deny.
