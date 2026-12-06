@@ -11,6 +11,8 @@ mod binding_map;
 mod brace_expansion;
 mod builtin;
 mod configuration;
+mod pip_configuration;
+pub use pip_configuration::{PIP_CONFIGURATION_ENVIRONMENT, PipConfiguration, pip_boolean};
 mod dispatch;
 mod dispatch_string;
 mod environment_inputs;

@@ -3134,6 +3134,12 @@ by one check, is not serialized as session authority, expires with the host
 lease and is revalidated at BeginExecution. Tools cannot submit these facts or
 grants on ordinary check transports.
 
+The optional executor-side CPython module binder uses a pinned Linux deployment,
+complete owner-supplied lookup/environment facts and an immutable-library namespace lease. Unsupported
+startup, custom hooks, executable `.pth` files, shadowed imports and absent
+facts retain Ask. It neither analyzes nor executes user Python bodies. See
+[the binding component](../integrations/python-module-cli/README.md).
+
 A declared `directory_create` may create missing directory components or fail;
 it cannot replace an existing entry or introduce links. Its request-local
 certificate preserves namespace resolution without asserting successful creation.
@@ -3273,7 +3279,7 @@ policy default or executable-name exception is introduced.
 
 Git's native configuration contract declares named exported-environment dependencies to the owning execution-frame collector. Empty unknown state is not observed absence; the guard never borrows its own environment. Count-indexed exports use a bounded `environment_series` requirement; Rust collectors capture only the selected KEY/VALUE names. Collectors that do not implement a dependent capture retain unknown pair values and require approval. Native `--config-env` references outside an observed frame likewise remain unknown.
 
-Claude Code can supply the Git system configuration path observed at Shell startup. The resolver matches the executable, PATH and execution filesystem to that observation before using it.
+The executor may supply a `GitRuntimeLayout` through its private `FilesystemView` or for a single `JudgeOnly` host check. It binds the observed system configuration path to the current frame's executable identity and a held snapshot. The trusted filesystem host accepts an optional private Git-layout map after its Pip-layout argument. The Claude Code plugin can also supply the system configuration path observed at Bash startup.
 
 Repository discovery distinguishes marker-bearing worktrees, possible bare repositories, observed absence through the namespace root, and unknown/budget-limited discovery. A missing `.git` alone is insufficient. Searching beyond native ceilings/mount boundaries is a conservative superset; it cannot certify a different repository as the native execution actually used. Negative discovery requires all candidate namespaces to remain unchanged.
 

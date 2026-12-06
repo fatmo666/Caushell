@@ -15,8 +15,6 @@ use super::{
 pub(crate) struct PathRecords {
     pub regular_files_only: bool,
     pub domain: RuntimeArgumentDomain,
-    /// None is a bound on GNU xargs -0's decoded arguments only. The
-    /// producer itself can switch between NUL records and a line stream.
     pub separator: StreamRecordSeparator,
 }
 
@@ -56,7 +54,7 @@ pub(crate) fn stdin_path_records(
         }
         let mut resolved = resolve(upstream.command_index)?;
         if downstream.command_index == consumer
-            && let Some(root) = resolved.find_name_glob_record_root()
+            && let Some((root, true)) = resolved.find_name_glob_record_root()
         {
             return Some(PathRecords {
                 regular_files_only: false,

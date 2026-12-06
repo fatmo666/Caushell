@@ -2,6 +2,7 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: leading_options
 opaque_on_unresolved: true
+native_configuration: pip
 
 identity:
   canonical_name: pip

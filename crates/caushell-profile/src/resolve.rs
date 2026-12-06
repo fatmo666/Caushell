@@ -53,12 +53,12 @@ impl ResolvedInvocationArtifact {
         );
     }
 
-    /// A bounded path producer whose successful layouts emit NUL records.
-    pub fn find_name_glob_record_root(&self) -> Option<&str> {
+    /// A bounded path producer and whether every successful layout emits NUL records.
+    pub fn find_name_glob_record_root(&self) -> Option<(&str, bool)> {
         if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
             return None;
         }
-        self.bound.find_name_glob_root.as_deref()
+        self.bound.find_name_glob_root.as_deref().map(|root| (root, true))
     }
 
     /// Positive scalar contract; only explicitly declared shape inputs may

@@ -58,7 +58,7 @@ fn closure_is_generic_and_rejects_every_hidden_effect_or_configuration() {
         let mut bad = p.clone(); bad.forms[0].effects.push(Effect::new(kind)); assert!(!native_effect_contract_is_closed(&bad, contract));
     }
     let mut bad=p.clone();bad.forms[0].operation_semantics_unresolved=true;assert!(!native_effect_contract_is_closed(&bad,contract));
-    let mut bad=p.clone();bad.native_configuration=Some(NativeConfigurationSyntax::Git);assert!(!native_effect_contract_is_closed(&bad,contract));
+    let mut bad=p.clone();bad.native_configuration=Some(NativeConfigurationSyntax::Pip);assert!(!native_effect_contract_is_closed(&bad,contract));
 }
 #[test]
 fn unknown_literal_controls_and_controls_after_uncertain_fields_stay_unresolved() {

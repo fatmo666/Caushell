@@ -17,7 +17,7 @@ fn total_contract_requires_explicit_review_and_no_writable_mode() {
 #[test]
 fn indirect_configuration_and_non_data_implicit_input_cannot_opt_in() {
     let mut p = cat();
-    p.native_configuration = Some(NativeConfigurationSyntax::Git);
+    p.native_configuration = Some(NativeConfigurationSyntax::Pip);
     assert!(normalize_command_profile(p).is_err());
     let mut p = cat();
     p.forms[1].implicit_inputs.push(RawImplicitInput {
@@ -170,7 +170,7 @@ fn metadata_contract_cannot_hide_file_read_mutation_execution_or_unknown_annotat
         .insert("unknown_operation".into(), serde_json::json!(true));
     assert!(normalize_command_profile(raw).is_err());
     let mut raw = load_raw_command_profile_from_str(text).unwrap();
-    raw.native_configuration = Some(NativeConfigurationSyntax::Git);
+    raw.native_configuration = Some(NativeConfigurationSyntax::Pip);
     assert!(normalize_command_profile(raw).is_err());
     let mut raw = cat();
     raw.native_argv_effect_envelope = Some(NativeArgvEffectEnvelope::MetadataQuery);

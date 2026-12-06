@@ -10,6 +10,7 @@ struct Files {
     links: BTreeMap<String, String>,
     repository: bool,
     unavailable: bool,
+    layout: Option<GitRuntimeLayout>,
 }
 impl Files {
     fn clean() -> Self {
@@ -35,6 +36,10 @@ fn identity(n: u64) -> FileContentIdentity {
     }
 }
 impl FilesystemView for Files {
+    fn git_runtime(&self, _: &str) -> Option<GitRuntimeLayout> {
+        self.layout.clone()
+    }
+
     fn execution_filesystem_identity(&self) -> Option<ExecutionFilesystemIdentity> {
         ExecutionFilesystemIdentity::current_process()
     }
@@ -355,6 +360,96 @@ fn default_system_config_uses_the_observed_startup_executable() {
 #[test]
 fn startup_git_observation_does_not_override_a_write_in_the_current_action() {
     let r = check_git_startup(request_with_git_startup("cp a .git/config; git diff -- a"));
+    assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
+    assert!(r.decision_trace.evidence.iter().any(|e| {
+        matches!(&e.kind, EvidenceKind::ToolConfigParse(config)
+            if config.files.iter().any(|read| read.path == "/workspace/.git/config"
+                && read.status == FileContentStatus::Changed))
+    }));
+}
+
+#[test]
+fn default_system_layout_requires_both_current_identity_and_private_inventory() {
+    let layout = GitRuntimeLayout {
+        variant: "observed_git".into(),
+        system_config: "/trusted/gitconfig".into(),
+        configuration_snapshot_held: true,
+    };
+    let mut req = request("git ls-files");
+    req.shell_state_before
+        .variables
+        .retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
+    let run = |req: CheckRequest, layout: Option<GitRuntimeLayout>| {
+        ShellQueryCore::new()
+            .with_filesystem_view(Arc::new(Files {
+                layout,
+                ..Files::clean()
+            }))
+            .check(req)
+    };
+    assert_eq!(
+        run(req.clone(), Some(layout.clone())).decision,
+        Decision::NeedApproval
+    );
+    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
+        binding: ExecutionFrameBinding::for_request(&req, "fixture-owner"),
+        environment: vec![],
+        variables: vec![],
+        variable_values: vec![],
+        integer_variables: Default::default(),
+        pathname: None,
+        archive_defaults: Default::default(),
+        native_variants: BTreeMap::from([("git".into(), "observed_git".into())]),
+    });
+    assert_eq!(run(req.clone(), None).decision, Decision::NeedApproval);
+    assert_eq!(
+        run(req.clone(), Some(layout.clone())).decision,
+        Decision::Allow
+    );
+    let mut other = req.clone();
+    other.shell_state_before.execution_frame.as_mut().unwrap()
+        .native_variants.insert("git".into(), "different_git".into());
+    assert_eq!(
+        run(other, Some(layout.clone())).decision,
+        Decision::NeedApproval
+    );
+    assert_eq!(
+        run(
+            req,
+            Some(GitRuntimeLayout {
+                configuration_snapshot_held: false,
+                ..layout
+            })
+        )
+        .decision,
+        Decision::NeedApproval
+    );
+}
+
+#[test]
+fn held_git_snapshot_does_not_override_a_write_in_the_current_action() {
+    let mut req = request("cp a .git/config; git diff -- a");
+    req.shell_state_before
+        .variables
+        .retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
+    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
+        binding: ExecutionFrameBinding::for_request(&req, "fixture-owner"),
+        environment: vec![],
+        variables: vec![],
+        variable_values: vec![],
+        integer_variables: Default::default(),
+        pathname: None,
+        archive_defaults: Default::default(),
+        native_variants: BTreeMap::from([("git".into(), "observed_git".into())]),
+    });
+    let layout = GitRuntimeLayout {
+        variant: "observed_git".into(),
+        system_config: "/trusted/gitconfig".into(),
+        configuration_snapshot_held: true,
+    };
+    let r = ShellQueryCore::new()
+        .with_filesystem_view(Arc::new(Files { layout: Some(layout), ..Files::clean() }))
+        .check(req);
     assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
     assert!(r.decision_trace.evidence.iter().any(|e| {
         matches!(&e.kind, EvidenceKind::ToolConfigParse(config)

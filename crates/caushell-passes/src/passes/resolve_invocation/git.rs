@@ -840,13 +840,20 @@ pub(super) fn refresh(
         .get(command_index)
         .and_then(|c| c.command_name.as_deref());
     let filesystem = ctx.filesystem_view();
-    let at_current_entry = request
-        .shell_state_before
-        .filesystem_identity
-        .as_ref()
-        .is_some_and(|observed| {
-            filesystem.execution_filesystem_identity().as_ref() == Some(observed)
-        });
+    let native_layout = spelling.and_then(|spelling| {
+        let layout = filesystem.git_runtime(spelling)?;
+        (layout.validate().is_ok()
+            && entry.bindings.native_variant(spelling) == Some(layout.variant.as_str()))
+        .then_some(layout)
+    });
+    let at_current_entry = native_layout.is_some()
+        || request
+            .shell_state_before
+            .filesystem_identity
+            .as_ref()
+            .is_some_and(|observed| {
+                filesystem.execution_filesystem_identity().as_ref() == Some(observed)
+            });
     let count = ctx
         .evidence
         .iter()
@@ -940,13 +947,35 @@ pub(super) fn refresh(
     let mut state = GitConfiguration::default();
     let mut named_inputs = Vec::new();
     let base = cwd.as_deref().unwrap_or(request.shell_state_before.cwd());
-    let system_config = startup_system_config(
-        request,
-        spelling,
-        &environment,
-        shell_cwd.as_deref(),
-        &mut inputs,
-    );
+    if let Some(layout) = &native_layout {
+        inputs
+            .evidence
+            .options
+            .push(caushell_types::ToolConfigOptionEvidence {
+                path: layout.system_config.clone(),
+                line: 0,
+                order: inputs.evidence.options.len(),
+                option: "git.executor_native_layout".into(),
+                argument_sha256: Some(caushell_runner::content_sha256(
+                    serde_json::to_string(layout).unwrap().as_bytes(),
+                )),
+            });
+    }
+    let startup_system_config = if native_layout.is_none() {
+        startup_system_config(
+            request,
+            spelling,
+            &environment,
+            shell_cwd.as_deref(),
+            &mut inputs,
+        )
+    } else {
+        None
+    };
+    let system_config = native_layout
+        .as_ref()
+        .map(|layout| layout.system_config.as_str())
+        .or(startup_system_config);
     for source in crate::support::git_hooks::git_nonlocal_config_sources(
         &environment,
         base,
@@ -1413,6 +1442,19 @@ pub(super) fn refresh(
             cwd: root.clone(),
             value: ConfiguredExecutionValue::Unknown {
                 detail: "Git configuration/discovery namespace changed during resolution".into(),
+            },
+        });
+    }
+    if native_layout.as_ref().is_some_and(|layout| {
+        spelling.and_then(|s| inputs.view.git_runtime(s)).as_ref() != Some(layout)
+    }) {
+        sources.push(ConfiguredExecutionSource {
+            id: "git-config:changed_layout".into(),
+            config_source: "<executor Git layout>".into(),
+            may_execute: true,
+            cwd: root.clone(),
+            value: ConfiguredExecutionValue::Unknown {
+                detail: "owning executor Git layout changed during resolution".into(),
             },
         });
     }
