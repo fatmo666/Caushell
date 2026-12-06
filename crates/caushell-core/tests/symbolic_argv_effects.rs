@@ -119,6 +119,19 @@ fn metadata_and_data_arguments_do_not_invent_file_content_reads() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn gzip_standard_inspection_survives_a_path_change() {
+    for (option, expected) in [("-l", Decision::Allow), ("-d", Decision::NeedApproval)] {
+        let mut request = request(&format!("PATH=./bin:$PATH; gzip {option} $archives"));
+        request.shell_state_before = request
+            .shell_state_before
+            .with_environment_observation("GZIP", ShellEnvironmentValue::Absent);
+        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request, Default::default());
+        assert_eq!(result.decision, expected, "{:?}", result.reasons);
+    }
+}
+
+#[test]
 fn observed_gnu_gzip_list_retains_symbolic_read_effects() {
     use std::collections::BTreeMap;
 

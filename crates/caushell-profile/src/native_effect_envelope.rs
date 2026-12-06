@@ -540,20 +540,20 @@ impl GnuGzipReadMode {
 pub fn gnu_gzip_read_mode(
     profile: &CommandProfile,
     flag: &crate::ProjectedArg,
-    bindings: &crate::SessionBindings,
+    environment: &crate::ExecutionEnvironment<'_>,
     ordinary_native_lookup: bool,
 ) -> Option<GnuGzipReadMode> {
     use GnuGzipReadMode::*;
     use crate::{EnvironmentValueRef, SessionValue};
-    let no_defaults = match bindings.environment_value("GZIP") {
+    let no_defaults = match environment.value("GZIP") {
         EnvironmentValueRef::Absent => true,
         EnvironmentValueRef::Present(SessionValue::ExactScalar(value)) => value.is_empty(),
         _ => false,
     };
-    let attested = bindings.native_variant("gzip") == Some("gnu_modern");
+    let attested = environment.native_variant("gzip") == Some("gnu_modern");
     let wrapper = match profile.primary_name() {
         "gzip" if cfg!(target_os = "linux") && ordinary_native_lookup && no_defaults || attested => false,
-        "gunzip" if attested && bindings.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
+        "gunzip" if attested && environment.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
         _ => return None,
     };
     if profile.trust.source != crate::ProfileSourceKind::BuiltIn

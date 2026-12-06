@@ -510,10 +510,25 @@ pub(super) fn invalidate_command(
     // files. This proof is about resolution, not caller-shell variable writes.
     let reads_to_plain_scalars = bindings.has_native_variants()
         && plain_read_preserves_lookup(command, registry, bindings, parsed.shell_kind);
+    let path_only_export = command.command_name.as_deref() == Some("export")
+        && !command.command_name_runtime_data
+        && parsed.declaration_commands.iter().any(|declaration| {
+            if declaration.span != command.span
+                || declaration.kind != DeclarationCommandKind::Export
+                || declaration_has_shadow(declaration, bindings)
+                || declaration.options.iter().any(|option| !matches!(option.as_str(), "--" | "-n"))
+            {
+                return false;
+            }
+            let mut names = declaration.names.iter().map(String::as_str)
+                .chain(declaration.assignments.iter().map(|assignment| assignment.name.as_str()));
+            names.next() == Some("PATH") && names.all(|name| name == "PATH")
+        });
     if matches!(
         command.command_name.as_deref(),
-        Some("cd" | "pushd" | "popd" | "export" | "eval" | "source" | "." | "alias" | "unalias")
-    ) || (!command.prefix_assignments.is_empty() && !reads_to_plain_scalars)
+        Some("cd" | "pushd" | "popd" | "eval" | "source" | "." | "alias" | "unalias")
+    ) || (command.command_name.as_deref() == Some("export") && !path_only_export)
+        || (caushell_profile::non_path_prefix_assignments(command).next().is_some() && !reads_to_plain_scalars)
         || parsed
             .redirections
             .iter()
@@ -521,7 +536,7 @@ pub(super) fn invalidate_command(
     {
         bindings.forget_native_variants();
     }
-    if bindings.has_native_variants() && !reads_to_plain_scalars {
+    if bindings.has_native_variants() && !reads_to_plain_scalars && !path_only_export {
         let preserves = registry.is_some_and(|registry| {
             let result = caushell_profile::resolve_invocation_artifact_with_bindings(
                 registry,

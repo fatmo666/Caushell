@@ -440,7 +440,7 @@ pub(crate) fn literal_builtin_stream_tool(
 ) -> bool {
     command.command_name.as_deref() == Some(name)
         && !command.command_name_runtime_data
-        && command.prefix_assignments.is_empty()
+        && caushell_profile::non_path_prefix_assignments(command).next().is_none()
         && !aliases.contains_key(name)
         && !bindings.profile_has_alias_shadow(name)
         && bindings.function_binding(name).is_none()

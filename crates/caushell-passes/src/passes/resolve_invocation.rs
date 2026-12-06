@@ -8321,7 +8321,7 @@ fn expanded_static_xargs_children(
                         .is_some_and(|launcher| {
                             launcher.command_name.as_deref() == Some("xargs")
                                 && !launcher.command_name_runtime_data
-                                && launcher.prefix_assignments.is_empty()
+                                && caushell_profile::non_path_prefix_assignments(launcher).next().is_none()
                         }),
                 &mut resolved_child,
             );

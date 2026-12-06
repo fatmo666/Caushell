@@ -34,7 +34,10 @@ fn closed_effects(
         == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
         && resolved.bound.form_id.as_str() == "__native_argv_effect_envelope__"
         && resolved.materialized_projection.invocation.args.first().is_some_and(|flag| {
-            caushell_profile::gnu_gzip_read_mode(profile, flag, bindings, resolved.has_ordinary_native_lookup())
+            caushell_profile::gnu_gzip_read_mode(
+                profile, flag, &caushell_profile::ExecutionEnvironment::inherited(bindings),
+                resolved.has_ordinary_native_lookup(),
+            )
                 .is_some_and(caushell_profile::GnuGzipReadMode::is_inspection)
         });
     let info_zip_listing = resolved.bound.form_id.as_str() == "__info_zip_listing_effect_envelope__"

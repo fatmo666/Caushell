@@ -3,10 +3,16 @@
 //! for this invocation and to bindings projected for its children.
 use std::cell::OnceCell;
 
-use caushell_parse::CommandFact;
+use caushell_parse::{CommandFact, VariableAssignmentFact};
 use caushell_types::{ShellEnvironmentSnapshot, ShellEnvironmentValue};
 
 use crate::{EnvironmentValueRef, SessionBindings, SessionValue, materialize_prefix_environment};
+
+pub fn non_path_prefix_assignments(
+    command: &CommandFact,
+) -> impl Iterator<Item = &VariableAssignmentFact> {
+    command.prefix_assignments.iter().filter(|assignment| assignment.name != "PATH")
+}
 
 #[derive(Clone, Copy)]
 enum Scope<'a> {
@@ -61,6 +67,16 @@ impl<'a> ExecutionEnvironment<'a> {
         }
         self.prefix_value(name)
             .map_or_else(|| self.bindings.environment_value(name), EnvironmentValueRef::Present)
+    }
+
+    pub(crate) fn native_variant(&self, name: &str) -> Option<&str> {
+        match self.scope {
+            Scope::Inherited => self.bindings.native_variant(name),
+            Scope::Command(command) if command.prefix_assignments.is_empty() => {
+                self.bindings.native_variant(name)
+            }
+            _ => None,
+        }
     }
 
     pub fn scalar(&self, name: &str) -> Result<Option<&str>, String> {

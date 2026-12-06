@@ -763,13 +763,12 @@ fn resolve_invocation_with_proofs<'a>(
                 && bindings.function_binding(name).is_none()
         })
         .and_then(|name| bindings.native_variant(name));
-    // Only pass standard lookup facts for a command whose registered native
-    // spelling and lookup are still valid at this point in the shell.
+    let other_prefixes = || crate::non_path_prefix_assignments(command);
     let ordinary_native_lookup = !candidate_argv_only
         && profile.trust.source == crate::ProfileSourceKind::BuiltIn
         && profile.primary_name() == command_name
         && executable_spelling == Some(command_name)
-        && command.prefix_assignments.is_empty()
+        && other_prefixes().next().is_none()
         && bindings.ordinary_native_lookup_available()
         && match lookup_domain {
             crate::CommandLookupDomain::External => true,
@@ -791,7 +790,7 @@ fn resolve_invocation_with_proofs<'a>(
                     && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
                     && !bindings.profile_has_alias_shadow(command_name)
                     && bindings.function_binding(command_name).is_none())
-            && command.prefix_assignments.iter().all(|assignment| {
+            && other_prefixes().all(|assignment| {
                 matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
             }))
     {
@@ -822,7 +821,7 @@ fn resolve_invocation_with_proofs<'a>(
     let patterns_do_not_disappear = context.entry_pathname_options
         && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
         && literal_executable == Some(profile.primary_name())
-        && command.prefix_assignments.is_empty()
+        && other_prefixes().next().is_none()
         && !bindings.profile_has_alias_shadow(command_name)
         && bindings.function_binding(command_name).is_none()
         && bindings.ordinary_native_lookup_available()
@@ -1060,7 +1059,7 @@ fn resolve_invocation_with_proofs<'a>(
             let gzip_read_mode = (ordinary_native_lookup || native_variant.is_some())
                 .then(|| materialized_projection.invocation.args.first())
                 .flatten()
-                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, bindings, ordinary_native_lookup));
+                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, &environment, ordinary_native_lookup));
             crate::native_effect_envelope::close_symbolic_shell_argv(
                 profile, &materialized_projection, gzip_read_mode, &mut bound,
             );

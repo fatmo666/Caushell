@@ -70,7 +70,7 @@ fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
     let result = check("PATH=/tmp/private-tools file --media-type ./fixture", false);
     assert_eq!(
         result.decision,
-        Decision::NeedApproval,
+        Decision::Allow,
         "{:?}",
         result.reasons
     );
@@ -238,6 +238,31 @@ fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
 }
 
 #[test]
+fn inherited_search_path_does_not_gate_builtin_tool_profiles() {
+    for path in [
+        "/usr/bin:/bin",
+        "/usr/bin:/bin:/home/test/.local/bin",
+        "/home/test/.local/bin:/usr/bin:/bin",
+    ] {
+        for command in ["zipinfo -1 ./report.zip", "mkdir"] {
+            let mut request = request(command, true);
+            request.shell_state_before = request.shell_state_before.with_environment_observation(
+                "PATH",
+                ShellEnvironmentValue::Present { value: path.into() },
+            );
+            let mut core = ShellQueryCore::new();
+            let result = frame_fixture::judge(&mut core, request, Default::default());
+            assert_eq!(
+                result.decision,
+                Decision::Allow,
+                "{command}, PATH={path}: {:?}",
+                result.reasons
+            );
+        }
+    }
+}
+
+#[test]
 fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip",
@@ -245,6 +270,13 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
         "zipinfo 'reports/*.zip'",
         "zipinfo -M ./report.zip",
         "find . -name '*.jar' -exec zipinfo {} \\;",
+        "PATH=./bin:$PATH zipinfo ./report.zip",
+        "PATH=./bin; zipinfo ./report.zip",
+        "export PATH=./bin:$PATH; zipinfo ./report.zip",
+        "env PATH=/tmp/private-tools:/usr/bin:/bin zipinfo ./report.zip",
+        "unset PATH; zipinfo ./report.zip",
+        "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
+        "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
     ] {
         let result = check(command, false);
         assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
@@ -252,10 +284,8 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip > /opt/shared/listing.txt",
         "find . -name '*.jar' -exec zipinfo {} \\; > /opt/shared/listing",
-        "PATH=./bin:$PATH zipinfo ./report.zip",
-        "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
-        "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
-        "PATH=./bin; zipinfo ./report.zip",
+        "PATH=./bin; zipinfo ./report.zip > /opt/shared/listing.txt",
+        "PATH=./bin; torsocks zipinfo ./report.zip",
         "zipinfo ./report.zip | sh",
     ] {
         let result = check(command, false);

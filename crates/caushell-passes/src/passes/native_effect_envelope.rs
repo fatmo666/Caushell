@@ -68,10 +68,12 @@ pub(super) fn refine(
         && !materialized.shell_expansion_unresolved
         && shell == ShellKind::Bash
         && command.command_name.as_deref() == Some(profile.primary_name())
-        && command.prefix_assignments.is_empty()
+        && non_path_prefix_assignments(command).next().is_none()
         && matches!(bindings.command_lookup_domain(), CommandLookupDomain::External)
         && matches!(result, ResolveInvocationArtifactResult::Resolved(r)
-            if gnu_gzip_read_mode(profile, &argv.args[0], bindings, ordinary_native_lookup)
+            if gnu_gzip_read_mode(
+                profile, &argv.args[0], &ExecutionEnvironment::for_command(bindings, command), ordinary_native_lookup,
+            )
                 .is_some_and(|mode| mode.is_inspection() && mode.owns_argv_gap(&r.bound))
                 && r.bound.effects.iter().all(super::symbolic_native_inputs::read_effect));
     if !effect_profile && !gzip_inspection {
