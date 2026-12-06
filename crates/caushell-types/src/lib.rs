@@ -26,7 +26,7 @@ mod execution_frame_variable;
 mod git_runtime;
 mod pip_runtime;
 pub use execution_frame_variable::{ExecutionFrameVariable, ExecutionFrameVariableValue};
-pub use git_runtime::{GitRuntimeLayout, GitStartupObservation};
+pub use git_runtime::GitRuntimeLayout;
 pub use pip_runtime::{PIP_POSIX_CONFIG_VARIANT, PipRuntimeLayout};
 mod resource;
 pub use execution_frame::{
@@ -179,6 +179,7 @@ pub use session_summary::{
     SessionSummary, SessionVariableBinding, SessionVariableValue,
 };
 pub use shell_state::{
+    BashStartupDefaults,
     ShellAliasSnapshot, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellFunctionSnapshot,
     ShellPathnameSnapshot, ShellStateDelta, ShellStateKnowledge, ShellStateObservability,
     ShellStateSnapshot, ShellValueSnapshot, ShellVariableSnapshot,

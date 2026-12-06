@@ -55,6 +55,7 @@ pub struct SessionBindings {
     // never received a per-executable native variant.
     native_lookup_invalidated: bool,
     pathname_options: Option<caushell_types::ShellPathnameSnapshot>,
+    startup_noglob: Option<bool>,
     pathname_fields: Vec<caushell_types::PathnameFieldsEvidence>,
     entry_variables: Option<SessionSummary>,
     entry_environment: Option<SessionSummary>,
@@ -117,6 +118,7 @@ impl PartialEq for SessionBindings {
             archive_defaults,
             native_lookup_invalidated,
             pathname_options,
+            startup_noglob,
             pathname_fields,
             shell_kind,
             command_lookup_domain,
@@ -177,6 +179,12 @@ impl SessionBindings {
     }
     pub fn pathname_options(&self) -> Option<&caushell_types::ShellPathnameSnapshot> {
         self.pathname_options.as_ref()
+    }
+
+    pub fn pathname_noglob(&self) -> Option<bool> {
+        self.pathname_options()
+            .map(|options| options.noglob)
+            .or(self.startup_noglob)
     }
 
     pub fn set_pathname_fields(&mut self, fields: Vec<caushell_types::PathnameFieldsEvidence>) {
@@ -326,6 +334,9 @@ impl SessionBindings {
         });
         if self.pathname_options != other.pathname_options {
             self.pathname_options = None;
+        }
+        if self.startup_noglob != other.startup_noglob {
+            self.startup_noglob = None;
         }
         if self.pathname_fields != other.pathname_fields {
             self.pathname_fields.clear();
@@ -736,6 +747,15 @@ impl SessionBindings {
             bindings.child_environment.clear();
             bindings.entry_environment = None;
             bindings.child_environment_complete = true;
+        }
+
+        if let Some(defaults) = &shell_state.bash_startup_defaults {
+            bindings.insert_exact_scalar("IFS", &defaults.ifs);
+            match &defaults.globignore {
+                Some(value) => bindings.insert_exact_scalar("GLOBIGNORE", value),
+                None => bindings.remove("GLOBIGNORE"),
+            }
+            bindings.startup_noglob = Some(defaults.noglob);
         }
 
         for variable in &shell_state.variables {
@@ -1347,6 +1367,7 @@ impl SessionBindings {
         // An executor observation binds the parent frame only.
         self.forget_native_variants();
         self.pathname_options = None;
+        self.startup_noglob = None;
         self.pathname_fields.clear();
         self.aliases.clear();
         self.profile_shadowing_aliases.clear();

@@ -86,13 +86,6 @@ impl FilesystemView for LocalFilesystem {
     fn is_regular_file(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
-    #[cfg(unix)]
-    fn regular_file_identity(&self, path: &str) -> Option<caushell_types::FileContentIdentity> {
-        let metadata = std::fs::metadata(path).ok()?;
-        metadata
-            .is_file()
-            .then(|| caushell_types::FileContentIdentity::from_metadata(&metadata))
-    }
     fn entry(&self, path: &str) -> FilesystemEntry {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => match std::fs::read_link(path) {

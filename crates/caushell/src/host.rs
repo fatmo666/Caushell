@@ -213,10 +213,6 @@ impl FilesystemView for HeldGitFilesystem {
         self.inner.is_regular_file(path)
     }
 
-    fn regular_file_identity(&self, path: &str) -> Option<FileContentIdentity> {
-        self.inner.regular_file_identity(path)
-    }
-
     fn has_controlling_terminal_device(&self) -> bool {
         self.inner.has_controlling_terminal_device()
     }

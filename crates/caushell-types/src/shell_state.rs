@@ -140,6 +140,13 @@ impl ShellFunctionSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BashStartupDefaults {
+    pub ifs: String,
+    pub globignore: Option<String>,
+    pub noglob: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellStateSnapshot {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,9 +154,9 @@ pub struct ShellStateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_identity: Option<crate::ExecutionFilesystemIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_startup: Option<crate::GitStartupObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathname: Option<ShellPathnameSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bash_startup_defaults: Option<BashStartupDefaults>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<ShellEnvironmentSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -269,8 +276,8 @@ impl ShellStateSnapshot {
             cwd: cwd.into(),
             execution_frame: None,
             filesystem_identity: None,
-            git_startup: None,
             pathname: None,
+            bash_startup_defaults: None,
             environment: Vec::new(),
             variables: Vec::new(),
             positional_parameters: Vec::new(),
@@ -504,8 +511,8 @@ mod tests {
             cwd: "/tmp/project".to_string(),
             execution_frame: None,
             filesystem_identity: None,
-            git_startup: None,
             pathname: None,
+            bash_startup_defaults: None,
             environment: Vec::new(),
             variables: vec![ShellVariableSnapshot::new(
                 "USER_CMD",

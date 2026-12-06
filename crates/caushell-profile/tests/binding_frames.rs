@@ -1,11 +1,34 @@
 use caushell_profile::{BindingOrigin, EnvironmentValueRef as E, SessionBindings, SessionValue};
-use caushell_types::{CommandSequenceNo, SessionSummary, ShellStateKnowledge, ShellStateSnapshot};
+use caushell_types::{
+    BashStartupDefaults, CommandSequenceNo, SessionSummary, ShellStateKnowledge, ShellStateSnapshot,
+};
 
 fn summary(sequence: u64) -> SessionSummary {
     let mut summary = SessionSummary::new();
     summary.set_exact_scalar_variable("EXPORTED", "outside", true, CommandSequenceNo(sequence));
     summary.set_exact_scalar_variable("LOCAL", "local", false, CommandSequenceNo(sequence));
     summary
+}
+
+#[test]
+fn bash_startup_defaults_reach_the_owning_shell_bindings() {
+    let mut entry = ShellStateSnapshot::new("/workspace");
+    entry.bash_startup_defaults = Some(BashStartupDefaults {
+        ifs: " \t\n".into(),
+        globignore: None,
+        noglob: false,
+    });
+    let mut bindings = SessionBindings::from_summary_and_shell_state(&summary(1), &entry);
+    assert_eq!(bindings.get("IFS").unwrap().value, &SessionValue::exact_scalar(" \t\n"));
+    assert_eq!(bindings.environment_value("IFS"), E::Unknown);
+    assert!(bindings.get("GLOBIGNORE").is_none());
+    assert_eq!(bindings.environment_value("GLOBIGNORE"), E::Absent);
+    assert_eq!(bindings.pathname_noglob(), Some(false));
+    assert!(bindings.pathname_options().is_none());
+
+    bindings.enter_child_shell_environment();
+    assert!(bindings.get("IFS").is_none());
+    assert_eq!(bindings.pathname_noglob(), None);
 }
 
 #[test]

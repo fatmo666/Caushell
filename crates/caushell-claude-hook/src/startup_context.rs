@@ -1,3 +1,5 @@
+use std::{collections::BTreeMap, ffi::OsString};
+
 use super::*;
 use caushell_types::{ExecutionFrameObservation, ShellEnvironmentValue};
 
@@ -64,10 +66,6 @@ impl StartupContext {
     }
 }
 
-pub(crate) fn registers_bash_capture(payload: &str) -> bool {
-    serde_json::from_str::<SessionStartInput>(payload).is_ok_and(|input| input.source != "compact")
-}
-
 fn bash_path_candidate(
     hook_path: &ShellEnvironmentValue,
     plugin_root: Option<&Path>,
@@ -87,6 +85,22 @@ fn bash_path_candidate(
         .into_string()
         .ok()?;
     (path.len() <= MAX_FIELD_BYTES).then_some(path)
+}
+
+fn collect_environment(
+    entries: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Option<BTreeMap<String, ShellEnvironmentValue>> {
+    entries
+        .into_iter()
+        .map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            let value = match value.into_string() {
+                Ok(value) => ShellEnvironmentValue::Present { value },
+                Err(_) => ShellEnvironmentValue::Unknown,
+            };
+            Some((name, value))
+        })
+        .collect()
 }
 
 fn record_path(store: &Path, session: &str) -> PathBuf {
@@ -144,11 +158,16 @@ pub(crate) fn capture(
     if input.source == "compact" {
         return Ok("unavailable");
     }
-    let hook_path = first_bash_context::bounded_environment("PATH");
-    let Some(mut hook_environment) = first_bash_context::collect_environment(env::vars_os()) else {
+    let Some(mut hook_environment) = collect_environment(env::vars_os()) else {
         return Ok("unavailable");
     };
-    hook_environment.remove("PATH");
+    let hook_path = match hook_environment.remove("PATH") {
+        Some(ShellEnvironmentValue::Present { value }) if value.len() > MAX_FIELD_BYTES => {
+            ShellEnvironmentValue::Unknown
+        }
+        Some(value) => value,
+        None => ShellEnvironmentValue::Absent,
+    };
     let record = StartupContext {
         schema: SCHEMA,
         session_id: input.session_id,

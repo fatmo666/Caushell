@@ -44,10 +44,6 @@ impl FilesystemView for Files {
         ExecutionFilesystemIdentity::current_process()
     }
 
-    fn regular_file_identity(&self, path: &str) -> Option<FileContentIdentity> {
-        (path == "/usr/bin/git" && self.files.contains_key(path)).then(|| identity(5))
-    }
-
     fn entry(&self, path: &str) -> FilesystemEntry {
         if self.unavailable {
             return FilesystemEntry::Unavailable {
@@ -324,42 +320,40 @@ fn unknown_configuration_retains_all_missing_inputs_and_never_means_absent() {
     );
 }
 
-fn request_with_git_startup(command: &str) -> CheckRequest {
+fn request_with_current_git_files(command: &str) -> CheckRequest {
     let mut req = request(command);
-    req.shell_state_before.variables.retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
-    req.shell_state_before = req.shell_state_before
-        .with_exact_scalar_variable("PATH", "/usr/bin", true);
+    req.shell_state_before
+        .variables
+        .retain(|v| v.name != "GIT_CONFIG_NOSYSTEM");
     req.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
-    req.shell_state_before.git_startup = Some(GitStartupObservation {
-        executable: "/usr/bin/git".into(),
-        executable_identity: identity(5),
-        path_environment: "/usr/bin".into(),
-        system_config: "/trusted/gitconfig".into(),
-    });
     req
 }
 
-fn check_git_startup(req: CheckRequest) -> CheckResponse {
-    let mut files = Files::clean();
-    files.files.insert("/usr/bin/git".into(), String::new());
-    ShellQueryCore::new().with_filesystem_view(Arc::new(files)).check(req)
+fn check_current_git_files(req: CheckRequest) -> CheckResponse {
+    ShellQueryCore::new()
+        .with_filesystem_view(Arc::new(Files::clean()))
+        .check(req)
 }
 
 #[test]
-fn default_system_config_uses_the_observed_startup_executable() {
-    let req = request_with_git_startup("git ls-files");
-    let r = check_git_startup(req.clone());
+fn git_system_config_can_be_selected_explicitly() {
+    let r = check_current_git_files(request_with_current_git_files(
+        "GIT_CONFIG_SYSTEM=/trusted/gitconfig git ls-files",
+    ));
     assert_eq!(r.decision, Decision::Allow, "{:?}", r.reasons);
-
-    let mut unobserved = req;
-    unobserved.shell_state_before.git_startup = None;
-    let r = check_git_startup(unobserved);
+    assert!(r.decision_trace.evidence.iter().any(|e| {
+        matches!(&e.kind, EvidenceKind::ToolConfigParse(config)
+            if config.files.iter().any(|read| read.path == "/trusted/gitconfig"))
+    }));
+    let r = check_current_git_files(request_with_current_git_files("git ls-files"));
     assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
 }
 
 #[test]
-fn startup_git_observation_does_not_override_a_write_in_the_current_action() {
-    let r = check_git_startup(request_with_git_startup("cp a .git/config; git diff -- a"));
+fn git_config_observation_does_not_override_a_write_in_the_current_action() {
+    let r = check_current_git_files(request_with_current_git_files(
+        "cp a .git/config; GIT_CONFIG_SYSTEM=/trusted/gitconfig git diff -- a",
+    ));
     assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
     assert!(r.decision_trace.evidence.iter().any(|e| {
         matches!(&e.kind, EvidenceKind::ToolConfigParse(config)
