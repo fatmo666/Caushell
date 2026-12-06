@@ -91,6 +91,9 @@ pub trait FilesystemView: Send + Sync {
     fn is_regular_file(&self, _path: &str) -> bool {
         false
     }
+    fn regular_file_identity(&self, _path: &str) -> Option<caushell_types::FileContentIdentity> {
+        None
+    }
     /// A trusted namespace observation that /dev/tty is Linux character
     /// device 5:0. This does not observe whether the caller has a terminal.
     fn has_controlling_terminal_device(&self) -> bool {

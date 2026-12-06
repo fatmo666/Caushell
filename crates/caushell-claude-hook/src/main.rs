@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod first_bash_context;
+#[cfg(unix)]
+mod git_startup;
 mod startup_context;
 
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");

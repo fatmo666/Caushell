@@ -415,6 +415,72 @@ fn native_pathname(path: &str, home: Option<&str>) -> Option<String> {
     }
 }
 
+fn startup_system_config<'a>(
+    request: &'a CheckRequest,
+    spelling: Option<&str>,
+    environment: &crate::support::ExecutionEnvironment<'_>,
+    shell_cwd: Option<&str>,
+    inputs: &mut Inputs<'_>,
+) -> Option<&'a str> {
+    use caushell_types::FilesystemEntry;
+    use std::path::Path;
+
+    let lookup_path = |path: &Path| {
+        let absolute = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            Path::new(shell_cwd?).join(path)
+        };
+        absolute.into_os_string().into_string().ok()
+    };
+    let observation = request.shell_state_before.git_startup.as_ref()?;
+    let spelling = spelling?;
+    let executable = if spelling == "git" {
+        let path = environment.scalar("PATH").ok().flatten()?;
+        if path != observation.path_environment {
+            return None;
+        }
+        let mut resolved = None;
+        for directory in path.split(':') {
+            let candidate = lookup_path(&Path::new(directory).join("git"))?;
+            match inputs.entry(&candidate) {
+                FilesystemEntry::Missing => (),
+                FilesystemEntry::File => {
+                    resolved = Some(candidate);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        resolved?
+    } else if spelling.contains('/') {
+        lookup_path(Path::new(spelling))?
+    } else {
+        return None;
+    };
+    if executable != observation.executable
+        || !matches!(
+            (inputs.visible)(&executable),
+            crate::support::StaticFileContent::Unobserved
+        )
+        || inputs.view.regular_file_identity(&executable).as_ref()
+            != Some(&observation.executable_identity)
+    {
+        return None;
+    }
+    inputs
+        .evidence
+        .options
+        .push(caushell_types::ToolConfigOptionEvidence {
+            path: executable,
+            line: 0,
+            order: inputs.evidence.options.len(),
+            option: "git.shell_startup_executable".into(),
+            argument_sha256: None,
+        });
+    Some(&observation.system_config)
+}
+
 fn historical_nonexecutable(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
@@ -694,6 +760,7 @@ pub(super) fn refresh(
         let k = c.known_cwds();
         (k.len() == 1 && !c.has_unknown() && c.bounded_roots().is_empty()).then(|| k[0].to_string())
     });
+    let shell_cwd = cwd.clone();
     let directories = decoded_task_arguments(&bound, "working_directory");
     if let Some(directories) = directories {
         for dir in directories {
@@ -818,10 +885,25 @@ pub(super) fn refresh(
                 )),
             });
     }
+    let startup_system_config = if native_layout.is_none() {
+        startup_system_config(
+            request,
+            spelling,
+            &environment,
+            shell_cwd.as_deref(),
+            &mut inputs,
+        )
+    } else {
+        None
+    };
+    let system_config = native_layout
+        .as_ref()
+        .map(|layout| layout.system_config.as_str())
+        .or(startup_system_config);
     for source in crate::support::git_hooks::git_nonlocal_config_sources(
         &environment,
         base,
-        native_layout.as_ref().map(|l| l.system_config.as_str()),
+        system_config,
     ) {
         named_inputs.push(caushell_profile::ConfiguredInputSource {
             id: source.slot_name.into(),
