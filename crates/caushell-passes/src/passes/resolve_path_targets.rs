@@ -209,7 +209,9 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             })
             .collect();
         let mut comparisons = 0usize;
-        let completes_before_writer = |target: &Input, writer: &Input| {
+        let completes_before_writer = |target: &Input,
+                                       baseline: &namespace_state::Baseline,
+                                       writer: &Input| {
             entry_relocation::same_backup_operation(target, writer, &backup_groups)
                 || append_batches.as_ref().is_some_and(|pair| {
                     target.fact.source_node_id == pair.nonempty
@@ -223,6 +225,21 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             ) || target.namespace_effect == Some(caushell_types::PathNamespaceEffect::DirectoryCreate)
                 && ordered_transfers.get(writer.fact.source_node_id.as_str())
                     == Some(&target.fact.source_node_id)
+                || (target.namespace_effect == Some(PathNamespaceEffect::RegularFileWrite)
+                    && records
+                        .get(target.fact.source_node_id.as_str())
+                        .zip(records.get(writer.fact.source_node_id.as_str()))
+                        .is_some_and(|(first, later)| {
+                            matches!(
+                                &first.result,
+                                caushell_profile::ResolveInvocationArtifactResult::Resolved(native)
+                                    if native.bound.native_configuration_resolved
+                            ) && directory_setup::guarded_by_success(
+                                ctx.parsed_command(), first, later,
+                            )
+                        })
+                    && namespace_state::scope_preservation(target, baseline, target, baseline)
+                        .is_some())
         };
         let stable_producers = if namespace_operations_complete(ctx, false) {
             namespace_state::stable_producers(
@@ -254,7 +271,9 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     if comparisons > 65536 {
                         return true;
                     }
-                    if *other == index || completes_before_writer(&inputs[index], &inputs[*other]) {
+                    if *other == index
+                        || completes_before_writer(&inputs[index], &baselines[index], &inputs[*other])
+                    {
                         return false;
                     }
                     let overlaps = namespace_state::overlaps(
@@ -611,8 +630,8 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             record.result(),
                             caushell_profile::ResolveInvocationArtifactResult::Resolved(_)
                         ) && !bound.operation_semantics_unresolved
-                            && bound.effects.iter().all(|effect| {
-                                match effect.kind {
+                            && bound.effects.iter().all(|sibling| {
+                                match sibling.kind {
                                     EffectKind::ReadPath
                                     | EffectKind::WritePath
                                     | EffectKind::MovePath
@@ -621,8 +640,19 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                                     | EffectKind::ImportPackage => true,
                                     // Metadata references (such as touch -r) do
                                     // not rewrite the writer's namespace.
-                                    EffectKind::TargetPath => effect.filesystem_namespace_impact()
+                                    EffectKind::TargetPath => sibling.filesystem_namespace_impact()
                                         == FilesystemNamespaceImpact::Neutral,
+                                    // Keep the policy finding for discarding worktree contents.
+                                    // The native profile's separate write effects carry its paths.
+                                    EffectKind::RepositoryOperation
+                                        if bound.native_configuration_resolved
+                                            && effect.namespace_effect
+                                                == Some(PathNamespaceEffect::RegularFileWrite) =>
+                                    {
+                                        sibling.repository_operation
+                                            == Some(caushell_types::RepositoryOperationKind::TrackedWorktreeDiscard)
+                                            && matches!(sibling.target, EffectTarget::None)
+                                    }
                                     // A native configuration loader can participate only after
                                     // complete current-action parse evidence. Executable hooks
                                     // remain separate effects and fail this closed-effect test.
