@@ -47,7 +47,7 @@ user_site = Path(site.getusersitepackages()).relative_to(Path.home())
 if not user_site.parts or ".." in user_site.parts:
     raise ValueError("default user site has no home-relative location")
 manifest = dict(schema="caushell.cpython-module-cli/v1", platform=sys.platform,
-                version=list(sys.version_info[:3]), image_digest=image,
+                image_digest=image,
                 safe_path_flag=hasattr(sys.flags, "safe_path"),
                 executable=executable, files=files,
                 account=dict(uid=os.getuid(), euid=os.geteuid(), gid=os.getgid(), egid=os.getegid()), account_home=str(home),

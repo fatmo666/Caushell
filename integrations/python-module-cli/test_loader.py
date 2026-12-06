@@ -23,7 +23,7 @@ class LoaderTests(unittest.TestCase):
                          runtime_name="test", shell_kind="bash", cwd=str(self.work), command_sha256="a"*64),
                          node_id="module-node", runtime="python", module="py_compile",
                          command="python3 -m py_compile a.py", cwd=str(self.work))
-        self.manifest = dict(schema="caushell.cpython-module-cli/v1", platform="linux", version=[3, 13, 0], safe_path_flag=True,
+        self.manifest = dict(schema="caushell.cpython-module-cli/v1", platform="linux", safe_path_flag=True,
                              image_digest="sha256:"+"b"*64, executable=str(self.runtime/"python3"),
                              files={str(p):file_digest(p) for p in self.runtime.iterdir()},
                              module_origins={"py_compile":str(self.runtime/"py_compile.py")},
@@ -112,10 +112,12 @@ class AdditionalBoundaryTests(unittest.TestCase):
         self.execution["environment"]["LD_AUDIT"]=dict(status="present",value="/tmp/audit.so")
         with self.assertRaises(IncompleteIdentity):self.identity()
 
-    def test_version_metadata_does_not_select_a_loading_rule(self):
-        for version in ([3, 11, 9], [3, 13, 0]):
-            self.manifest["version"] = version
-            self.assertEqual(self.identity()["module_file"], self.manifest["module_origins"]["py_compile"])
+    def test_legacy_manifest_keeps_its_approved_digest(self):
+        self.manifest["version"] = [3, 12, 3]
+        approved = digest(self.manifest)
+        identity = self.identity()
+        self.assertEqual(identity["loading_contract_sha256"], approved)
+        self.assertEqual(grant_permission(identity, "g", {approved})["loading_contract_sha256"], approved)
 
     def test_user_base_override_with_ignore_environment_stays_unproved(self):
         self.execution["argv"].insert(1, "-E")
