@@ -1478,6 +1478,9 @@ pub(super) fn refresh(
                     ConfiguredExecutionValue::Command { .. } => true,
                 }
         });
+    let regular_index_write = system_config.is_some()
+        && inputs.evidence.complete
+        && sources.iter().all(|source| !source.may_execute);
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         if let Some(index_path) = index_path {
             for effect in &mut resolved.bound.effects {
@@ -1485,6 +1488,10 @@ pub(super) fn refresh(
                     && target.convention == "git.index"
                 {
                     target.path.clone_from(&index_path);
+                    if regular_index_write && effect.kind == EffectKind::WritePath {
+                        effect.namespace_effect =
+                            Some(caushell_types::PathNamespaceEffect::RegularFileWrite);
+                    }
                 }
             }
         } else if writes_index && !no_repository {
