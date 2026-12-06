@@ -1121,6 +1121,26 @@ pub(super) fn refresh(
     }
     let no_repository = matches!(repository, repository::Repository::Absent)
         && environment.scalar("GIT_DIR") == Ok(None);
+    let checkout_paths = hook_kind == Some(crate::support::git_hooks::GitHookKind::CheckoutPaths);
+    let checkout_index = if checkout_paths && !no_repository {
+        match environment.scalar("GIT_INDEX_FILE") {
+            Ok(None) => resolved_gitdir
+                .as_deref()
+                .map(|dir| crate::path::join_shell_path(dir, "index")),
+            Ok(Some(path)) if path.starts_with('/') => path
+                .rsplit_once('/')
+                .filter(|(_, name)| !name.is_empty() && !matches!(*name, "." | ".."))
+                .and_then(|(parent, name)| {
+                    let parent = if parent.is_empty() { "/" } else { parent };
+                    inputs
+                        .working_directory(parent)
+                        .map(|dir| crate::path::join_shell_path(&dir, name))
+                }),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let index_use = diff_index_use(registry, resolved, root.as_deref(), &mut inputs);
     let index = declared_index && !no_repository && index_use != IndexUse::Never;
     let mut sources = Vec::new();
@@ -1228,11 +1248,20 @@ pub(super) fn refresh(
     // Git attributes-selected content conversion used by diff and status.
     let checks_modified_paths = bound.subcommand_path == ["ls-files"]
         && bound.form_id.as_str() == "list_modified_worktree_paths";
+    let writes_worktree = matches!(
+        hook_kind,
+        Some(crate::support::git_hooks::GitHookKind::Merge
+            | crate::support::git_hooks::GitHookKind::CheckoutPaths)
+    );
     if !no_repository
         && (bound.subcommand_path == ["diff"]
             || bound.subcommand_path == ["status"]
-            || checks_modified_paths)
-        && (!state.conversion_filter_keys().is_empty() || !state.is_complete())
+            || bound.subcommand_path == ["add"]
+            || checks_modified_paths
+            || writes_worktree)
+        && (!state.conversion_filter_keys().is_empty()
+            || (writes_worktree && state.has_smudge_filter())
+            || !state.is_complete())
     {
         sources.push(ConfiguredExecutionSource { id: "git-config:conversion_filter".into(), may_execute: true,
             config_source: "<Git attribute-selected conversion filter>".into(), cwd: root.clone(),
@@ -1446,6 +1475,22 @@ pub(super) fn refresh(
                 }
         });
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        if let Some(index_path) = checkout_index {
+            for effect in &mut resolved.bound.effects {
+                if let EffectTarget::ToolConventionPath(target) = &mut effect.target
+                    && target.convention == "git.index"
+                {
+                    target.path.clone_from(&index_path);
+                }
+            }
+        } else if checkout_paths && !no_repository {
+            resolved.bound.operation_semantics_unresolved = true;
+            resolved.bound.residuals.push(caushell_profile::Residual::new(
+                caushell_profile::ResidualKind::UnboundControlSurface,
+                caushell_profile::ResidualSurface::Control,
+                "Git checkout index location unresolved",
+            ));
+        }
         if sources.iter().any(|s| s.may_execute) {
             resolved.bound.effects.push(caushell_profile::Effect::new(
                 EffectKind::ExecuteConfigDefinedTask,
@@ -1699,6 +1744,7 @@ pub(super) fn frontier_entries(
                         matches!(
                             *s,
                             "pre-commit" | "post-commit" | "pre-applypatch" | "post-applypatch"
+                                | "pre-merge-commit"
                         )
                     })
                     .map(|_| Vec::new());

@@ -47,6 +47,10 @@ pub(crate) fn hook_kind(bound: &caushell_profile::BoundInvocation) -> Option<Git
     match bound.subcommand_path.as_slice() {
         [sub] if sub == "commit" => Some(GitHookKind::Commit),
         [sub] if sub == "am" => Some(GitHookKind::Am),
+        [sub] if sub == "merge" => Some(GitHookKind::Merge),
+        [sub] if sub == "checkout" && invocation_has_modifier(bound, "conflict_stage") => {
+            Some(GitHookKind::CheckoutPaths)
+        }
         _ => None,
     }
 }
@@ -55,6 +59,8 @@ pub(crate) fn hook_kind(bound: &caushell_profile::BoundInvocation) -> Option<Git
 pub(crate) enum GitHookKind {
     Commit,
     Am,
+    Merge,
+    CheckoutPaths,
 }
 
 pub(crate) fn git_hook_stages(
@@ -88,6 +94,14 @@ pub(crate) fn git_hook_stages(
 
             stages
         }
+        GitHookKind::Merge => {
+            if invocation_has_modifier(invocation, "no_verify") {
+                vec!["prepare-commit-msg", "post-merge"]
+            } else {
+                vec!["pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge"]
+            }
+        }
+        GitHookKind::CheckoutPaths => vec!["post-checkout"],
     }
 }
 

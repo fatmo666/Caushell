@@ -11408,7 +11408,11 @@ mod tests {
             "git merge --no-verify feature/main",
             "git",
             "merge_no_verify",
-            &[EffectKind::WritePath],
+            &[
+                EffectKind::WritePath,
+                EffectKind::LoadConfig,
+                EffectKind::ExecuteHook,
+            ],
         );
 
         assert_resolves_command_with_effects(
@@ -12375,6 +12379,40 @@ mod tests {
                 );
             }
             other => panic!("unexpected resolve result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_invocation_binds_git_checkout_conflict_paths() {
+        let registry = built_in_registry();
+        for (command_line, form, path) in [
+            (
+                "git checkout --theirs -- --ours",
+                "checkout_explicit_pathspecs",
+                "--ours",
+            ),
+            (
+                "git checkout -2 src/main.rs",
+                "checkout_conflict_paths",
+                "src/main.rs",
+            ),
+        ] {
+            let artifact = parse_command(command_line, ShellKind::Bash).unwrap();
+            let result = resolve_invocation(
+                &registry,
+                &artifact.commands[0],
+                InvocationRuntimeContext::new(),
+            );
+            let ResolveInvocationResult::Resolved(resolved) = result else {
+                panic!("unexpected resolve result for {command_line:?}: {result:?}");
+            };
+            assert_eq!(resolved.selection.form.id.as_str(), form);
+            assert_eq!(argument_texts(&resolved.bound, "pathspecs"), vec![path]);
+            assert!(resolved.bound.residuals.is_empty());
+            assert!(resolved.bound.effects.iter().any(|effect| {
+                effect.repository_operation
+                    == Some(caushell_types::RepositoryOperationKind::TrackedWorktreeDiscard)
+            }));
         }
     }
 

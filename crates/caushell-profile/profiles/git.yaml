@@ -3245,6 +3245,8 @@ subcommands:
                 kind: remaining_args
               cardinality: optional_many
           effects:
+            - &git_merge_config_read {kind: load_config, target: {kind: tool_convention_path, path: .git/config, convention: git.local_config, purpose: tool_config}}
+            - &git_merge_index_read {kind: read_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
             - kind: write_path
               target:
                 kind: tool_convention_path
@@ -3296,6 +3298,8 @@ subcommands:
                 kind: remaining_args
               cardinality: optional_many
           effects:
+            - *git_merge_config_read
+            - *git_merge_index_read
             - kind: write_path
               target:
                 kind: tool_convention_path
@@ -3335,6 +3339,8 @@ subcommands:
                 kind: remaining_args
               cardinality: optional_many
           effects:
+            - *git_merge_config_read
+            - *git_merge_index_read
             - kind: write_path
               target:
                 kind: tool_convention_path
@@ -3346,6 +3352,9 @@ subcommands:
                 kind: mutation_scope
                 scope_kind: repository_worktree
                 path_set: tracked
+            - kind: execute_hook
+              target:
+                kind: none
       modifiers:
         - {id: no_verify, matcher: {kind: any_flag, flags: [--no-verify]}}
         - id: abort
@@ -5534,11 +5543,36 @@ subcommands:
               repository_operation: tracked_worktree_discard
 
             - {kind: read_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
+        - id: checkout_conflict_paths
+          selector:
+            kind: all
+            items: [{kind: no_dash_dash}, {kind: has_modifier, modifier: conflict_stage}]
+          parameters:
+            - name: pathspecs
+              semantic:
+                kind: path
+                role: write
+                purpose: generic_operand
+              binding:
+                kind: remaining_positionals
+              cardinality: required_many
+          effects:
+            - kind: write_path
+              target:
+                kind: slot
+                name: pathspecs
+            - kind: repository_operation
+              target:
+                kind: none
+              repository_operation: tracked_worktree_discard
+            - {kind: read_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
         - id: checkout_branch_worktree
           selector:
             kind: all
             items:
               - kind: no_dash_dash
+              - kind: not
+                item: {kind: has_modifier, modifier: conflict_stage}
               - kind: has_positional_at
                 index: 0
               - kind: not
@@ -5586,6 +5620,13 @@ subcommands:
               repository_operation: tracked_worktree_discard
             - {kind: read_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
       modifiers:
+        - id: conflict_stage
+          matcher:
+            kind: any_flag
+            flags: ["-2", "--ours", "-3", "--theirs"]
+          effects:
+            - {kind: load_config, target: {kind: tool_convention_path, path: .git/config, convention: git.local_config, purpose: tool_config}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
         - id: force
           matcher:
             kind: any_flag
