@@ -74,7 +74,7 @@ pub(crate) fn module_contract_evidence(
                 SemanticResolution::NotApplicable{..}=>continue,
                 _=>{changed=true;break;}
             };
-            changed|=roots.iter().any(|root|identity.files.keys().chain(identity.namespace.iter().map(|o|&o.path)).chain(identity.directories.iter().map(|o|&o.path)).any(|path|caushell_query::path_is_within_root(path,root)||caushell_query::path_is_within_root(root,path)));
+            changed|=roots.iter().any(|root|identity.namespace.iter().map(|o|&o.path).chain(identity.directories.iter().map(|o|&o.path)).any(|path|caushell_query::path_is_within_root(path,root)||caushell_query::path_is_within_root(root,path)));
         }
         if changed{evidence.identity_verified=false;evidence.grant_id=None;evidence.gap=Some("another operation may invalidate the module loading closure".into());}
         Some(evidence)

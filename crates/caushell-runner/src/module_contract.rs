@@ -1,5 +1,5 @@
 //! Request-scoped admission supplied on the private executor control boundary.
-use crate::{FilesystemView, runtime_file_matches};
+use crate::FilesystemView;
 use caushell_types::*;
 use std::time::{Duration, Instant};
 
@@ -29,19 +29,12 @@ impl ModuleContractScope {
         {
             return Err("module admission exceeds its bounds".into());
         }
-        if identities.iter().map(|f| f.files.len()).sum::<usize>() > 256
-            || identities.iter().map(|f| f.namespace.len()).sum::<usize>() > 4096
+        if identities.iter().map(|f| f.namespace.len()).sum::<usize>() > 4096
             || identities
                 .iter()
                 .map(|f| f.directories.len())
                 .sum::<usize>()
                 > 64
-            || identities
-                .iter()
-                .flat_map(|f| f.files.values())
-                .map(|f| f.size as u128)
-                .sum::<u128>()
-                > 134_217_728
         {
             return Err("module closure observation budget exceeded".into());
         }
@@ -51,10 +44,9 @@ impl ModuleContractScope {
                 || f.invocation.runtime.is_empty() || f.invocation.runtime.len() > 128
                 || f.invocation.module.is_empty() || f.invocation.module.len() > 256
                 || f.invocation.command.len() > 65536 || !crate::directory_path_is_resolved(&f.invocation.cwd)
-                || f.files.is_empty() || f.files.len() > 128 || f.namespace.is_empty() || f.namespace.len() > 4096
+                || !crate::directory_path_is_resolved(&f.executable) || !crate::directory_path_is_resolved(&f.module_file)
+                || f.namespace.is_empty() || f.namespace.len() > 4096
                 || f.directories.len() > 64 || f.environment.len() > 128
-                || !f.files.contains_key(&f.executable) || !f.files.contains_key(&f.module_file)
-                || f.files.iter().any(|(p, v)| !crate::directory_path_is_resolved(p) || !hex(&v.sha256) || v.size > crate::MAX_RUNTIME_FILE_BYTES as u64)
                 || f.environment.iter().any(|(k,v)| k.is_empty() || k.len()>256 || k.contains('\0') || matches!(v,ShellEnvironmentValue::Unknown) || matches!(v,ShellEnvironmentValue::Present{value} if value.len()>65536 || value.contains('\0')))
             { return Err("invalid or incompletely bound module identity".into()); }
         }
@@ -110,11 +102,8 @@ impl ModuleContractScope {
         };
         let digest = f.sha256();
         evidence.identity_sha256 = Some(digest.clone());
-        if !fresh(f, view) {
-            evidence.gap = Some(
-                "module files, search namespace or directory observations are stale or incomplete"
-                    .into(),
-            );
+        if !namespace_is_current(f, view) {
+            evidence.gap = Some("module search namespace is stale or incomplete".into());
             return evidence;
         }
         evidence.identity_verified = true;
@@ -134,11 +123,12 @@ impl ModuleContractScope {
         evidence
     }
     pub fn all_fresh(&self, view: &dyn FilesystemView) -> bool {
-        self.expires > Instant::now() && self.identities.iter().all(|f| fresh(f, view))
+        self.expires > Instant::now()
+            && self.identities.iter().all(|f| namespace_is_current(f, view))
     }
 }
 
-fn fresh(f: &ModuleIdentityFact, view: &dyn FilesystemView) -> bool {
+fn namespace_is_current(f: &ModuleIdentityFact, view: &dyn FilesystemView) -> bool {
     if view.source() == FilesystemObservationSource::Unavailable {
         return false;
     }
@@ -147,35 +137,6 @@ fn fresh(f: &ModuleIdentityFact, view: &dyn FilesystemView) -> bool {
             || !crate::directory_path_is_resolved(&o.path)
             || matches!(o.entry, FilesystemEntry::Unavailable { .. })
             || view.entry(&o.path) != o.entry
-        {
-            return false;
-        }
-    }
-    for o in &f.directories {
-        if o.source != view.source()
-            || o.status != DirectoryReadStatus::Complete
-            || !o.limits.is_valid()
-        {
-            return false;
-        }
-        let current = view.read_directory(&o.path, o.limits);
-        if current.complete_entries(&o.path, o.limits).is_none() || current.observation != *o {
-            return false;
-        }
-    }
-    for (path, expected) in &f.files {
-        let o = view.runtime_file(path);
-        if !matches!(
-            (view.source(), o.content.source),
-            (
-                FilesystemObservationSource::CurrentProcess,
-                FileContentSource::CurrentProcess
-            ) | (
-                FilesystemObservationSource::SuppliedView,
-                FileContentSource::SuppliedView
-            )
-        ) || !runtime_file_matches(&o, path, expected)
-            || (path == &f.executable && o.executable != Some(true))
         {
             return false;
         }

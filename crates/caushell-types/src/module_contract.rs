@@ -18,8 +18,7 @@ pub struct ModuleInvocation {
     pub cwd: String,
 }
 
-/// A loader component certifies its complete startup/search/dependency closure
-/// for this invocation. The core verifies freshness, not language import rules.
+/// Loader observations for the startup and module selection of this invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleIdentityFact {
@@ -28,8 +27,10 @@ pub struct ModuleIdentityFact {
     pub loading_contract_sha256: String,
     pub executable: String,
     pub module_file: String,
+    #[serde(default)]
     pub files: BTreeMap<String, RuntimeFile>,
     pub namespace: Vec<FilesystemObservation>,
+    #[serde(default)]
     pub directories: Vec<DirectoryObservation>,
     pub environment: BTreeMap<String, ShellEnvironmentValue>,
 }

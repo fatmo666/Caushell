@@ -1,9 +1,8 @@
-"""Static loader binding for a deployment-pinned CPython CLI.
+"""Bind the startup and module selection of a registered CPython CLI.
 
 This trusted executor component never imports the proposed module or compiles,
-parses, executes, or inspects the body of a user source file. The owner must
-maintain the pinned image/immutable library closure for the admission lifetime.
-It returns identity facts only; permission is a separate explicit host policy.
+parses, executes, or inspects the body of a user source file. Permission is a
+separate explicit host policy.
 """
 from dataclasses import dataclass
 import hashlib
@@ -11,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import stat
-import struct
 import time
 
 
@@ -27,20 +25,6 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
-def metadata(value):
-    return dict(device=value.st_dev, inode=value.st_ino, size=value.st_size,
-                modified_seconds=value.st_mtime_ns // 10**9,
-                modified_nanos=value.st_mtime_ns % 10**9,
-                changed_seconds=value.st_ctime_ns // 10**9,
-                changed_nanos=value.st_ctime_ns % 10**9)
-
-
-def metadata_bytes(value):
-    return struct.pack("<QQQqqqq", value["device"], value["inode"], value["size"],
-                       value["modified_seconds"], value["modified_nanos"],
-                       value["changed_seconds"], value["changed_nanos"])
-
-
 def entry(path):
     try:
         value = os.lstat(path)
@@ -53,57 +37,25 @@ def entry(path):
     return dict(kind="file")
 
 
-def file_digest(path):
-    path = Path(path)
-    if str(path.resolve(strict=True)) != str(path) or not path.is_file():
-        raise IncompleteIdentity("runtime artifacts must use resolved regular paths")
-    before = path.stat()
-    if before.st_size > 33554432:
-        raise IncompleteIdentity("runtime artifact byte budget exceeded")
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    if metadata(before) != metadata(path.stat()):
-        raise IncompleteIdentity("runtime artifact changed")
-    return dict(sha256=h.hexdigest(), size=before.st_size)
-
-
-def directory_observation(path):
-    path = str(path)
+def directory_names(path):
     if str(Path(path).resolve(strict=True)) != path:
         raise IncompleteIdentity("search roots must be namespace-resolved")
-    before = os.stat(path)
-    entries = []
-    for name in sorted(os.listdir(path), key=os.fsencode):
-        if not name or name in (".", "..") or "/" in name or "\0" in name:
-            raise IncompleteIdentity("invalid search directory entry")
-        value = os.lstat(os.path.join(path, name))
-        kind = (0 if stat.S_ISREG(value.st_mode) else 1 if stat.S_ISDIR(value.st_mode)
-                else 2 if stat.S_ISLNK(value.st_mode) else 3)
-        entries.append((name, kind, metadata(value)))
-    names = sum(len(os.fsencode(name)) for name, _, _ in entries)
-    if len(entries) > 4096 or names > 65536 or metadata(before) != metadata(os.stat(path)):
-        raise IncompleteIdentity("search directory is changed or exceeds its budget")
-    h = hashlib.sha256(metadata_bytes(metadata(before)))
-    for name, kind, identity in entries:
-        encoded = name.encode("utf-8", "strict")
-        h.update(struct.pack("<Q", len(encoded)))
-        h.update(encoded)
-        h.update(bytes([kind]))
-        h.update(metadata_bytes(identity))
-    return dict(source="current_process", path=path, status="complete",
-                limits=dict(max_entries=4096, max_name_bytes=65536),
-                entries_observed=len(entries), name_bytes_observed=names,
-                sha256=h.hexdigest(), identity=metadata(before), detail=None), entries
+    with os.scandir(path) as entries:
+        names = []
+        name_bytes = 0
+        for item in entries:
+            name_bytes += len(os.fsencode(item.name))
+            if len(names) >= 4096 or name_bytes > 65536:
+                raise IncompleteIdentity("search directory exceeds its budget")
+            names.append(item.name)
+    return names
 
 
 @dataclass(frozen=True)
 class NamespaceLease:
     """Issued by the deployment owner, kept current through execution completion.
 
-    is_current must verify the immutable image/library roots and the actual
-    execution namespace, not merely echo fields supplied by a tool.
+    is_current verifies the deployment and the owning execution namespace.
     """
     namespace_id: str
     image_digest: str
@@ -135,7 +87,6 @@ def interpreter_lookup(argv0, cwd, environment, executable):
     Original symlink spellings also participate in venv/._pth discovery.
     """
     namespace = []
-    directories = {}
 
     def observe(path):
         path = os.path.abspath(path)
@@ -156,9 +107,6 @@ def interpreter_lookup(argv0, cwd, environment, executable):
         spelling = None
         for directory in path["value"].split(os.pathsep):
             directory = directory if os.path.isabs(directory) else os.path.join(cwd, directory)
-            if os.path.isdir(directory):
-                resolved_directory = str(Path(directory).resolve(strict=True))
-                directories[resolved_directory] = directory_observation(resolved_directory)[0]
             candidate = observe(os.path.join(directory, argv0))
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 spelling = candidate
@@ -173,13 +121,12 @@ def interpreter_lookup(argv0, cwd, environment, executable):
         configuration = observe(configuration)
         if entry(configuration) != dict(kind="missing"):
             raise IncompleteIdentity("invocation-specific runtime path configuration is present")
-    # Include link targets/ancestors too; immutable artifact files alone do not
-    # pin a mutable symlink spelling. Path.resolve rejects missing loops.
+    # The selected path and its link targets affect startup lookup.
     for observation in list(namespace):
         if observation["entry"].get("kind") == "symlink":
             resolved = str(Path(observation["path"]).resolve(strict=True))
             observe(resolved)
-    return namespace, list(directories.values())
+    return namespace
 
 
 def attest(query, manifest, execution, lease):
@@ -230,7 +177,7 @@ def attest(query, manifest, execution, lease):
     if any(environment[name]["status"] == "present" and environment[name].get("value")
            for name in ("__PYVENV_LAUNCHER__", "PYTHONEXECUTABLE")):
         raise IncompleteIdentity("interpreter launcher environment is not pinned")
-    namespace, directories = interpreter_lookup(argv[0], query["cwd"], environment, manifest["executable"])
+    namespace = interpreter_lookup(argv[0], query["cwd"], environment, manifest["executable"])
     roots = list(manifest["search_roots"])
     if "-S" not in options:
         roots += list(manifest["site_directories"])
@@ -260,47 +207,38 @@ def attest(query, manifest, execution, lease):
     cwd_search = "-I" not in options and "-P" not in options
     if cwd_search:
         roots.insert(0, query["cwd"])
-    for path in dict.fromkeys(roots):
+    roots = list(dict.fromkeys(roots))
+    if len(roots) > 64:
+        raise IncompleteIdentity("search path budget exceeded")
+    for path in roots:
         observed = entry(path)
         namespace.append(dict(source="current_process", path=path, entry=observed))
         if observed == dict(kind="missing"):
             continue
-        snapshot, entries = directory_observation(path)
-        directories.append(snapshot)
-        if len(directories) > 64:
-            raise IncompleteIdentity("search path budget exceeded")
+        names = directory_names(path)
         if path == query["cwd"] and cwd_search:
             reserved = set(manifest["reserved_import_names"]) | {module.split(".")[0], "sitecustomize", "usercustomize"}
             suffixes = (".py", ".pyc", *manifest["extension_suffixes"])
             if any(name in reserved or any(name == base + suffix for suffix in suffixes for base in reserved)
-                   for name, _, _ in entries):
+                   for name in names):
                 raise IncompleteIdentity("workspace can shadow the registered loading closure")
         if "-S" not in options:
-            if path in manifest["site_directories"] and any(name.endswith(".pth") for name, _, _ in entries):
+            if path in manifest["site_directories"] and any(name.endswith(".pth") for name in names):
                 raise IncompleteIdentity("executable .pth startup needs a separate loading contract")
             for name in ("sitecustomize", "usercustomize"):
                 if any(n == name or n == name + ".py" or n == name + ".pyc" or any(n == name + s for s in manifest["extension_suffixes"])
-                       for n, _, _ in entries):
+                       for n in names):
                     raise IncompleteIdentity("custom site startup is not covered")
     for path in manifest["absent_configuration"]:
         observed = entry(path)
         if observed != dict(kind="missing"):
             raise IncompleteIdentity("runtime path configuration changed")
         namespace.append(dict(source="current_process", path=path, entry=observed))
-    files = manifest["files"]
     origin = manifest["module_origins"][module]
-    if manifest["executable"] not in files or origin not in files or len(files) > 128:
-        raise IncompleteIdentity("runtime file closure is incomplete")
-    for path, expected in files.items():
-        if file_digest(path) != expected:
-            raise IncompleteIdentity("pinned runtime or module digest changed")
     identity = dict(invocation=query, namespace_id=lease.namespace_id,
                     loading_contract_sha256=digest(manifest), executable=manifest["executable"],
-                    module_file=origin, files=files, namespace=namespace,
-                    directories=directories, environment=dict(environment))
-    for snapshot in directories:
-        if directory_observation(snapshot["path"])[0] != snapshot:
-            raise IncompleteIdentity("search namespace changed during attestation")
+                    module_file=origin, files={}, namespace=namespace,
+                    directories=[], environment=dict(environment))
     return identity, min(lifetime, lease.remaining_ms())
 
 

@@ -147,19 +147,6 @@ impl Client {
             .to_str()
             .unwrap()
             .to_string();
-        let files = [&executable, &module_file]
-            .into_iter()
-            .map(|path| {
-                let o = view.runtime_file(path);
-                (
-                    path.clone(),
-                    RuntimeFile {
-                        sha256: o.content.sha256.unwrap(),
-                        size: o.content.bytes_observed as u64,
-                    },
-                )
-            })
-            .collect();
         let namespace = [
             self.root.join("runtime"),
             self.root.join("work/py_compile.py"),
@@ -180,7 +167,7 @@ impl Client {
             loading_contract_sha256: "b".repeat(64),
             executable,
             module_file,
-            files,
+            files: BTreeMap::new(),
             namespace,
             directories: Vec::new(),
             environment: BTreeMap::from([
@@ -223,7 +210,7 @@ fn fixture() -> PathBuf {
     fs::create_dir_all(root.join("runtime")).unwrap();
     fs::write(root.join("defaults.yaml"), "{}\n").unwrap();
     fs::write(root.join("work/a.py"), "never executed").unwrap();
-    fs::write(root.join("runtime/interpreter"), "pinned executable").unwrap();
+    fs::write(root.join("runtime/interpreter"), "installed executable").unwrap();
     fs::set_permissions(
         root.join("runtime/interpreter"),
         fs::Permissions::from_mode(0o700),
@@ -301,7 +288,7 @@ fn private_host_module_admission_survives_transport_but_not_restarts_or_scope_ch
 }
 
 #[test]
-fn execution_begin_revalidates_module_artifacts_after_the_check() {
+fn execution_begin_does_not_revalidate_installed_file_hashes() {
     let root = fixture();
     let mut client = Client::start(root.clone());
     let mut check = client.framed(
@@ -313,15 +300,16 @@ fn execution_begin_revalidates_module_artifacts_after_the_check() {
     check.module_permissions = vec![Client::grant(&identity)];
     check.module_identities = vec![identity];
     assert_eq!(client.check(check).decision, Decision::Allow);
-    fs::write(root.join("runtime/module.py"), "replaced after check").unwrap();
-    let input = client.input.as_mut().unwrap();
-    serde_json::to_writer(&mut *input, &HostRequest::BeginExecution(binding)).unwrap();
-    input.write_all(b"\n").unwrap();
-    input.flush().unwrap();
-    let mut line = String::new();
-    assert_eq!(client.output.read_line(&mut line).unwrap(), 0, "{line}");
+    fs::write(root.join("runtime/interpreter"), "updated interpreter").unwrap();
+    fs::write(root.join("runtime/module.py"), "updated registered CLI").unwrap();
+    let response = client.rpc(HostRequest::BeginExecution(binding.clone()));
+    assert!(matches!(response, HostResponse::BeginExecution(actual) if actual == binding));
+    client.rpc(HostRequest::CompleteExecution(ExecutionCompletion {
+        binding,
+        executed: true,
+    }));
     client.input.take();
-    assert!(!client.process.wait().unwrap().success());
+    assert!(client.process.wait().unwrap().success());
     drop(client);
     fs::remove_dir_all(root).unwrap();
 }

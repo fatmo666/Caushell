@@ -3123,10 +3123,9 @@ and a registered module CLI profile alone do not remove that floor.
 
 A private owning executor can supply a current `ModuleIdentityFact` and a
 separate `ModuleContractPermission` through `serve-host-stdio`. The loader
-component certifies actual executable/module selection and its complete loading
-closure for an exact execution frame, invocation node, command and cwd. Core
-rechecks pinned runtime files, namespace, directory snapshots and environment;
-identity alone is not permission. A matching explicit host grant admits only the
+component supplies startup and module selection observations for an exact
+execution frame, invocation node, command and cwd. Core checks the search
+namespace and environment. A matching explicit host grant admits only the
 registered CLI semantics. File/network policy, opaque siblings, incomplete
 analysis and explicit Deny remain effective. The read-only `ModuleContractPlan`
 does not advance the live session or issue a capability. Admission is consumed
@@ -3134,8 +3133,8 @@ by one check, is not serialized as session authority, expires with the host
 lease and is revalidated at BeginExecution. Tools cannot submit these facts or
 grants on ordinary check transports.
 
-The optional executor-side CPython module binder uses a pinned Linux deployment,
-complete owner-supplied lookup/environment facts and an immutable-library namespace lease. Unsupported
+The optional executor-side CPython module binder uses a Linux deployment manifest,
+owner-supplied lookup/environment facts and a namespace lease. Unsupported
 startup, custom hooks, executable `.pth` files, shadowed imports and absent
 facts retain Ask. It neither analyzes nor executes user Python bodies. See
 [the binding component](../integrations/python-module-cli/README.md).

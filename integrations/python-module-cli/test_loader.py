@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from loader import (ENVIRONMENT, IncompleteIdentity, NamespaceLease, attest,
-                    digest, file_digest, grant_permission, directory_observation)
+                    digest, grant_permission)
 
 
 class LoaderTests(unittest.TestCase):
@@ -25,7 +25,6 @@ class LoaderTests(unittest.TestCase):
                          command="python3 -m py_compile a.py", cwd=str(self.work))
         self.manifest = dict(schema="caushell.cpython-module-cli/v1", platform="linux", safe_path_flag=True,
                              image_digest="sha256:"+"b"*64, executable=str(self.runtime/"python3"),
-                             files={str(p):file_digest(p) for p in self.runtime.iterdir()},
                              module_origins={"py_compile":str(self.runtime/"py_compile.py")},
                              account=dict(uid=1000,euid=1000,gid=1000,egid=1000),
                              search_roots=[str(self.runtime)], site_directories=[], account_home=str(self.root/"absent-home"), user_site=str(self.root/"absent-home/.local/custom-user-site"),
@@ -41,9 +40,10 @@ class LoaderTests(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
     def identity(self):return attest(self.query,self.manifest,self.execution,self.lease)[0]
 
-    def test_pinned_origin_returns_facts_without_permission(self):
+    def test_module_selection_returns_facts_without_permission(self):
         identity=self.identity()
-        self.assertEqual(identity["files"],self.manifest["files"])
+        self.assertEqual(identity["files"], {})
+        self.assertEqual(identity["directories"], [])
         self.assertNotIn("grant_id",identity)
         with self.assertRaises(IncompleteIdentity):grant_permission(identity,"g",set())
         grant=grant_permission(identity,"g",{digest(self.manifest)})
@@ -58,14 +58,18 @@ class LoaderTests(unittest.TestCase):
         (self.work/"py_compile").mkdir()
         with self.assertRaises(IncompleteIdentity):self.identity()
 
-    def test_digest_account_lookup_and_context_cannot_be_substituted(self):
+    def test_account_lookup_and_context_cannot_be_substituted(self):
         original=copy.deepcopy(self.execution)
         for field,value in (("namespace_id","other"),("cwd",str(self.runtime)),("executable",str(self.work/"python")),("account",dict(uid=0,euid=0,gid=0,egid=0))):
             self.execution[field]=value
             with self.assertRaises(IncompleteIdentity,msg=field):self.identity()
             self.execution=copy.deepcopy(original)
-        (self.runtime/"py_compile.py").write_text("changed")
-        with self.assertRaises(IncompleteIdentity):self.identity()
+
+    def test_installed_file_contents_are_not_admission_inputs(self):
+        before = self.identity()
+        (self.runtime / "python3").write_text("updated interpreter")
+        (self.runtime / "py_compile.py").write_text("updated module")
+        self.assertEqual(self.identity(), before)
 
     def test_unknown_loader_environment_and_lease_expiry_remain_incomplete(self):
         self.execution["environment"]["PYTHONPATH"]=dict(status="unknown")
@@ -84,11 +88,7 @@ class LoaderTests(unittest.TestCase):
         self.execution["argv"]=["python3","-I","-S","-B","-m","py_compile","a.py"]
         self.assertEqual(self.identity()["module_file"],self.manifest["module_origins"]["py_compile"])
 
-    def test_runtime_configuration_and_directory_changes_are_observed(self):
-        before,_=directory_observation(self.work)
-        (self.work/"another.txt").write_text("metadata only")
-        after,_=directory_observation(self.work)
-        self.assertNotEqual(before["sha256"],after["sha256"])
+    def test_runtime_configuration_is_observed(self):
         (self.runtime/"pyvenv.cfg").write_text("runtime override")
         with self.assertRaises(IncompleteIdentity):self.identity()
 
@@ -114,8 +114,10 @@ class AdditionalBoundaryTests(unittest.TestCase):
 
     def test_legacy_manifest_keeps_its_approved_digest(self):
         self.manifest["version"] = [3, 12, 3]
+        self.manifest["files"] = {self.manifest["executable"]: {"sha256": "0"*64, "size": 1}}
         approved = digest(self.manifest)
         identity = self.identity()
+        self.assertEqual(identity["files"], {})
         self.assertEqual(identity["loading_contract_sha256"], approved)
         self.assertEqual(grant_permission(identity, "g", {approved})["loading_contract_sha256"], approved)
 

@@ -32,13 +32,13 @@ impl Fixture {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(work.join("a.py"), "source is not executed").unwrap();
         fs::write(work.join("b.py"), "another source").unwrap();
-        fs::write(runtime.join("interpreter"), "pinned interpreter").unwrap();
+        fs::write(runtime.join("interpreter"), "installed interpreter").unwrap();
         fs::set_permissions(
             runtime.join("interpreter"),
             fs::Permissions::from_mode(0o700),
         )
         .unwrap();
-        fs::write(runtime.join("module.py"), "pinned CLI loading closure").unwrap();
+        fs::write(runtime.join("module.py"), "registered CLI").unwrap();
         Self {
             root,
             work,
@@ -104,19 +104,6 @@ impl Fixture {
             .unwrap()
             .to_string();
         let module_file = self.runtime.join("module.py").to_str().unwrap().to_string();
-        let files = [&executable, &module_file]
-            .into_iter()
-            .map(|p| {
-                let o = view.runtime_file(p);
-                (
-                    p.clone(),
-                    RuntimeFile {
-                        sha256: o.content.sha256.unwrap(),
-                        size: o.content.bytes_observed as u64,
-                    },
-                )
-            })
-            .collect();
         let namespace = [
             self.runtime.clone(),
             self.work.join("py_compile.py"),
@@ -138,7 +125,7 @@ impl Fixture {
             loading_contract_sha256: "a".repeat(64),
             executable,
             module_file,
-            files,
+            files: BTreeMap::new(),
             namespace,
             directories: Vec::new(),
             environment: BTreeMap::from([
@@ -212,7 +199,7 @@ fn identity_facts_and_cli_permission_are_independent_of_file_authority() {
 }
 
 #[test]
-fn files_environment_namespace_and_request_replay_are_revalidated() {
+fn loader_namespace_and_request_replay_are_revalidated() {
     let f = Fixture::new();
     let request = f.request("python3 -m py_compile a.py", 1);
     let identity = f.identity(&request);
@@ -222,24 +209,33 @@ fn files_environment_namespace_and_request_replay_are_revalidated() {
             .decision,
         Decision::NeedApproval
     );
-    fs::write(f.runtime.join("module.py"), "changed CLI").unwrap();
-    assert_eq!(
-        f.check(request.clone(), scope).decision,
-        Decision::NeedApproval
-    );
-    let identity = f.identity(&request);
-    let scope = f.scope(identity, true);
     fs::write(f.work.join("py_compile.py"), "shadow module").unwrap();
     assert_eq!(
         f.check(request.clone(), scope).decision,
         Decision::NeedApproval
     );
-    fs::remove_file(f.work.join("py_compile.py")).unwrap();
-    let identity = f.identity(&request);
-    let scope = f.scope(identity, true);
-    fs::remove_file(f.runtime.join("module.py")).unwrap();
-    symlink(f.work.join("a.py"), f.runtime.join("module.py")).unwrap();
-    assert_eq!(f.check(request, scope).decision, Decision::NeedApproval);
+}
+
+#[test]
+fn legacy_file_and_directory_digests_do_not_gate_module_analysis() {
+    let f = Fixture::new();
+    let request = f.request("python3 -m py_compile a.py", 1);
+    let mut identity = f.identity(&request);
+    identity.files.insert(
+        identity.module_file.clone(),
+        RuntimeFile {
+            sha256: "0".repeat(64),
+            size: 1,
+        },
+    );
+    identity.directories.push(
+        LocalFilesystem
+            .read_directory(f.runtime.to_str().unwrap(), DirectoryReadLimits::default())
+            .observation,
+    );
+    fs::write(f.runtime.join("module.py"), "updated installed CLI").unwrap();
+    let result = f.check(request, f.scope(identity, true));
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
 }
 
 #[test]
