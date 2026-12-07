@@ -812,6 +812,9 @@ fn build_runtime_request(
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
             state.execution_frame = hook_request.execution_frame.clone();
             if state.execution_frame.is_none() {
+                if let Some(startup) = startup {
+                    startup.apply_initial_environment(&mut state);
+                }
                 state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
                     ifs: " \t\n".to_owned(),
                     globignore: None,
@@ -1932,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_context_is_captured_once_and_keeps_current_bash_state_separate() {
+    fn startup_context_supplies_initial_exports_and_keeps_current_bash_state_separate() {
         let root = unique_active_session_test_root("startup-context");
         let context = active_session_test_context(root.clone(), "startup-session");
         let config = &context.config;
@@ -1969,6 +1972,14 @@ mod tests {
             serde_json::to_value(&saved).unwrap()["initial_cwd"],
             "/workspace/initial"
         );
+        let mut record = serde_json::to_value(&saved).unwrap();
+        record["hook_environment"] = serde_json::json!({
+            "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
+            "PIP_LOG": {"status": "present", "value": ""},
+            "XDG_CONFIG_HOME": {"status": "unknown"},
+            "PWD": {"status": "present", "value": "/workspace/initial"}
+        });
+        let saved = serde_json::from_value(record).unwrap();
         let request: ClaudeHookRequest = serde_json::from_value(serde_json::json!({
             "hook_event_name": "PreToolUse", "tool_name": "Bash",
             "session_id": context.session_id, "cwd": "/workspace/current",
@@ -1978,7 +1989,20 @@ mod tests {
         let check = build_runtime_request(&request, &config.workspace_root, Some(&saved)).unwrap();
         assert_eq!(check.home, saved.os_home);
         assert_eq!(check.shell_state_before.cwd(), "/workspace/current");
-        assert!(check.shell_state_before.environment.is_empty());
+        assert_eq!(
+            serde_json::to_value(&check.shell_state_before.environment).unwrap(),
+            serde_json::json!([
+                {"name": "PIP_CONFIG_FILE", "value": {"status": "present", "value": "/dev/null"}},
+                {"name": "PIP_LOG", "value": {"status": "present", "value": ""}},
+                {"name": "XDG_CONFIG_HOME", "value": {"status": "unknown"}}
+            ])
+        );
+        assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());
+        assert!(check.shell_state_before.exported_variable("PWD").is_none());
+        assert_eq!(
+            check.shell_state_before.observability.variables,
+            caushell_types::ShellStateKnowledge::Unknown,
+        );
         assert!(check.shell_state_before.execution_frame.is_none());
         assert!(
             super::startup_context::read(

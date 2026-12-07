@@ -1,7 +1,10 @@
 use std::{collections::BTreeMap, ffi::OsString};
 
 use super::*;
-use caushell_types::{ExecutionFrameObservation, ShellEnvironmentValue};
+use caushell_types::{
+    ExecutionFrameObservation, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot,
+    ShellValueSnapshot, ShellVariableSnapshot,
+};
 
 const DIRECTORY: &str = "claude-session-start";
 const SCHEMA: u8 = 2;
@@ -43,6 +46,34 @@ impl StartupContext {
             && self.session_id == session
             && Path::new(&self.workspace_root) == workspace
             && self.uid == effective_uid()
+    }
+
+    pub(crate) fn apply_initial_environment(&self, state: &mut ShellStateSnapshot) {
+        // SessionStart supplies initial exports; the Bash frame can supply later exports.
+        for (name, value) in &self.hook_environment {
+            // Bash and Claude Code supply these values when starting a tool.
+            if matches!(
+                name.as_str(),
+                "PWD" | "OLDPWD" | "SHLVL" | "SHELL" | "_" | "BASHOPTS" | "SHELLOPTS"
+                    | "IFS" | "GLOBIGNORE"
+                    | "COLUMNS" | "LINES" | "AI_AGENT" | "GIT_EDITOR" | "CLAUDE_ENV_FILE"
+                    | "CLAUDE_PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PROJECT_DIR"
+                    | "CLAUDE_CODE_EXECPATH" | "CLAUDE_EFFORT"
+            ) {
+                continue;
+            }
+            state.environment.push(ShellEnvironmentSnapshot {
+                name: name.clone(),
+                value: value.clone(),
+            });
+            if let ShellEnvironmentValue::Present { value } = value {
+                state.variables.push(ShellVariableSnapshot {
+                    name: name.clone(),
+                    value: ShellValueSnapshot::exact_scalar(value.clone()),
+                    exported: true,
+                });
+            }
+        }
     }
 
     /// Compare with the current executor observation, after the runtime has
