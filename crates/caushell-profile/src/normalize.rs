@@ -1801,6 +1801,7 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
             modifier,
             parameter,
             matcher,
+            last,
         } => {
             ensure_non_empty(&modifier, "selector.modifier")?;
             ensure_non_empty(&parameter, "selector.parameter")?;
@@ -1809,6 +1810,7 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
                     ModifierId::new(modifier),
                     SlotName::new(parameter),
                     normalize_value_matcher(matcher)?,
+                    last,
                 ),
             ))
         }
@@ -2720,6 +2722,10 @@ fn normalize_value_projection(
         RawValueProjection::Identity => Ok(ValueProjection::Identity),
         RawValueProjection::Unknown => Ok(ValueProjection::Unknown),
         RawValueProjection::DescriptorPath => Ok(ValueProjection::DescriptorPath),
+        RawValueProjection::AvReportFilename { program } => {
+            ensure_non_empty(&program, "parameters.value_projection.program")?;
+            Ok(ValueProjection::AvReportFilename { program })
+        }
         RawValueProjection::TomlString { key } => {
             ensure_non_empty(&key, "parameters.value_projection.key")?;
             Ok(ValueProjection::TomlString { key })

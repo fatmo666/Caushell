@@ -147,12 +147,20 @@ impl InvocationShape {
         modifier_id: &str,
         parameter_name: &str,
         matcher: &ValueMatcher,
+        last: bool,
     ) -> bool {
-        self.matched_modifier_parameters.iter().any(|parameter| {
+        let mut parameters = self.matched_modifier_parameters.iter().filter(|parameter| {
             parameter.modifier_id.as_str() == modifier_id
                 && parameter.parameter_name.as_str() == parameter_name
-                && argument_matches_value_matcher(parameter.value.as_str(), matcher)
-        })
+        });
+        let matches = |parameter: &MatchedModifierParameter| {
+            argument_matches_value_matcher(parameter.value.as_str(), matcher)
+        };
+        if last {
+            parameters.next_back().is_some_and(matches)
+        } else {
+            parameters.any(matches)
+        }
     }
 }
 
@@ -4910,7 +4918,7 @@ fn scoped_selector_certainty(selector: &SelectorExpr, shape: &InvocationShape) -
                     },
                 )
             }
-            SelectorPredicate::HasModifierParameterMatching(modifier, parameter, _)
+            SelectorPredicate::HasModifierParameterMatching(modifier, parameter, ..)
                 if shape
                     .template_modifier_parameters
                     .contains(&(modifier.clone(), parameter.clone())) =>
@@ -4959,11 +4967,12 @@ fn predicate_matches(predicate: &SelectorPredicate, shape: &InvocationShape) -> 
         }
         SelectorPredicate::LacksFlag(flag_name) => !shape.has_flag(flag_name.as_str()),
         SelectorPredicate::HasModifier(modifier_id) => shape.has_modifier(modifier_id.as_str()),
-        SelectorPredicate::HasModifierParameterMatching(modifier_id, parameter_name, matcher) => {
+        SelectorPredicate::HasModifierParameterMatching(modifier_id, parameter_name, matcher, last) => {
             shape.has_modifier_parameter_matching(
                 modifier_id.as_str(),
                 parameter_name.as_str(),
                 matcher,
+                *last,
             )
         }
         SelectorPredicate::HasArgumentAtMatching(index, matcher) => shape
@@ -8070,6 +8079,7 @@ modifiers:
                 ModifierId::new("replace_token"),
                 crate::SlotName::new("replace_token"),
                 ValueMatcher::Literal("p".to_string()),
+                false,
             ));
         let artifact = parse_command("xargs -Ip mkdir -p", ShellKind::Bash).unwrap();
         let projection = project_invocation(&artifact.commands[0], InvocationRuntimeContext::new());

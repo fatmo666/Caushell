@@ -118,6 +118,18 @@ fn project_text(
                 _ => SemanticValueResolution::Unknown(ProjectionUnknownReason::DynamicArgument),
             });
         }
+        ValueProjection::AvReportFilename { program } => {
+            return Some(
+                complete
+                    .then(|| crate::av_options::report_filename(value, program))
+                    .flatten()
+                    .filter(|filename| !filename.is_empty())
+                    .map_or(
+                        SemanticValueResolution::Unknown(ProjectionUnknownReason::DynamicArgument),
+                        SemanticValueResolution::Known,
+                    ),
+            );
+        }
         ValueProjection::TomlString { key } => {
             if !complete {
                 return Some(SemanticValueResolution::Unknown(

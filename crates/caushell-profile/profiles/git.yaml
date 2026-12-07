@@ -1233,7 +1233,9 @@ subcommands:
         - id: object_checks
           matcher: {kind: any_flag, flags: [--tags, --root, --unreachable, --cache, --no-reflogs, --full, --no-full, --strict, --verbose, --dangling, --no-dangling, --progress, --no-progress, --connectivity-only, --name-objects, --no-name-objects, --references, --no-references]}
         - id: recover_dangling_objects
-          matcher: {kind: any_flag, flags: [--lost-found]}
+          matcher: {kind: any_flag, flags: [--lost-found, --no-lost-found]}
+          effects_when:
+            last_option_not_matching: {kind: literal, value: --no-lost-found}
           effects:
             - {kind: write_path, path_scope: {kind: subtree}, target: {kind: tool_convention_path, path: lost-found/commit, convention: git.lost_found, purpose: generic_operand}}
             - {kind: write_path, path_scope: {kind: subtree}, target: {kind: tool_convention_path, path: lost-found/other, convention: git.lost_found, purpose: generic_operand}}
@@ -1357,7 +1359,7 @@ subcommands:
               semantic: {kind: plain_value}
               binding: {kind: following_matched_flag, operand_mode: inline_only}
               cardinality: required_many
-              value_constraints: [{kind: require_match, pattern: '(?:(?:t?format:|[^%\x00\r\n]*(?:%%|%[hHs]|%[ac][neatdDiasrI]))(?:[^%\x00\r\n]|%%|%[hHs]|%[ac][neatdDiasrI])*)'}]
+              value_constraints: [{kind: require_match, pattern: '\A(?:oneline|short|medium|full|fuller|reference|email|mboxrd|raw|(?:t?format:|[^%\x00]*(?:%%|%[hHsSbBnDdNeTtPp]|%[ac][neatdDiasrI]|%x[0-9a-fA-F]{2}))(?:[^%\x00]|(?:%%|%[hHsSbBnDdNeTtPp]|%[ac][neatdDiasrI]|%x[0-9a-fA-F]{2}))*)\z'}]
         - id: history_date
           matcher: {kind: any_flag, flags: [--date]}
           parameters:

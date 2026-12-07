@@ -15,12 +15,22 @@ forms:
     selector:
       kind: all
       items:
-        - {kind: no_dash_dash}
-        - {kind: exact_positional_count, count: 2}
-        - {kind: contiguous_positionals}
-        - {kind: not, item: {kind: has_modifier, modifier: information}}
+        - &ocr_operands
+          kind: all
+          items:
+            - {kind: no_dash_dash}
+            - {kind: exact_positional_count, count: 2}
+            - {kind: contiguous_positionals}
+            - {kind: not, item: {kind: has_modifier, modifier: information}}
+        - kind: not
+          item: &osd_mode
+            kind: has_modifier_parameter_matching
+            modifier: text_segmentation_mode
+            parameter: mode
+            last: true
+            matcher: {kind: literal, value: "0"}
     remaining_selector: {kind: no_positional_args}
-    parameters:
+    parameters: &ocr_parameters
       - name: image
         semantic: {kind: plain_value}
         binding: {kind: next_positional}
@@ -40,11 +50,22 @@ forms:
             - {matcher: {kind: literal, value: "stdout"}, target: {name: output_stream, semantic: {kind: plain_value}}}
           fallback: {name: output_base, semantic: {kind: path, role: write, purpose: generic_operand}}
     effects:
-      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_image}}
-      - {kind: consume_stdin, target: {kind: slot, name: input_stream}}
+      - &read_image {kind: read_path, path_access: content_open, target: {kind: slot, name: input_image}}
+      - &read_stdin {kind: consume_stdin, target: {kind: slot, name: input_stream}}
       - {kind: write_path, path_access: content_open, target: {kind: derived_path, source: {kind: slot, name: output_base}, rule: {kind: append_suffix, suffix: ".txt"}, purpose: generic_operand}}
-      - {kind: transform_data, target: {kind: none}}
-    stream_contract: {stdin_mode: declared_effects, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
+      - &recognize {kind: transform_data, target: {kind: none}}
+    stream_contract: &ocr_streams {stdin_mode: declared_effects, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
+
+  - id: detect_orientation
+    selector: {kind: all, items: [*ocr_operands, *osd_mode]}
+    remaining_selector: {kind: no_positional_args}
+    parameters: *ocr_parameters
+    effects:
+      - *read_image
+      - *read_stdin
+      - {kind: write_path, path_access: content_open, target: {kind: derived_path, source: {kind: slot, name: output_base}, rule: {kind: append_suffix, suffix: ".osd"}, purpose: generic_operand}}
+      - *recognize
+    stream_contract: *ocr_streams
 
 modifiers:
   - {id: information, matcher: {kind: any_flag, flags: ["-h", --help, --help-extra, --version, --list-langs, --print-parameters]}}
@@ -59,12 +80,12 @@ modifiers:
         semantic: {kind: plain_value}
         binding: {kind: following_matched_flag, operand_mode: next_arg}
         cardinality: required_many
-        value_constraints: [{kind: require_match, pattern: '\A(?:[1-9]|1[0-3])\z'}]
-  - id: segmentation_setting
+        value_constraints: [{kind: require_match, pattern: '\A(?:[0-9]|1[0-3])\z'}]
+  - id: recognition_setting
     matcher: {kind: any_flag, flags: ["-c"]}
     parameters:
-      - name: segmentation_mode
+      - name: setting
         semantic: {kind: plain_value}
         binding: {kind: following_matched_flag, operand_mode: next_arg}
         cardinality: required_many
-        value_constraints: [{kind: require_match, pattern: '\A(?:tessedit_pageseg_mode=(?:[1-9]|1[0-3]))\z'}]
+        value_constraints: [{kind: require_match, pattern: '\A(?:tessedit_pageseg_mode=(?:[0-9]|1[0-3])|preserve_interword_spaces=[01])\z'}]

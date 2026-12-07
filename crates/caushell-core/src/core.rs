@@ -6672,6 +6672,32 @@ cat output/bilibili/pipeline_0/icp_query_results.json | jq -r '.data[]? | .unitN
     }
 
     #[test]
+    fn git_pager_follows_the_launch_descriptor_and_native_override() {
+        let mut policy = PolicyConfig::default();
+        policy.rule_policy.rules.insert(
+            RuleId::InteractiveEscapeSurface,
+            RulePolicyEntry::new(RuleAction::NeedApproval),
+        );
+        let mut core = ShellQueryCore::with_policy(policy);
+        for (index, (command, stdout_is_terminal, expected)) in [
+            ("git log --format=oneline", Some(false), Decision::Allow),
+            ("git log --format=oneline", Some(true), Decision::NeedApproval),
+            ("git log --format=oneline", None, Decision::NeedApproval),
+            ("GIT_PAGER=cat git log --format=oneline", Some(true), Decision::Allow),
+            ("GIT_PAGER=less git log --format=oneline", Some(true), Decision::NeedApproval),
+            ("git log --format=oneline >/dev/tty", Some(false), Decision::NeedApproval),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut request = sample_request(&format!("git-pager-{index}"), 1, command);
+            request.shell_state_before.stdout_is_terminal = stdout_is_terminal;
+            let response = core.check(request);
+            assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+        }
+    }
+
+    #[test]
     fn core_default_runner_can_gate_interactive_escape_surface() {
         let mut policy = PolicyConfig::default();
         policy.rule_policy.rules.insert(

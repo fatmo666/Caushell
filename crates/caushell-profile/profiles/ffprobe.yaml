@@ -40,7 +40,7 @@ forms:
       - kind: write_path
         target:
           kind: configured_path
-          sources: [{slot: report_options, projection: {kind: unknown}}]
+          sources: [{slot: report_options, projection: {kind: av_report_filename, program: ffprobe}}]
           missing: skip
       - {kind: transform_data, target: {kind: none}}
     stream_contract: &streams {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
@@ -75,7 +75,7 @@ modifiers:
         semantic: {kind: plain_value}
         binding: {kind: following_matched_flag, operand_mode: next_arg}
         cardinality: required_many
-        value_constraints: [{kind: require_match, pattern: '\A(?:matroska|webm|flac|mp3|ogg|wav)\z'}]
+        value_constraints: [{kind: require_match, pattern: '\A(?:matroska|webm|flac|mp3|ogg|wav|mov|mp4|m4a|3gp|3g2|mj2)\z'}]
   - id: explicit_input
     matcher: {kind: any_flag, flags: [-i]}
     parameters:

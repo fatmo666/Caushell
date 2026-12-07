@@ -303,6 +303,10 @@ pub(crate) fn stdout_is_proven_nonterminal(
         return false;
     }
     let mut entry = BTreeMap::new();
+    // Earlier shell actions can change the inherited descriptor.
+    if index == 0 && ctx.request().shell_state_before.stdout_is_terminal == Some(false) {
+        entry.insert("1".into(), IoTarget::Pipeline);
+    }
     if has_stdout_pipeline(command) {
         let mut start = command.span.start_byte;
         let mut end = command.span.end_byte;

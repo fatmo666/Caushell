@@ -813,6 +813,7 @@ fn build_runtime_request(
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
             state.execution_frame = hook_request.execution_frame.clone();
             if state.execution_frame.is_none() {
+                state.stdout_is_terminal = Some(false);
                 if let Some(startup) = startup {
                     startup.apply_initial_environment(&mut state);
                 }

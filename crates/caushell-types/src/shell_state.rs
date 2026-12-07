@@ -150,6 +150,8 @@ pub struct BashStartupDefaults {
 pub struct ShellStateSnapshot {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_is_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_frame: Option<crate::ExecutionFrameObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_identity: Option<crate::ExecutionFilesystemIdentity>,
@@ -276,6 +278,7 @@ impl ShellStateSnapshot {
     pub fn new(cwd: impl Into<String>) -> Self {
         Self {
             cwd: cwd.into(),
+            stdout_is_terminal: None,
             execution_frame: None,
             filesystem_identity: None,
             pathname: None,
@@ -512,6 +515,7 @@ mod tests {
     fn shell_state_snapshot_can_hold_runtime_input_derived_variable() {
         let snapshot = ShellStateSnapshot {
             cwd: "/tmp/project".to_string(),
+            stdout_is_terminal: None,
             execution_frame: None,
             filesystem_identity: None,
             pathname: None,

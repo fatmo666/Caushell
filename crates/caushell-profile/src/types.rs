@@ -288,7 +288,7 @@ pub enum SelectorPredicate {
     HasFlagAtLeast(FlagName, usize),
     LacksFlag(FlagName),
     HasModifier(ModifierId),
-    HasModifierParameterMatching(ModifierId, SlotName, ValueMatcher),
+    HasModifierParameterMatching(ModifierId, SlotName, ValueMatcher, bool),
     /// Known semantic argv value at a zero-based original tool argument index
     /// (excluding the executable). Independent of option/positional ownership.
     HasArgumentAtMatching(usize, ValueMatcher),
@@ -918,6 +918,7 @@ pub enum ValueProjection {
     Unknown,
     /// Decimal descriptor operand projected to its content-open alias.
     DescriptorPath,
+    AvReportFilename { program: String },
     /// Decode a top-level string from an opaque file-or-TOML operand.
     TomlString {
         key: String,
