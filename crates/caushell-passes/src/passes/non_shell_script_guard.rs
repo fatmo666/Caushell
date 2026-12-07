@@ -2,7 +2,7 @@ use caushell_profile::{
     BoundInvocation, EffectKind, EffectTarget, PayloadSource, ResolveInvocationArtifactResult,
     SemanticType,
 };
-use caushell_runner::{RunnerContext, SessionAnalysisPass, SessionView};
+use caushell_runner::{ExecutionUnitOriginKind, RunnerContext, SessionAnalysisPass, SessionView};
 use caushell_types::{
     Decision, Evidence, EvidenceKind, NonShellScriptExecutionEvidence, RuleAction, RuleId,
 };
@@ -67,6 +67,38 @@ fn execution_sources(bound: &BoundInvocation) -> BTreeSet<ExecutionSource> {
     sources
 }
 
+fn resolved_python_module(ctx: &RunnerContext, node_id: &str) -> bool {
+    let records = ctx.execution_unit_resolve_records();
+    if !records.iter().any(|record| {
+        record.source_node_id.0 == node_id
+            && matches!(&record.result, ResolveInvocationArtifactResult::Resolved(invocation)
+                if !invocation.bound.operation_semantics_unresolved)
+    }) {
+        return false;
+    }
+    let Some(record) = ctx
+        .dispatch_projection_records()
+        .iter()
+        .find(|record| record.source_node_id.0 == node_id)
+    else {
+        return false;
+    };
+    let projection = &record.projection;
+    !projection.resolved.is_empty()
+        && projection.unresolved.is_empty()
+        && projection.resolved.iter().all(|candidate| {
+            candidate.lookup_domain.module_runtime() == Some("python")
+                && records.iter().any(|child| {
+                    child.parent_execution_node_id == record.source_node_id
+                        && child.origin_kind == ExecutionUnitOriginKind::Dispatch
+                        && child.origin_index == candidate.dispatch_index
+                        && matches!(&child.result, ResolveInvocationArtifactResult::Resolved(invocation)
+                            if !invocation.bound.operation_semantics_unresolved
+                                && invocation.bound.residuals.is_empty())
+                })
+        })
+}
+
 impl SessionAnalysisPass for NonShellScriptGuardPass {
     fn name(&self) -> &'static str {
         "non_shell_script_guard"
@@ -119,24 +151,11 @@ impl SessionAnalysisPass for NonShellScriptGuardPass {
                 Vec::new()
             };
         for (execution, file_slot) in executions {
-            if execution.source == "module" && decision != Decision::Deny {
-                let evidence = crate::support::module_contract_evidence(ctx, &execution.node_id);
-                let admitted = !evidence.is_empty()
-                    && evidence
-                        .iter()
-                        .all(|e| e.identity_verified && e.grant_id.is_some() && e.gap.is_none());
-                for proof in evidence {
-                    ctx.add_evidence(Evidence {
-                        rule_id: RuleId::NonShellScriptExecution,
-                        summary: proof.gap.clone().unwrap_or_else(|| {
-                            "host module identity and explicit CLI permission verified".into()
-                        }),
-                        kind: EvidenceKind::ModuleContract(proof),
-                    });
-                }
-                if admitted {
-                    continue;
-                }
+            if execution.source == "module"
+                && decision != Decision::Deny
+                && resolved_python_module(ctx, &execution.node_id)
+            {
+                continue;
             }
 
             // This is existing file-execution authority, not a proof of the

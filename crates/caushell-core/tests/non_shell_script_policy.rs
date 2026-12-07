@@ -58,9 +58,6 @@ fn non_shell_code_is_approval_policy_not_a_source_analysis_result() {
         "python3 < ./demo.py",
         "python3 -c '$UNKNOWN'",
         "python3 -c 'not valid python !'",
-        "python3 -m json.tool --help",
-        "python3 -m http.server --bind 127.0.0.1",
-        "python3 -m pytest tests",
         "python3 -m unknown_module",
         "perl -e 1",
         "printf 1 | perl",
@@ -212,7 +209,7 @@ fn general_resolve_observe_does_not_authorize_inline_or_module_execution() {
         RuleId::NonShellScriptExecution,
         RulePolicyEntry::new(RuleAction::Observe),
     );
-    for command in ["python3 -I -S -c pass", "python3 -m json.tool --help"] {
+    for command in ["python3 -I -S -c pass", "python3 -m unknown_module"] {
         let r = ShellQueryCore::with_policy(policy.clone()).check(request(command));
         assert_eq!(
             r.decision,

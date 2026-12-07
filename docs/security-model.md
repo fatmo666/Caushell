@@ -149,9 +149,9 @@ an explicit per-command decision, a `Deny`, or independent findings.
 
 ## Non-Shell Script Execution
 
-Declared non-Shell inline programs, stdin payloads and interpreter module
-dispatch require approval under `non_shell_script_execution`, including nested
-calls. Interpreter information modes and literal data are not script execution.
+Declared non-Shell inline programs, stdin payloads and unresolved module
+invocations require approval under `non_shell_script_execution`, including
+nested calls. Resolved Python modules follow their registered CLI profiles.
 
 File execution uses the same authorization for native programs and interpreter
 script references. Every file target must resolve within the workspace, a

@@ -518,7 +518,7 @@ result, final loop value or iteration count is fabricated.
 
 ### Opaque code and keyword-owned shell commands
 
-`{kind: payload, language: opaque, source: inline_string, recursive: true}` explicitly declares executable code outside the modeled shell languages. The recursive-analysis record retains its source and unsupported-language evidence; ResolvePolicy defaults the `opaque_non_shell` subtype to approval. Named Python, JavaScript and Perl payloads use the same boundary while retaining their language identity. Inline programs and stdin retain approval even when literal or locally produced: a known string is not a modeled program. Script-file references use the separate file execution authorization described below. Registered module Profiles retain their CLI effects; module execution still has its non-Shell approval floor. Modeled Shell payloads and SQL client contracts retain their own analysis. No language interpreter, guessed internal path or dynamic code read is introduced. Explicit subtype overrides cannot override independent Deny findings.
+`{kind: payload, language: opaque, source: inline_string, recursive: true}` explicitly declares executable code outside the modeled shell languages. The recursive-analysis record retains its source and unsupported-language evidence; ResolvePolicy defaults the `opaque_non_shell` subtype to approval. Named Python, JavaScript and Perl payloads use the same boundary while retaining their language identity. Inline programs and stdin retain approval even when literal or locally produced: a known string is not a modeled program. Script-file references use the separate file execution authorization described below. Resolved Python modules are analyzed through their registered CLI profiles. Modeled Shell payloads and SQL client contracts retain their own analysis. No language interpreter, guessed internal path or dynamic code read is introduced. Explicit subtype overrides cannot override independent Deny findings.
 
 For a mixed option carrying a shell command, use a virtual plain-value slot and the existing `command_string: {slot: proxy_command, syntax: posix_shell}` dispatch:
 
@@ -3116,22 +3116,10 @@ nonempty relative paths without parent traversal.
 
 ## Script execution boundaries
 
-Non-Shell inline/stdin payloads and interpreter module dispatch contribute a
-`non_shell_script_execution` approval floor. The rule follows declared effects
-and payload semantics, not executable-name or source-text matching. Known bytes
-and a registered module CLI profile alone do not remove that floor.
-
-A private owning executor can supply a current `ModuleIdentityFact` and a
-separate `ModuleContractPermission` through `serve-host-stdio`. The executor
-supplies startup and module selection observations for an exact
-execution frame, invocation node, command and cwd. Core checks the search
-namespace and environment. A matching explicit host grant admits only the
-registered CLI semantics. File/network policy, opaque siblings, incomplete
-analysis and explicit Deny remain effective. The read-only `ModuleContractPlan`
-does not advance the live session or issue a capability. Admission is consumed
-by one check, is not serialized as session authority, expires with the host
-lease and is revalidated at BeginExecution. Tools cannot submit these facts or
-grants on ordinary check transports.
+Non-Shell inline/stdin payloads and unresolved module invocations contribute a
+`non_shell_script_execution` approval floor. A resolved Python module
+invocation follows its registered CLI profile, including the policies for
+its file and network effects. An explicit non-shell execution Deny applies.
 
 A declared `directory_create` may create missing directory components or fail;
 it cannot replace an existing entry or introduce links. Its request-local

@@ -1,8 +1,3 @@
-mod module_contract;
-pub use module_contract::{
-    DirectoryTreeEvidence, ModuleContractEvidence, ModuleContractPermission, ModuleIdentityFact,
-    ModuleInvocation,
-};
 mod analysis_budget;
 mod approval;
 mod decision;
@@ -14,7 +9,7 @@ pub use directory::{
 };
 mod evidence;
 pub use evidence::{NonShellScriptExecutionEvidence, ShellArgumentFieldsEvidence};
-pub use evidence::{ArchiveMemberEvidence, ArchiveMembersEvidence};
+pub use evidence::{ArchiveMemberEvidence, ArchiveMembersEvidence, DirectoryTreeEvidence};
 mod file_content;
 pub use file_content::{
     ExecutionFilesystemIdentity, FileContentIdentity, FileContentObservation, FileContentSource,

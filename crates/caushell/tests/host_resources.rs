@@ -86,8 +86,6 @@ impl Client {
             ExecutionFrameObservation::collect(plan.binding, &plan.requirements, shell).unwrap(),
         );
         HostCheck {
-            module_identities: Vec::new(),
-            module_permissions: Vec::new(),
             git_runtime_layout: None,
             request,
             owner: owner(shell),
