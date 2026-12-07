@@ -896,7 +896,14 @@ pub(super) fn refresh(
     }
     let system_config = native_layout
         .as_ref()
-        .map(|layout| layout.system_config.as_str());
+        .map(|layout| layout.system_config.as_str())
+        .or_else(|| {
+            if spelling == Some("git") {
+                request.shell_state_before.git_system_config.as_deref()
+            } else {
+                None
+            }
+        });
     for source in crate::support::git_hooks::git_nonlocal_config_sources(
         &environment,
         base,
@@ -1399,7 +1406,7 @@ pub(super) fn refresh(
                     ConfiguredExecutionValue::Command { .. } => true,
                 }
         });
-    let regular_index_write = system_config.is_some()
+    let regular_index_write = native_layout.is_some()
         && inputs.evidence.complete
         && sources.iter().all(|source| !source.may_execute);
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {

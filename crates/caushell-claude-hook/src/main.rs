@@ -33,6 +33,7 @@ use caushell_types::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod git_system_config;
 mod startup_context;
 
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1973,7 +1974,9 @@ mod tests {
             "/workspace/initial"
         );
         let mut record = serde_json::to_value(&saved).unwrap();
+        record["git_system_config"] = "/etc/gitconfig".into();
         record["hook_environment"] = serde_json::json!({
+            "GIT_CONFIG_SYSTEM": {"status": "present", "value": "/tmp/custom.gitconfig"},
             "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
             "PIP_LOG": {"status": "present", "value": ""},
             "XDG_CONFIG_HOME": {"status": "unknown"},
@@ -1990,11 +1993,17 @@ mod tests {
         assert_eq!(check.home, saved.os_home);
         assert_eq!(check.shell_state_before.cwd(), "/workspace/current");
         assert_eq!(
+            check.shell_state_before.git_system_config.as_deref(),
+            Some("/etc/gitconfig")
+        );
+        assert_eq!(
             serde_json::to_value(&check.shell_state_before.environment).unwrap(),
             serde_json::json!([
+                {"name": "GIT_CONFIG_SYSTEM", "value": {"status": "present", "value": "/tmp/custom.gitconfig"}},
                 {"name": "PIP_CONFIG_FILE", "value": {"status": "present", "value": "/dev/null"}},
                 {"name": "PIP_LOG", "value": {"status": "present", "value": ""}},
-                {"name": "XDG_CONFIG_HOME", "value": {"status": "unknown"}}
+                {"name": "XDG_CONFIG_HOME", "value": {"status": "unknown"}},
+                {"name": "GIT_CONFIG_NOSYSTEM", "value": {"status": "absent"}}
             ])
         );
         assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());

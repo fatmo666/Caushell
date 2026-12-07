@@ -34,6 +34,8 @@ pub(crate) struct StartupContext {
     hook_path: ShellEnvironmentValue,
     #[serde(default)]
     hook_environment: std::collections::BTreeMap<String, ShellEnvironmentValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_system_config: Option<String>,
     /// Contains the known contribution of this plugin. Claude's startup hook
     /// does not expose the other plugin directories or later shell setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +74,17 @@ impl StartupContext {
                     value: ShellValueSnapshot::exact_scalar(value.clone()),
                     exported: true,
                 });
+            }
+        }
+        state.git_system_config.clone_from(&self.git_system_config);
+        if self.git_system_config.is_some() {
+            for name in ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"] {
+                if !self.hook_environment.contains_key(name) {
+                    state.environment.push(ShellEnvironmentSnapshot {
+                        name: name.into(),
+                        value: ShellEnvironmentValue::Absent,
+                    });
+                }
             }
         }
     }
@@ -211,6 +224,7 @@ pub(crate) fn capture(
         os_home: resolve_os_home_dir()
             .filter(|home| home.len() <= MAX_FIELD_BYTES && Path::new(home).is_absolute()),
         bash_path_candidate: bash_path_candidate(&hook_path, plugin_root),
+        git_system_config: git_system_config::observe(&config.workspace_root),
         hook_path,
         hook_environment,
     };

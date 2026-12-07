@@ -157,6 +157,8 @@ pub struct ShellStateSnapshot {
     pub pathname: Option<ShellPathnameSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash_startup_defaults: Option<BashStartupDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_system_config: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<ShellEnvironmentSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,6 +280,7 @@ impl ShellStateSnapshot {
             filesystem_identity: None,
             pathname: None,
             bash_startup_defaults: None,
+            git_system_config: None,
             environment: Vec::new(),
             variables: Vec::new(),
             positional_parameters: Vec::new(),
@@ -513,6 +516,7 @@ mod tests {
             filesystem_identity: None,
             pathname: None,
             bash_startup_defaults: None,
+            git_system_config: None,
             environment: Vec::new(),
             variables: vec![ShellVariableSnapshot::new(
                 "USER_CMD",

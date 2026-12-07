@@ -350,6 +350,38 @@ fn git_system_config_can_be_selected_explicitly() {
 }
 
 #[test]
+fn session_git_system_config_respects_command_environment() {
+    for (command, expected) in [
+        ("git ls-files", Some("/etc/gitconfig")),
+        (
+            "GIT_CONFIG_SYSTEM=/trusted/gitconfig git ls-files",
+            Some("/trusted/gitconfig"),
+        ),
+        ("GIT_CONFIG_NOSYSTEM=1 git ls-files", None),
+    ] {
+        let mut req = request_with_current_git_files(command);
+        req.shell_state_before.git_system_config = Some("/etc/gitconfig".into());
+        let response = check_current_git_files(req);
+        assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+        let config = response
+            .decision_trace
+            .evidence
+            .iter()
+            .find_map(|e| match &e.kind {
+                EvidenceKind::ToolConfigParse(config) => Some(config),
+                _ => None,
+            })
+            .unwrap();
+        let selected = config
+            .options
+            .iter()
+            .find(|option| option.option == "git.system_config:git_system_config")
+            .map(|option| option.path.as_str());
+        assert_eq!(selected, expected, "{command}");
+    }
+}
+
+#[test]
 fn git_config_observation_does_not_override_a_write_in_the_current_action() {
     let r = check_current_git_files(request_with_current_git_files(
         "cp a .git/config; GIT_CONFIG_SYSTEM=/trusted/gitconfig git diff -- a",
