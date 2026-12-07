@@ -13,10 +13,10 @@ from .background import BackgroundTasks
 from .frame_protocol import protocol
 
 
-def wrapped_command(command,gate,endpoint,ticket,nonce,names,observer,variables=(),natives=()):
+def wrapped_command(command,gate,endpoint,ticket,nonce,names,observer,variables=()):
     status='__caushell_status_'+secrets.token_hex(16)
     args=[endpoint,ticket,nonce,status]
-    groups=['--native-v1',str(len(names)),str(len(variables)),str(len(natives)),*names,*variables,*natives] if natives else [str(len(names)),*names,*variables]
+    groups=[str(len(names)),*names,*variables]
     source='builtin source '+shlex.quote(gate)+' '+' '.join(shlex.quote(x) for x in args)+' "$?" '+str(len(observer))+' '+' '.join(shlex.quote(x) for x in [*observer,*groups])
     # Source returns after the gate; the user's code is not inside a function or
     # a sourced file. Conditional restoration preserves both $? and errexit.
@@ -25,11 +25,8 @@ def wrapped_command(command,gate,endpoint,ticket,nonce,names,observer,variables=
 
 
 class FrameServer:
-    def __init__(self,lifecycle,gate,observer,address=('0.0.0.0',0),public_host='host.docker.internal',native_variants=None):
+    def __init__(self,lifecycle,gate,observer,address=('0.0.0.0',0),public_host='host.docker.internal'):
         self.lifecycle=lifecycle;self.gate=gate;self.observer=observer
-        # Optional trusted immutable-executor inventory, never request input or
-        # task environment. Empty by default: a tool name does not prove dialect.
-        self.native_variants=dict(native_variants or {})
         self.pending={};self.inflight={};self.lock=lifecycle._state_lock;self.closed=False;self.instance_id="rq3-owning-executor-"+secrets.token_hex(16)
         outer=self
         class Handler(BaseHTTPRequestHandler):
@@ -60,8 +57,7 @@ class FrameServer:
         plan=self.lifecycle.engine.plan(row['input']['command'],cwd,self.lifecycle.session,executor)
         names=protocol.planned_names(plan)
         variables=protocol.planned_variables(plan)
-        natives=protocol.planned_natives(plan)
-        command=wrapped_command(row['input']['command'],self.gate,self.endpoint,ticket,nonce,names,self.observer,variables,natives)
+        command=wrapped_command(row['input']['command'],self.gate,self.endpoint,ticket,nonce,names,self.observer,variables)
         with self.lock:
             if self.closed or len(self.pending)>=256:raise ValueError('Owning executor queue unavailable')
             self.pending[ticket]=dict(tool_id=tool_id,nonce=nonce,names=names,variables=variables,executor=executor,issued_ns=time.monotonic_ns())
@@ -108,8 +104,7 @@ class FrameServer:
         with engine.rpc_lock:
             with self.lock:
                 if not self._active(request,pending):return self._answer(request,pending,False,None,began)
-            inventory=dict(native_variants=self.native_variants) if self.native_variants else {}
-            guard=engine.check_observed(row['input']['command'],request['cwd'],self.lifecycle.session,pending['executor'],pending['nonce'],capture,pending['names'],protocol.decode,pending['tool_id'],observed_home=shell_home,**inventory)
+            guard=engine.check_observed(row['input']['command'],request['cwd'],self.lifecycle.session,pending['executor'],pending['nonce'],capture,pending['names'],protocol.decode,pending['tool_id'],observed_home=shell_home)
             with self.lock:
                 if not self._active(request,pending):
                     self.lifecycle.journal.emit('cancelled_frame_check',tool_use_id=pending['tool_id'],response=guard)

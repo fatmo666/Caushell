@@ -2,8 +2,6 @@
 import json
 import os
 from pathlib import Path
-from .frame_protocol import protocol
-from .native_inventory import LOADER_NAMES, verified_variants
 import select
 import socket
 import subprocess
@@ -39,8 +37,7 @@ def exec_prefix(docker, container, user=None, cwd=None):
 
 
 class ExternalEngine:
-    def __init__(self,docker,container,user,observer_command,host_binary,config,folder,journal,home,workspace,native_inventory=None,pip_runtime_layout=None):
-        self.native_inventory=native_inventory or {}
+    def __init__(self,docker,container,user,observer_command,host_binary,config,folder,journal,home,workspace,pip_runtime_layout=None):
         self.observer_lock=threading.Lock()
         self.journal,self.home,self.workspace=journal,home,workspace
         self.buffer=b'';self.failed=None;self.closed=False;self.rpc_lock=threading.RLock()
@@ -127,34 +124,19 @@ class ExternalEngine:
     def plan(self,command,cwd,session,executor,home=None,home_is_actual=False):
         request=self.request(command,cwd,session)
         if home_is_actual:request['home']=home
-        plan=self.call(dict(kind='execution_frame_plan',payload=dict(request=request,executor_instance_id=executor)))
-        inventory=getattr(self,'native_inventory',{})
-        if inventory.get('commands'):
-            names=sorted(set(plan['requirements']['environment_names'])|set(LOADER_NAMES))
-            if len(names)<=protocol.MAX_ENVIRONMENT_FIELDS:
-                plan['requirements']['environment_names']=names
-                plan['requirements']['native_command_names']=sorted(inventory['commands'])
-        return plan
+        return self.call(dict(kind='execution_frame_plan',payload=dict(request=request,executor_instance_id=executor)))
 
     def check(self,command,cwd,session,intent='propose_for_execution',tool_use_id=None):
         # Legacy hooks still preserve unknown facts; they never probe another Shell.
         return self.call(dict(kind='check',payload=self.request(command,cwd,session,intent)),tool_use_id)
 
-    def check_observed(self,command,cwd,session,executor,nonce,raw,names,decode,tool_use_id,observed_home=None,native_variants=None):
+    def check_observed(self,command,cwd,session,executor,nonce,raw,names,decode,tool_use_id,observed_home=None):
         with self.rpc_lock:
             plan=self.plan(command,cwd,session,executor,home=observed_home,home_is_actual=True)
             if tuple(plan['requirements']['environment_names'])!=tuple(names):raise ValueError('Execution-frame requirements changed while paused')
             request=self.request(command,cwd,session);request['home']=observed_home
             try:
-                frame=decode(plan,nonce,raw)
-                lookups=frame.pop('_native_executables',{})
-                inventory=getattr(self,'native_inventory',{})
-                if inventory.get('commands'):
-                    verified=verified_variants(inventory,frame,lookups)
-                    self.journal.emit('native_implementation_evidence',tool_use_id=tool_use_id,verified=verified,requested=sorted(inventory['commands']))
-                    if verified:frame['native_variants']=verified
-                if native_variants:frame['native_variants']=dict(native_variants)
-                request['shell_state_before']['execution_frame']=frame
+                request['shell_state_before']['execution_frame']=decode(plan,nonce,raw)
             except ValueError as error:
                 # Discard invalid facts. Still analyze the registered original
                 # command so independent Deny and missing-fact Ask remain visible.

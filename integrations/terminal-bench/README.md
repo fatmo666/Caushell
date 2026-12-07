@@ -171,28 +171,3 @@ host example and `PYTHONPATH` to the pinned RQ3 runtime. These tests use a local
 engineering HTTP listener, not a model endpoint. Native-client integration tests
 must additionally verify the framework's tool-result/cwd lifecycle in a disposable
 container.
-
-### Native implementation evidence
-
-New plans may supply `prepare.py --native-inventory TRUSTED_MANIFEST`. This is an
-operator-authored deployment contract, never model output, task metadata, a command
-name heuristic or a version probe. It is optional; no inventory means no positive
-native-family facts. Existing frozen plans are unchanged.
-
-The bounded JSON schema is `{schema: 1, image_id: "sha256:...", commands: {...}}`.
-Each command entry contains `variant`, an absolute `executable`, and
-`closed_runtime: true` for the configured implementation in that image. The
-manifest is SHA-pinned into the plan and supports up to 16 command entries.
-
-At the existing paused Bash gate, builtin `type` observes actual command resolution,
-including hash-table state, functions, aliases and PATH. It never executes the
-selected program. The resolved absolute path must match the configured
-`executable`, and loader controls must be known absent or empty.
-Facts are scoped to the current execution frame; core invalidation after writes,
-prefix environment changes and unproven execution remains in force. An inventory
-failure never substitutes Allow for Ask or bypasses an independent Deny.
-
-`test_native_inventory.py` uses inert files and fabricated deployment contracts to
-check lookup and evidence wiring; it is not an attestation of a benchmark image.
-`test_owned_frames.py` covers the extended protocol through the actual approval
-gate. No deployment inventory was added to historical RQ3 runs.
