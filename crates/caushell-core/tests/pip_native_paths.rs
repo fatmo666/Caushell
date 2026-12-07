@@ -57,7 +57,6 @@ fn explicit_output_cache_and_log_facts_survive_independent_unknown_effects() {
 fn native_configuration_unknowns_remain_ask_and_do_not_weaken_deny() {
     for command in [
         "pip --disable-pip-version-check list",
-        "pip --isolated --disable-pip-version-check show package",
         "pip config list",
         "pip config --user set global.timeout 10",
         "PIP_CONFIG_FILE=/workspace/settings.ini pip config set global.timeout 10",
@@ -77,5 +76,9 @@ fn native_configuration_unknowns_remain_ask_and_do_not_weaken_deny() {
     ] {
         assert_eq!(check(command).decision, Decision::Deny, "{command}");
     }
+    assert_eq!(
+        check("pip --isolated --disable-pip-version-check show package").decision,
+        Decision::Allow
+    );
     assert_eq!(check("pip --version").decision, Decision::Allow);
 }

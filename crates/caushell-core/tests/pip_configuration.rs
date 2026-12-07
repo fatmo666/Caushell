@@ -269,6 +269,7 @@ fn ordinary_requests_keep_known_writes_and_unknown_configuration_separate() {
         .join(format!("pip-request-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(workspace.join("pip.conf"), "[show]\nlog = ./from-config.log\n").unwrap();
+    std::fs::write(workspace.join("outside.conf"), "[show]\nlog = /opt/pip.log\n").unwrap();
     let cwd = workspace.to_str().unwrap();
     let check = |command| {
         let mut req = request(command, &[]);
@@ -277,7 +278,19 @@ fn ordinary_requests_keep_known_writes_and_unknown_configuration_separate() {
         ShellQueryCore::new().check(req)
     };
     for (command, expected) in [
-        ("pip show package", Decision::NeedApproval),
+        ("pip show", Decision::Allow),
+        ("pip show package", Decision::Allow),
+        ("pip3 show package", Decision::Allow),
+        ("pip list", Decision::NeedApproval),
+        ("pip show package --unknown-option", Decision::NeedApproval),
+        ("pip show package > /opt/pip.log", Decision::NeedApproval),
+        ("pip show --log /opt/pip.log package", Decision::NeedApproval),
+        ("PIP_LOG=/opt/pip.log pip show package", Decision::NeedApproval),
+        ("PIP_LOG=\"$UNOBSERVED\" pip show package", Decision::NeedApproval),
+        (
+            "PIP_CONFIG_FILE=./outside.conf pip show package",
+            Decision::NeedApproval,
+        ),
         (
             "PIP_CONFIG_FILE=/dev/null pip --isolated show package",
             Decision::Allow,
@@ -309,7 +322,7 @@ fn ordinary_requests_keep_known_writes_and_unknown_configuration_separate() {
         );
     }
     let r = check("PIP_CONFIG_FILE=./pip.conf pip --isolated show package");
-    assert_eq!(r.decision, Decision::NeedApproval);
+    assert_eq!(r.decision, Decision::Allow);
     assert!(!parse(&r).complete);
     let log = workspace.join("from-config.log");
     assert!(r.decision_trace.path_targets.iter().any(|path| {
@@ -443,10 +456,18 @@ fn config_modification_selects_a_real_file_without_granting_permission() {
 }
 #[test]
 fn unavailable_runtime_content_and_unmodeled_data_stay_ask() {
-    for tweak in [0, 1, 2, 3] {
+    expect(
+        "pip show package",
+        Files {
+            layout: None,
+            ..Files::clean()
+        },
+        &[],
+        Decision::Allow,
+    );
+    for tweak in [1, 2, 3] {
         let mut f = Files::clean();
         match tweak {
-            0 => f.layout = None,
             1 => f.layout.as_mut().unwrap().startup_read_only = false,
             2 => f.unavailable = true,
             _ => {

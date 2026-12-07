@@ -91,7 +91,8 @@ pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mu
                 mark_configuration_pending(bound, "Pip native configuration is incomplete");
             }
         }
-        exp.evidence.complete = exp.evidence.errors.is_empty();
+        exp.evidence.complete =
+            exp.evidence.errors.is_empty() && exp.evidence.unresolved_inputs.is_empty();
         remaining = remaining.saturating_sub(exp.requests);
         updates.push((record.source_node_id().clone(), result, exp.evidence));
         let _ = command;
@@ -185,6 +186,15 @@ fn resolve(
         .subcommand_path
         .first()
         .ok_or("Pip operation is unknown")?;
+    let ordinary_show = operation == "show" && layout.is_none();
+    if ordinary_show
+        && environment.names().any(|name| {
+            pip_loader_control(&name)
+                && matches!(environment.value(&name), EnvironmentValueRef::Present(_))
+        })
+    {
+        exp.error("Pip environment changes native loading");
+    }
     let rewrite = operation == "config"
         && bound
             .subcommand_path
@@ -208,7 +218,7 @@ fn resolve(
     }
     let isolated = cli.contains_key("--isolated");
     if !isolated && !environment.is_complete() {
-        exp.error("Pip environment options are incomplete");
+        configuration_gap(exp, ordinary_show, "Pip environment options are incomplete");
     }
     for name in environment.names() {
         if !isolated
@@ -222,7 +232,12 @@ fn resolve(
     let explicit = match env("PIP_CONFIG_FILE") {
         Ok(path) => path,
         Err(error) => {
-            exp.error(error);
+            configuration_gap(
+                exp,
+                ordinary_show
+                    && matches!(environment.value("PIP_CONFIG_FILE"), EnvironmentValueRef::Unknown),
+                error,
+            );
             None
         }
     };
@@ -263,20 +278,46 @@ fn resolve(
         if unix_defaults {
             match unix_global_configuration(&env) {
                 Ok(paths) => global = paths,
-                Err(error) => exp.error(error),
+                Err(error) => configuration_gap(
+                    exp,
+                    ordinary_show
+                        && matches!(environment.value("XDG_CONFIG_DIRS"), EnvironmentValueRef::Unknown),
+                    error,
+                ),
             }
             global.push("/etc/pip.conf".into());
             if load_user || rewrite {
                 match unix_user_configuration(home.as_deref(), &env) {
                     Ok(paths) => user = paths,
-                    Err(error) => exp.error(error),
+                    Err(error) => {
+                        let missing_user_snapshot = if home.is_none() {
+                            matches!(
+                                environment.value("HOME"),
+                                EnvironmentValueRef::Unknown | EnvironmentValueRef::Absent
+                            )
+                        } else {
+                            matches!(
+                                environment.value("XDG_CONFIG_HOME"),
+                                EnvironmentValueRef::Unknown
+                            )
+                        };
+                        configuration_gap(exp, ordinary_show && missing_user_snapshot, error);
+                    }
                 }
             }
         } else {
-            exp.error("Pip platform configuration locations are unresolved");
+            configuration_gap(
+                exp,
+                ordinary_show,
+                "Pip platform configuration locations are unresolved",
+            );
         }
         if site.is_none() {
-            exp.error("Pip environment configuration location is unresolved");
+            configuration_gap(
+                exp,
+                ordinary_show,
+                "Pip environment configuration location is unresolved",
+            );
         }
         for path in global.iter().chain(user.iter().filter(|_| load_user)).chain(&site) {
             match observe(exp, path) {
@@ -311,7 +352,12 @@ fn resolve(
                 Ok(Some(value)) if !value.is_empty() => {
                     options.insert(key.into(), value);
                 }
-                Err(error) if environment.is_complete() => exp.error(error),
+                Err(error)
+                    if environment.is_complete()
+                        || !matches!(environment.value(name), EnvironmentValueRef::Unknown) =>
+                {
+                    exp.error(error);
+                }
                 _ => (),
             }
         }
@@ -471,11 +517,8 @@ fn resolve(
             observe(exp, &path)?;
         }
     }
-    let complete = exp.evidence.errors.is_empty();
     if let Some(bound) = bound_mut(result) {
-        // Only closed query/config-rewrite lifecycle effects are replaced.
-        // Imported package/backend execution and package temporary writes stay.
-        if complete && (query || rewrite) {
+        if exp.evidence.errors.is_empty() && (query || rewrite) {
             // Native option precedence selects a single effective log/cache
             // value. Replace only the owned option slots we resolved above;
             // shell redirections and other output effects remain independent.
@@ -484,7 +527,8 @@ fn resolve(
                     let caushell_profile::BoundValue::Argument{binding_source,..}=value else {return false};
                     use caushell_profile::ArgumentBindingSource as S;
                     matches!(binding_source,S::FollowingFlag{flag_name,..}|S::MatchedModifierFlag{flag_name,..}
-                        if matches!(flag_name.as_str(),"--log"|"--cache-dir"))
+                        if flag_name.as_str() == "--log"
+                            || flag_name.as_str() == "--cache-dir" && exp.evidence.unresolved_inputs.is_empty())
                 })
             }).map(|p|p.name.clone()).collect::<BTreeSet<_>>();
             bound.effects.retain(|e| {
@@ -509,6 +553,20 @@ fn resolve(
     Ok(())
 }
 
+fn configuration_gap(exp: &mut Expansion<'_>, ordinary_show: bool, detail: impl Into<String>) {
+    if ordinary_show {
+        exp.evidence.unresolved_inputs.push(detail.into());
+    } else {
+        exp.error(detail);
+    }
+}
+
+fn pip_loader_control(key: &str) -> bool {
+    key.starts_with("LD_")
+        || key.starts_with("DYLD_")
+        || matches!(key, "GCONV_PATH" | "GLIBC_TUNABLES")
+}
+
 fn validate_executor_environment(
     environment: &ExecutionEnvironment<'_>,
     env: &impl Fn(&str) -> Result<Option<String>, String>,
@@ -518,11 +576,7 @@ fn validate_executor_environment(
         return Err("Pip executor environment is incomplete".into());
     }
     for (key, value) in environment.prefix_values() {
-        if key == "PATH"
-            || key.starts_with("LD_")
-            || key.starts_with("DYLD_")
-            || matches!(key.as_str(), "GCONV_PATH" | "GLIBC_TUNABLES")
-        {
+        if key == "PATH" || pip_loader_control(key) {
             return Err("Pip prefix changes its native lookup/loader contract".into());
         }
         if key.starts_with("PYTHON")
