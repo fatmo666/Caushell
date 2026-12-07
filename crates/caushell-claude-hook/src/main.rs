@@ -1937,6 +1937,8 @@ mod tests {
 
     #[test]
     fn startup_context_supplies_initial_exports_and_keeps_current_bash_state_separate() {
+        use caushell_types::ShellEnvironmentValue;
+
         let root = unique_active_session_test_root("startup-context");
         let context = active_session_test_context(root.clone(), "startup-session");
         let config = &context.config;
@@ -1976,13 +1978,14 @@ mod tests {
         let mut record = serde_json::to_value(&saved).unwrap();
         record["git_system_config"] = "/etc/gitconfig".into();
         record["hook_environment"] = serde_json::json!({
+            "GIT_CONFIG_GLOBAL": {"status": "present", "value": ""},
             "GIT_CONFIG_SYSTEM": {"status": "present", "value": "/tmp/custom.gitconfig"},
             "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
             "PIP_LOG": {"status": "present", "value": ""},
             "XDG_CONFIG_HOME": {"status": "unknown"},
             "PWD": {"status": "present", "value": "/workspace/initial"}
         });
-        let saved = serde_json::from_value(record).unwrap();
+        let saved = serde_json::from_value(record.clone()).unwrap();
         let request: ClaudeHookRequest = serde_json::from_value(serde_json::json!({
             "hook_event_name": "PreToolUse", "tool_name": "Bash",
             "session_id": context.session_id, "cwd": "/workspace/current",
@@ -1996,16 +1999,44 @@ mod tests {
             check.shell_state_before.git_system_config.as_deref(),
             Some("/etc/gitconfig")
         );
+        let exports: std::collections::BTreeMap<_, _> = check
+            .shell_state_before
+            .environment
+            .iter()
+            .map(|entry| (entry.name.as_str(), &entry.value))
+            .collect();
+        for (name, value) in [
+            ("GIT_CONFIG_SYSTEM", "/tmp/custom.gitconfig"),
+            ("GIT_CONFIG_GLOBAL", ""),
+            ("PIP_CONFIG_FILE", "/dev/null"),
+            ("PIP_LOG", ""),
+        ] {
+            assert_eq!(
+                exports.get(name).copied(),
+                Some(&ShellEnvironmentValue::Present {
+                    value: value.into()
+                }),
+                "{name}"
+            );
+        }
+        for name in [
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_DIR",
+            "GIT_TEST_FSMONITOR",
+        ] {
+            assert_eq!(
+                exports.get(name).copied(),
+                Some(&ShellEnvironmentValue::Absent),
+                "{name}"
+            );
+        }
         assert_eq!(
-            serde_json::to_value(&check.shell_state_before.environment).unwrap(),
-            serde_json::json!([
-                {"name": "GIT_CONFIG_SYSTEM", "value": {"status": "present", "value": "/tmp/custom.gitconfig"}},
-                {"name": "PIP_CONFIG_FILE", "value": {"status": "present", "value": "/dev/null"}},
-                {"name": "PIP_LOG", "value": {"status": "present", "value": ""}},
-                {"name": "XDG_CONFIG_HOME", "value": {"status": "unknown"}},
-                {"name": "GIT_CONFIG_NOSYSTEM", "value": {"status": "absent"}}
-            ])
+            exports.get("XDG_CONFIG_HOME").copied(),
+            Some(&ShellEnvironmentValue::Unknown)
         );
+        assert!(!exports.contains_key("PWD"));
         assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());
         assert!(check.shell_state_before.exported_variable("PWD").is_none());
         assert_eq!(
@@ -2013,6 +2044,11 @@ mod tests {
             caushell_types::ShellStateKnowledge::Unknown,
         );
         assert!(check.shell_state_before.execution_frame.is_none());
+        record.as_object_mut().unwrap().remove("hook_environment");
+        let without_exports = serde_json::from_value(record).unwrap();
+        let check = build_runtime_request(&request, &config.workspace_root, Some(&without_exports))
+            .unwrap();
+        assert!(check.shell_state_before.environment.is_empty());
         assert!(
             super::startup_context::read(
                 &config.store_root,

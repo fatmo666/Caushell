@@ -9,6 +9,21 @@ use caushell_types::{
 const DIRECTORY: &str = "claude-session-start";
 const SCHEMA: u8 = 2;
 const MAX_FIELD_BYTES: usize = 4096;
+const GIT_ENVIRONMENT_INPUTS: &[&str] = &[
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_TEST_FSMONITOR",
+    "GIT_EXTERNAL_DIFF",
+    "HOME",
+    "XDG_CONFIG_HOME",
+];
 
 #[derive(Deserialize)]
 struct SessionStartInput {
@@ -32,8 +47,8 @@ pub(crate) struct StartupContext {
     arch: String,
     pub(crate) os_home: Option<String>,
     hook_path: ShellEnvironmentValue,
-    #[serde(default)]
-    hook_environment: std::collections::BTreeMap<String, ShellEnvironmentValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_environment: Option<BTreeMap<String, ShellEnvironmentValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git_system_config: Option<String>,
     /// Contains the known contribution of this plugin. Claude's startup hook
@@ -51,8 +66,12 @@ impl StartupContext {
     }
 
     pub(crate) fn apply_initial_environment(&self, state: &mut ShellStateSnapshot) {
+        state.git_system_config.clone_from(&self.git_system_config);
+        let Some(environment) = &self.hook_environment else {
+            return;
+        };
         // SessionStart supplies initial exports; the Bash frame can supply later exports.
-        for (name, value) in &self.hook_environment {
+        for (name, value) in environment {
             // Bash and Claude Code supply these values when starting a tool.
             if matches!(
                 name.as_str(),
@@ -76,15 +95,12 @@ impl StartupContext {
                 });
             }
         }
-        state.git_system_config.clone_from(&self.git_system_config);
-        if self.git_system_config.is_some() {
-            for name in ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"] {
-                if !self.hook_environment.contains_key(name) {
-                    state.environment.push(ShellEnvironmentSnapshot {
-                        name: name.into(),
-                        value: ShellEnvironmentValue::Absent,
-                    });
-                }
+        for &name in GIT_ENVIRONMENT_INPUTS {
+            if !environment.contains_key(name) {
+                state.environment.push(ShellEnvironmentSnapshot {
+                    name: name.into(),
+                    value: ShellEnvironmentValue::Absent,
+                });
             }
         }
     }
@@ -226,7 +242,7 @@ pub(crate) fn capture(
         bash_path_candidate: bash_path_candidate(&hook_path, plugin_root),
         git_system_config: git_system_config::observe(&config.workspace_root),
         hook_path,
-        hook_environment,
+        hook_environment: Some(hook_environment),
     };
     write_private_file_atomic(&path, serde_json::to_vec(&record)?)?;
     Ok("captured")
