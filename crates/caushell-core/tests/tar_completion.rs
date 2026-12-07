@@ -72,6 +72,65 @@ fn real_outside_or_unknown_archive_writes_keep_existing_approval() {
 }
 
 #[test]
+fn known_tape_supplies_the_archive_output_until_an_explicit_file_is_given() {
+    let workspace = std::env::temp_dir().canonicalize().unwrap();
+    let workspace_root = workspace.to_str().unwrap();
+    let request_in_workspace = |command| {
+        let mut request = request(command);
+        request.shell_state_before.cwd = workspace_root.into();
+        request.workspace_root = Some(workspace_root.into());
+        request.shell_state_before.environment.push(ShellEnvironmentSnapshot {
+            name: "TAR_OPTIONS".into(),
+            value: ShellEnvironmentValue::Absent,
+        });
+        request
+    };
+    for (command, path, decision) in [
+        ("TAPE=local.tar tar -c input", "local.tar", Decision::Allow),
+        ("TAPE=local.tar tar c input", "local.tar", Decision::Allow),
+        (
+            "TAPE=/opt/shared/archive.tar tar -c input",
+            "/opt/shared/archive.tar",
+            Decision::NeedApproval,
+        ),
+        (
+            "TAPE=/opt/shared/archive.tar tar -cf local.tar input",
+            "local.tar",
+            Decision::Allow,
+        ),
+        (
+            "TAR_OPTIONS='-f local.tar' TAPE=/opt/shared/archive.tar tar -c input",
+            "local.tar",
+            Decision::Allow,
+        ),
+    ] {
+        let response = ShellQueryCore::new().check(request_in_workspace(command));
+        let expected_path = workspace.join(path);
+        assert_eq!(response.decision, decision, "{command}: {response:#?}");
+        assert!(response.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Write
+                && target.lexical.concrete_path() == expected_path.to_str()
+        }), "{command}: {response:#?}");
+    }
+
+    let mut observed = request_in_workspace("tar -c input");
+    observed.shell_state_before.environment.push(ShellEnvironmentSnapshot {
+        name: "TAPE".into(),
+        value: ShellEnvironmentValue::Present { value: "local.tar".into() },
+    });
+    assert_eq!(ShellQueryCore::new().check(observed).decision, Decision::Allow);
+    for (command, decision) in [
+        ("TAPE=- tar -c input > local.tar", Decision::Allow),
+        ("TAPE=- tar -c input > /opt/shared/archive.tar", Decision::NeedApproval),
+        ("TAPE= tar -c input", Decision::NeedApproval),
+        ("TAPE=\"$unknown\" tar -c input", Decision::NeedApproval),
+    ] {
+        let response = ShellQueryCore::new().check(request_in_workspace(command));
+        assert_eq!(response.decision, decision, "{command}: {response:#?}");
+    }
+}
+
+#[test]
 fn member_deletion_is_an_archive_write_not_host_file_deletion() {
     let mut core = ShellQueryCore::new();
     let r = core.check(request("tar --delete -f local.tar /etc/passwd"));

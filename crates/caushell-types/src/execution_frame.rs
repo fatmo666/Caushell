@@ -9,16 +9,6 @@ use std::collections::BTreeSet;
 /// Maximum named exports in one execution frame, including indexed entries.
 pub const MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS: usize = 512;
 
-/// Archive operand reported by an executable selected at executor startup.
-/// The executor must observe ordinary lookup and a tool it cannot replace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExecutableArchiveDefault {
-    pub executable: String,
-    pub search_path: String,
-    pub archive: String,
-}
-
 /// Supplied by the owning executor, never inferred from the hook process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,9 +91,6 @@ pub trait ExecutionFrameObserver {
     fn native_variants(&self) -> std::collections::BTreeMap<String, String> {
         Default::default()
     }
-    fn archive_defaults(&self) -> std::collections::BTreeMap<String, ExecutableArchiveDefault> {
-        Default::default()
-    }
     fn pathname(&self) -> Option<ShellPathnameSnapshot>;
 }
 
@@ -123,9 +110,15 @@ pub struct ExecutionFrameObservation {
     pub integer_variables: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub native_variants: std::collections::BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub archive_defaults: std::collections::BTreeMap<String, ExecutableArchiveDefault>,
+    /// Accepted only to read older captures.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing, deserialize_with = "ignore_archive_defaults")]
+    pub archive_defaults: (),
     pub pathname: Option<ShellPathnameSnapshot>,
+}
+
+fn ignore_archive_defaults<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 impl ExecutionFrameObservation {
@@ -190,7 +183,7 @@ impl ExecutionFrameObservation {
                 .cloned()
                 .collect(),
             native_variants: observer.native_variants(),
-            archive_defaults: observer.archive_defaults(),
+            archive_defaults: (),
             variables: requirements
                 .variable_names
                 .iter()
@@ -363,7 +356,6 @@ impl ExecutionFrameObservation {
             || self.variables.len() > 128
             || self.integer_variables.len() > 128
             || self.native_variants.len() > 128
-            || self.archive_defaults.len() > 16
         {
             return Err("execution frame binding or payload exceeds its bounds".into());
         }
@@ -399,28 +391,6 @@ impl ExecutionFrameObservation {
                 return Err("invalid native variant contract".into());
             }
             bytes += name.len() + variant.len();
-        }
-        for (name, observed) in &self.archive_defaults {
-            let lookup_matches = observed.executable.rsplit_once('/').is_some_and(|(directory, file)| {
-                file == name && observed.search_path.split(':').any(|entry| entry == directory)
-            });
-            if !valid_name(name)
-                || name.len() > 64
-                || !lookup_matches
-                || !observed.executable.starts_with('/')
-                || observed.executable.len() > 4096
-                || observed.search_path.len() > 4096
-                || !observed.search_path.split(':').all(|path| path.starts_with('/'))
-                || observed.archive.is_empty()
-                || observed.archive.len() > 4096
-                || [&observed.executable, &observed.search_path, &observed.archive]
-                    .iter()
-                    .any(|text| text.contains(['\0', '\n', '\r']))
-            {
-                return Err("invalid executable archive default".into());
-            }
-            bytes += name.len() + observed.executable.len()
-                + observed.search_path.len() + observed.archive.len();
         }
         for (channel, entry) in self
             .environment
@@ -553,6 +523,22 @@ mod tests {
         let old: ExecutionFrameObservation = serde_json::from_value(old).unwrap();
         assert!(old.integer_variables.is_empty());
         assert!(old.native_variants.is_empty());
+    }
+
+    #[test]
+    fn legacy_archive_defaults_are_discarded_when_read() {
+        let request = request();
+        let json = serde_json::json!({
+            "binding": ExecutionFrameBinding::for_request(&request, "executor"),
+            "environment": [],
+            "pathname": null,
+            "archive_defaults": {
+                "tar": {"executable": "/usr/bin/tar", "search_path": "/usr/bin", "archive": "-"}
+            }
+        });
+        let frame: ExecutionFrameObservation = serde_json::from_value(json).unwrap();
+        assert!(frame.validate(&request, None).is_ok());
+        assert!(serde_json::to_value(frame).unwrap().get("archive_defaults").is_none());
     }
 
     #[test]

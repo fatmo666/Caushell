@@ -21,7 +21,7 @@ mod execution_frame_variable;
 pub use execution_frame_variable::{ExecutionFrameVariable, ExecutionFrameVariableValue};
 mod resource;
 pub use execution_frame::{
-    ExecutableArchiveDefault, ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
+    ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
     ExecutionFrameObserver, ExecutionFramePlan, ExecutionFramePlanRequest,
     ExecutionFrameRequirements, IndexedEnvironmentRequirement, MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS,
 };

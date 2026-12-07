@@ -57,9 +57,7 @@ pub fn execution_frame_requirements<'a>(
             if options.syntax == crate::OptionEnvironmentSyntax::GnuTar
                 && profile.trust.source == crate::ProfileSourceKind::BuiltIn
             {
-                requirements.environment_names.extend(
-                    crate::archive::ARCHIVE_LOOKUP_ENVIRONMENT.iter().map(|name| (*name).into()),
-                );
+                requirements.environment_names.insert("TAPE".into());
             }
         }
         for input in &profile.environment_inputs {
