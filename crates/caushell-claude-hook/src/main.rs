@@ -844,7 +844,15 @@ fn emit_pretooluse_response<W: Write>(
     response: &CheckResponse,
 ) -> Result<String, HookError> {
     match response.decision {
-        Decision::Allow => Ok("allow".to_string()),
+        Decision::Allow => {
+            write_claude_response(
+                writer,
+                hook_event_name,
+                "allow",
+                &user_visible_reason("shell query policy allowed the command"),
+            )?;
+            Ok("allow".to_string())
+        }
         Decision::NeedApproval => {
             write_claude_response(
                 writer,
@@ -1883,15 +1891,17 @@ mod tests {
         ClaudeHookRequest, ClaudeToolInput, DaemonMetadata, DaemonStatus, HookConfig, HookContext,
         RuntimePaths, active_session_record_path, build_runtime_request, civil_from_days,
         daemon_process_matches, emit_pre_context_fallback_response,
-        emit_pretooluse_protocol_error_response, major_minor, prune_stale_active_sessions_locked,
-        read_active_session_record, runtime_root_for, session_id_from_payload, user_visible_reason,
-        version_compatibility_status, workspace_hash, write_active_session_record,
+        emit_pretooluse_protocol_error_response, emit_pretooluse_response, major_minor,
+        prune_stale_active_sessions_locked, read_active_session_record, runtime_root_for,
+        session_id_from_payload, user_visible_reason, version_compatibility_status, workspace_hash,
+        write_active_session_record,
     };
     use caushell_config::FailureAction;
     use caushell_runtime_security::{
         ensure_private_directory, ensure_private_directory_tree, open_private_read_write,
         write_private_file,
     };
+    use caushell_types::{CheckResponse, Decision};
     use std::{
         path::{Path, PathBuf},
         sync::{Arc, Barrier},
@@ -2309,6 +2319,22 @@ mod tests {
             );
             assert_eq!(handler["args"], serde_json::json!([event_name]));
         }
+    }
+
+    #[test]
+    fn pretooluse_returns_allow_to_claude_for_an_allowed_check() {
+        let mut output = Vec::new();
+        let response = CheckResponse {
+            decision: Decision::Allow,
+            reasons: vec![],
+            decision_trace: Default::default(),
+        };
+        let decision = emit_pretooluse_response(&mut output, "PreToolUse", &response).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+
+        assert_eq!(decision, "allow");
+        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "allow");
     }
 
     #[test]
