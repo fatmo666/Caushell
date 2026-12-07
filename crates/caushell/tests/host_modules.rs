@@ -103,7 +103,6 @@ impl Client {
                 namespace_id: "owned-module-ns".into(),
             },
             lifetime_ms: 60_000,
-            git_runtime_layout: None,
         }
     }
     fn check(&mut self, check: HostCheck) -> RuntimeCheckResponse {
@@ -135,26 +134,28 @@ fn fixture() -> PathBuf {
 }
 
 #[test]
-fn private_git_layout_is_scoped_to_one_judge_only_check() {
+fn host_reads_git_configuration_selected_by_the_command() {
     let root = fixture();
     fs::create_dir(root.join("work/.git")).unwrap();
     fs::write(root.join("work/.git/config"), "").unwrap();
-    fs::write(root.join("work/note"), "note\n").unwrap();
+    let system_config = root.join("gitconfig");
+    fs::write(&system_config, "").unwrap();
     let mut client = Client::start(root.clone());
-    let layout = GitRuntimeLayout {
-        variant: "observed_git".into(),
-        system_config: root.join("gitconfig").to_str().unwrap().into(),
-        configuration_snapshot_held: true,
-    };
-    for (held, expected) in [(false, Decision::NeedApproval), (true, Decision::Allow), (false, Decision::NeedApproval)] {
-        let mut check = client.framed("git diff -- note", CheckIntent::JudgeOnly);
-        let frame = check.request.shell_state_before.execution_frame.as_mut().unwrap();
-        frame.native_variants.insert("git".into(), layout.variant.clone());
-        check.git_runtime_layout = held.then(|| layout.clone());
-        let HostResponse::Check(response) = client.rpc(HostRequest::Check(check)) else { panic!() };
-        assert_eq!(response.decision, expected, "{:?}", response.reasons);
-        assert!(response.check_receipt.is_none());
-    }
+    let default_check = client.framed("git ls-files", CheckIntent::JudgeOnly);
+    assert_eq!(client.check(default_check).decision, Decision::NeedApproval);
+
+    let command = format!("GIT_CONFIG_SYSTEM='{}' git ls-files", system_config.display());
+    let explicit_check = client.framed(&command, CheckIntent::JudgeOnly);
+    let response = client.check(explicit_check);
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    assert!(response.check_receipt.is_none());
+    assert!(response.decision_trace.evidence.iter().any(|entry| {
+        matches!(&entry.kind, EvidenceKind::ToolConfigParse(config)
+            if config.files.iter().any(|read| read.path == system_config.to_str().unwrap()
+                && read.status == FileContentStatus::Complete))
+    }));
+    drop(client);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

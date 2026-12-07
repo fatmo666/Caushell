@@ -1,9 +1,4 @@
-"""Real private FD/filesystem transport, synthetic native identity fixtures.
-
-Never launches Git, a candidate command, a benchmark case, or a model. The
-fixture owns the files for the duration of each check. Its attestation is not a
-claim about an installed Git executable. Run explicitly with CAUSHELL_TEST_HOST.
-"""
+"""Git configuration checks through the ordinary filesystem transport."""
 import json
 import os
 from pathlib import Path
@@ -19,7 +14,7 @@ HOST = os.environ.get('CAUSHELL_TEST_HOST')
 
 @unittest.skipUnless(HOST, 'build trusted-filesystem-host and set CAUSHELL_TEST_HOST')
 class GitHostTests(unittest.TestCase):
-    def test_private_layout_content_integrity_environment_and_authority(self):
+    def test_git_configuration_path_environment_and_content(self):
         with tempfile.TemporaryDirectory(prefix='git-host-') as tmp:
             root = Path(tmp).resolve()
             config = root / 'policy.yaml'
@@ -29,13 +24,8 @@ class GitHostTests(unittest.TestCase):
             (root/'.git/config').write_text('')
             native.write_text('')
             marker = root / 'never-execute'
-            layout = root / 'layout.json'
-            layout.write_text(json.dumps({'git': dict(variant='observed_git',
-                system_config=str(native), configuration_snapshot_held=True)}))
-            pip_layout = root / 'empty-pip.json'
-            pip_layout.write_text('{}')
 
-            def check(*, private=True, bad_hash=False, complete=True, data=None, identity=True, missing=None):
+            def check(*, startup_path=True, bad_hash=False, complete=True, data=None, missing=None):
                 if data is not None:
                     native.write_text(data)
                 parent, child = socket.socketpair()
@@ -44,8 +34,6 @@ class GitHostTests(unittest.TestCase):
                 greeting = json.loads(observer.stdout.readline())
                 self.assertEqual(greeting['observer_protocol'], 1)
                 argv = [HOST, 'serve', str(child.fileno()), str(config), str(root / str(uuid.uuid4()))]
-                if private:
-                    argv.extend([str(pip_layout), str(layout)])
                 host = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, pass_fds=[child.fileno()])
                 child.close()
@@ -101,13 +89,11 @@ class GitHostTests(unittest.TestCase):
                     plan = rpc('execution_frame_plan', dict(request=request, executor_instance_id='private-fixture'))
                     request['shell_state_before']['execution_frame'] = dict(
                         binding=plan['binding'], pathname=None,
-                        native_variants={'git': 'observed_git'} if identity else {},
                         environment=[dict(name=k, value=dict(status='present', value=exports[k]) if k in exports
                                           else dict(status='absent'))
                                      for k in plan['requirements']['environment_names'] if k!=missing])
-                    # A tool-payload lookalike cannot replace the private host
-                    # constructor input, even if the wire parser ignores it.
-                    request['git_runtime_layout'] = json.loads(layout.read_text())
+                    if startup_path:
+                        request['shell_state_before']['git_system_config'] = str(native)
                     response = rpc('check', request)
                     self.assertFalse(marker.exists())
                     return response
@@ -126,8 +112,7 @@ class GitHostTests(unittest.TestCase):
                     self.assertEqual(errors, [])
 
             self.assertEqual(check()['decision'], 'allow')
-            self.assertEqual(check(private=False)['decision'], 'need_approval')
-            self.assertEqual(check(identity=False)['decision'], 'need_approval')
+            self.assertEqual(check(startup_path=False)['decision'], 'need_approval')
             # Git uses named exports, not Pip's whole-environment closure.
             self.assertEqual(check(complete=False)['decision'], 'allow')
             self.assertEqual(check(complete=False, missing='GIT_DIR')['decision'], 'need_approval')
