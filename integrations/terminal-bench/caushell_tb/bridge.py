@@ -37,7 +37,7 @@ def exec_prefix(docker, container, user=None, cwd=None):
 
 
 class ExternalEngine:
-    def __init__(self,docker,container,user,observer_command,host_binary,config,folder,journal,home,workspace,pip_runtime_layout=None):
+    def __init__(self,docker,container,user,observer_command,host_binary,config,folder,journal,home,workspace):
         self.observer_lock=threading.Lock()
         self.journal,self.home,self.workspace=journal,home,workspace
         self.buffer=b'';self.failed=None;self.closed=False;self.rpc_lock=threading.RLock()
@@ -57,10 +57,6 @@ class ExternalEngine:
             parent,child=socket.socketpair();self.parent=parent
             try:
                 host_args=[str(host_binary),'serve',str(child.fileno()),str(config),str(folder/'guard-store')]
-                # Private deployment metadata, not a model/tool request. The
-                # host requires a retained config snapshot lease and verified
-                # native identity before these layout facts affect a decision.
-                if pip_runtime_layout is not None:host_args.append(str(pip_runtime_layout))
                 self.process=subprocess.Popen(host_args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.stderr,pass_fds=[child.fileno()])
             finally:child.close()
             self.journal.emit('observation_transport_started',guard_pid=self.process.pid,

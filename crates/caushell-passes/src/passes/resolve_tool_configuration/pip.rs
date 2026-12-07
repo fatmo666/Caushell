@@ -4,7 +4,7 @@ use caushell_profile::{
     EnvironmentValueRef, NativeConfigurationSyntax, PipConfiguration, SessionValue,
     ExecutionEnvironment, pip_boolean,
 };
-use caushell_types::{FilesystemObservationSource, PIP_POSIX_CONFIG_VARIANT};
+use caushell_types::FilesystemObservationSource;
 
 pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mut RunnerContext) {
     let records = graph_backed_execution_resolve_records(ctx);
@@ -75,12 +75,7 @@ pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mu
             },
         };
         let mut result = record.result().clone();
-        let complete_environment = matches!(
-            ctx.request().shell_state_before.observability.variables,
-            caushell_types::ShellStateKnowledge::Complete
-                | caushell_types::ShellStateKnowledge::ExportedOnly
-        );
-        if let Err(error) = resolve(&mut exp, *record, &mut result, complete_environment) {
+        if let Err(error) = resolve(&mut exp, *record, &mut result) {
             exp.error(error);
         }
         if let Some(bound) = bound_mut(&mut result) {
@@ -118,17 +113,15 @@ fn resolve(
     exp: &mut Expansion<'_>,
     record: ExecutionResolveRecordRef<'_>,
     result: &mut ResolveInvocationArtifactResult,
-    complete_environment: bool,
 ) -> Result<(), String> {
     let ResolveInvocationArtifactResult::Resolved(original) = record.result() else {
         return Ok(());
     };
     let bound = &original.bound;
     let command = record.command().ok_or("Pip command origin is missing")?;
-    let spelling = command
-        .command_name
-        .as_deref()
-        .ok_or("Pip executable spelling is unknown")?;
+    if command.command_name.is_none() {
+        return Err("Pip executable spelling is unknown".into());
+    }
     if bound.operation_semantics_unresolved
         || original.materialized_projection.shell_expansion_unresolved
     {
@@ -144,17 +137,6 @@ fn resolve(
             _ => Err(format!("{name} is not observed in the owning Pip frame")),
         }
     };
-    let layout = exp.view.pip_runtime(spelling);
-    if let Some(layout) = &layout {
-        layout.validate()?;
-        if record.variable_frame().is_some()
-            || record.bindings().native_variant(spelling) != Some(PIP_POSIX_CONFIG_VARIANT)
-            || exp.view.execution_account().as_ref() != Some(&layout.account)
-        {
-            return Err("Pip layout does not apply to this invocation".into());
-        }
-        validate_executor_environment(&environment, &env, complete_environment)?;
-    }
     for name in [
         "PYTHONHOME",
         "PYTHONPATH",
@@ -176,7 +158,6 @@ fn resolve(
             Ok(Some(value)) if !value.is_empty() => {
                 exp.error(format!("{name} changes Pip startup"));
             }
-            Err(error) if layout.is_some() => exp.error(error),
             _ => (),
         }
     }
@@ -186,7 +167,7 @@ fn resolve(
         .subcommand_path
         .first()
         .ok_or("Pip operation is unknown")?;
-    let ordinary_show = operation == "show" && layout.is_none();
+    let ordinary_show = operation == "show";
     if ordinary_show
         && environment.names().any(|name| {
             pip_loader_control(&name)
@@ -256,25 +237,19 @@ fn resolve(
     };
     let home = match env("HOME") {
         Ok(Some(home)) if absolute(&home).is_ok() => Some(home),
-        Ok(None) => layout
-            .as_ref()
-            .map(|layout| layout.account_home.clone())
-            .or_else(|| match exp.view.execution_account_home() {
-                caushell_runner::ExecutionAccountHome::Present(home) => Some(home),
-                _ => None,
-            }),
+        Ok(None) => match exp.view.execution_account_home() {
+            caushell_runner::ExecutionAccountHome::Present(home) => Some(home),
+            _ => None,
+        },
         _ => None,
     };
-    let site = layout.as_ref().map(|layout| join(&layout.prefix, "pip.conf"));
-
     let mut config = PipConfiguration::default();
     let mut global = Vec::new();
     let mut user = Vec::new();
     let load_user = !isolated && explicit_content.is_none();
     if !disabled {
-        let unix_defaults = layout.is_some()
-            || cfg!(target_os = "linux")
-                && exp.view.source() == FilesystemObservationSource::CurrentProcess;
+        let unix_defaults = cfg!(target_os = "linux")
+            && exp.view.source() == FilesystemObservationSource::CurrentProcess;
         if unix_defaults {
             match unix_global_configuration(&env) {
                 Ok(paths) => global = paths,
@@ -312,14 +287,12 @@ fn resolve(
                 "Pip platform configuration locations are unresolved",
             );
         }
-        if site.is_none() {
-            configuration_gap(
-                exp,
-                ordinary_show,
-                "Pip environment configuration location is unresolved",
-            );
-        }
-        for path in global.iter().chain(user.iter().filter(|_| load_user)).chain(&site) {
+        configuration_gap(
+            exp,
+            ordinary_show,
+            "Pip environment configuration location is unresolved",
+        );
+        for path in global.iter().chain(user.iter().filter(|_| load_user)) {
             match observe(exp, path) {
                 Ok(Some(bytes)) => merge_configuration(exp, &mut config, path, &bytes),
                 Ok(None) => (),
@@ -496,25 +469,9 @@ fn resolve(
                 "Pip configuration modification has no loaded parser under /dev/null".into(),
             );
         }
-        match edit_target(exp, &global, &user, site.as_deref(), &options) {
+        match edit_target(&global, &user, &options) {
             Ok(target) => additions.push(path_effect(EffectKind::WritePath, target)),
             Err(error) => exp.error(error),
-        }
-    }
-    if let Some(layout) = &layout {
-        if exp.view.pip_runtime(spelling).as_ref() != Some(layout)
-            || exp.view.execution_account().as_ref() != Some(&layout.account)
-        {
-            exp.error("Pip runtime/configuration lease changed during analysis");
-        }
-        let paths = exp
-            .evidence
-            .files
-            .iter()
-            .map(|f| f.path.clone())
-            .collect::<BTreeSet<_>>();
-        for path in paths {
-            observe(exp, &path)?;
         }
     }
     if let Some(bound) = bound_mut(result) {
@@ -565,31 +522,6 @@ fn pip_loader_control(key: &str) -> bool {
     key.starts_with("LD_")
         || key.starts_with("DYLD_")
         || matches!(key, "GCONV_PATH" | "GLIBC_TUNABLES")
-}
-
-fn validate_executor_environment(
-    environment: &ExecutionEnvironment<'_>,
-    env: &impl Fn(&str) -> Result<Option<String>, String>,
-    complete_environment: bool,
-) -> Result<(), String> {
-    if !complete_environment || !environment.is_complete() {
-        return Err("Pip executor environment is incomplete".into());
-    }
-    for (key, value) in environment.prefix_values() {
-        if key == "PATH" || pip_loader_control(key) {
-            return Err("Pip prefix changes its native lookup/loader contract".into());
-        }
-        if key.starts_with("PYTHON")
-            && key != "PYTHONDONTWRITEBYTECODE"
-            && !matches!(value, SessionValue::ExactScalar(v) if v.is_empty())
-        {
-            return Err("Pip prefix changes interpreter startup".into());
-        }
-    }
-    if env("PYTHONDONTWRITEBYTECODE")?.as_deref() != Some("1") {
-        return Err("Pip startup bytecode writes are not disabled by observed evidence".into());
-    }
-    Ok(())
 }
 
 fn unix_global_configuration(
@@ -776,10 +708,8 @@ fn merge_configuration(
     config.merge(parsed);
 }
 fn edit_target(
-    exp: &mut Expansion<'_>,
     global: &[String],
     user: &[String],
-    site: Option<&str>,
     options: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let scopes = ["user", "global", "site"]
@@ -793,19 +723,11 @@ fn edit_target(
     if scopes.len() > 1 {
         return Err("Pip config file selection has conflicting scopes".into());
     }
-    let scope = if let Some(scope) = scopes.first() {
-        *scope
-    } else if observe(exp, site.ok_or("Pip environment configuration location is unresolved")?)?
-        .is_some()
-    {
-        "site"
-    } else {
-        "user"
-    };
-    match scope {
-        "site" => site.map(str::to_owned),
-        "global" => global.last().cloned(),
-        _ => user.last().cloned(),
+    match scopes.first().copied() {
+        Some("global") => global.last().cloned(),
+        Some("user") => user.last().cloned(),
+        Some("site") => None,
+        _ => return Err("Pip environment configuration location is unresolved".into()),
     }
     .ok_or_else(|| "Pip configuration write location is unresolved".into())
 }
