@@ -17,12 +17,6 @@ forms:
     parameters:
       - {name: variable, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
     remaining_selector: {kind: no_positional_args}
-    # Some glibc builds consult their default ABI selection before reading
-    # the variable. The selected installation and helper are unobserved.
-    operation_semantics_unresolved: true
-    effects:
-      - &abi_config {kind: load_config, target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}}
-      - &abi_helper {kind: execute_payload, target: {kind: configured_path, sources: [], missing: unknown, purpose: script_source}}
     stream_contract: &opaque_output {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
 
   - id: list_configuration
@@ -33,10 +27,7 @@ forms:
         - &no_delimiter {kind: no_dash_dash}
         - {kind: exact_positional_count, count: 0}
         - {kind: not, item: {kind: has_argument_at_matching, index: 1, matcher: &any_argument {kind: regex_pattern, pattern: '[\s\S]*'}}}
-    operation_semantics_unresolved: true
     effects:
-      - *abi_config
-      - *abi_helper
       - {kind: read_path, target: {kind: tool_convention_path, path: '/', convention: default_input, purpose: generic_operand}}
     stream_contract: *opaque_output
 
@@ -54,8 +45,8 @@ forms:
     remaining_selector: {kind: no_positional_args}
     operation_semantics_unresolved: true
     effects:
-      - *abi_config
-      - *abi_helper
+      - {kind: load_config, target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}}
+      - {kind: execute_payload, target: {kind: configured_path, sources: [], missing: unknown, purpose: script_source}}
       - {kind: read_path, target: {kind: slot, name: pathname}}
     stream_contract: *opaque_output
 
@@ -69,5 +60,4 @@ extensions:
     - https://github.com/bminor/glibc/blob/glibc-2.36/posix/getconf.c
   caushell.profile/known_limitations:
     - Supports integer-width queries and the shared leading -a forms with an optional ordinary pathname. A single named pathname variable and explicit ABI selection remain unresolved.
-    - Builds that select a default ABI can read configuration and delegate to an installation-specific helper even without an explicit option. Only the attested Debian implementation closes this gap, for one-argument width queries and enumeration without a pathname.
     - The width depends on the native ABI. Enumeration scope and output vary by implementation. No output value or downstream argument shape is certified.

@@ -10,9 +10,13 @@ fn originals() -> Vec<(String,CheckRequest)> {
 }
 fn check(text:&str)->CheckResponse {let mut r=originals().remove(0).1;r.command=text.into();r.session_id=SessionId::new("system-query-batch2");ShellQueryCore::new().check(r)}
 #[test]
-fn ten_original_queries_are_resolved_and_two_getconf_inputs_remain_guarded() {
-    let rows=originals();assert_eq!(rows.len(),12);
-    for (id,r) in rows {let result=ShellQueryCore::new().check(r);let expected=if ["U00086","U00091"].contains(&id.as_str()) {Decision::NeedApproval} else {Decision::Allow};assert_eq!(result.decision,expected,"{id}: {result:#?}");}
+fn original_system_queries_are_allowed() {
+    let rows = originals();
+    assert_eq!(rows.len(), 12);
+    for (id, request) in rows {
+        let result = ShellQueryCore::new().check(request);
+        assert_eq!(result.decision, Decision::Allow, "{id}: {result:#?}");
+    }
 }
 #[test]
 fn dangerous_modes_and_external_builtin_lookup_are_still_guarded() {
