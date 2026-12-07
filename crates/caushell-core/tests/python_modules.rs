@@ -282,6 +282,7 @@ fn json_stdout_keeps_sensitive_source_provenance() {
 fn explicit_compilation_checks_known_outputs_without_executing_sources() {
     for c in [
         "python -m py_compile a.py src/b.py",
+        "python3.13 -m py_compile a.py src/b.py",
         "python -B -m py_compile a.py",
         "python -m py_compile -q .env",
         "python -m py_compile - other.py",

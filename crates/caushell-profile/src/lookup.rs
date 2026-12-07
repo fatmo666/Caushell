@@ -83,6 +83,12 @@ pub(crate) fn normalize_executable_name_without_family_coalescing(normalized: &s
 }
 
 pub(crate) fn coalesce_command_family_name(name: &str) -> String {
+    if let Some(suffix) = name.strip_prefix("python3.") {
+        if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return "python3".to_string();
+        }
+    }
+
     if name.starts_with("mkfs.") && name.len() > "mkfs.".len() {
         return match name {
             "mkfs.bfs" | "mkfs.cramfs" | "mkfs.minix" => name.to_string(),

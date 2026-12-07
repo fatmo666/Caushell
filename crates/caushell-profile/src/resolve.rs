@@ -14014,26 +14014,30 @@ mod tests {
     }
 
     #[test]
-    fn resolve_invocation_resolves_python_patch_version_alias() {
+    fn resolve_invocation_uses_the_same_profile_for_versioned_python3_names() {
         let registry = built_in_registry();
-        let artifact = parse_command("python3.12 -c 'print(1)'", ShellKind::Bash)
-            .expect("expected parse to succeed");
+        for name in ["python3", "python3.11", "python3.12", "python3.13"] {
+            let artifact = parse_command(&format!("{name} -c 'print(1)'"), ShellKind::Bash)
+                .expect("expected parse to succeed");
+            let command = artifact.commands.first().expect("expected one command");
+            let result = resolve_invocation(&registry, command, InvocationRuntimeContext::new());
 
-        let command = artifact.commands.first().expect("expected one command");
-        let result = resolve_invocation(&registry, command, InvocationRuntimeContext::new());
-
-        match result {
-            ResolveInvocationResult::Resolved(resolved) => {
-                assert_eq!(resolved.normalized_command_name, "python3.12");
-                assert_eq!(resolved.bound.command_name.as_str(), "python");
-                assert_eq!(resolved.selection.form.id.as_str(), "command_string");
-                assert_eq!(first_argument_text(&resolved.bound, "payload"), "print(1)");
-                assert_eq!(
-                    effect_kinds(&resolved.bound),
-                    vec![EffectKind::ExecutePayload]
-                );
+            match result {
+                ResolveInvocationResult::Resolved(resolved) => {
+                    assert_eq!(resolved.normalized_command_name, "python3");
+                    assert_eq!(resolved.bound.command_name.as_str(), "python");
+                    assert_eq!(resolved.selection.form.id.as_str(), "command_string");
+                    assert_eq!(first_argument_text(&resolved.bound, "payload"), "print(1)");
+                    assert_eq!(
+                        effect_kinds(&resolved.bound),
+                        vec![EffectKind::ExecutePayload]
+                    );
+                }
+                other => panic!("unexpected resolve result: {other:?}"),
             }
-            other => panic!("unexpected resolve result: {other:?}"),
+        }
+        for name in ["python3.", "python3.12-helper"] {
+            assert!(registry.lookup(name).profile.is_none(), "{name}");
         }
     }
 

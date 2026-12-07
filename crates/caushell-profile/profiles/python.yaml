@@ -2,7 +2,7 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: leading_options
 opaque_on_unresolved: true
-identity: {canonical_name: python, aliases: [python3, python3.12, python2]}
+identity: {canonical_name: python, aliases: [python3, python2]}
 trust: {tier: tier_a, source: built_in}
 platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 # CPython interface options end interpreter option ownership.
