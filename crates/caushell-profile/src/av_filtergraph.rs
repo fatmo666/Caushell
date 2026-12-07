@@ -2,7 +2,17 @@
 //! This validates the whole graph; it is not an AVExpr evaluator. Unknown filters,
 //! option-file syntax, labels, multi-input graphs and incomplete quoting stay opaque.
 pub(crate) fn data_only(text: &str) -> bool {
-    if text.is_empty() || text.len() > 8192 || text.contains(['\0', '/']) {
+    if text.is_empty() || text.len() > 8192 || text.contains('\0') {
+        return false;
+    }
+    // A slash in a numeric ratio is data. Option-file spellings are not.
+    let bytes = text.as_bytes();
+    if bytes.iter().enumerate().any(|(i, byte)| {
+        *byte == b'/'
+            && !(i > 0
+                && bytes[i - 1].is_ascii_digit()
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+    }) {
         return false;
     }
     let mut quoted = false;
@@ -86,6 +96,7 @@ mod tests {
             "select='not(mod(n,17))'",
             "scale=320:240,crop=100:80",
             "fps=2,format=gray",
+            "fps=1/20,setsar=4/3",
             "select=eq(n\\,7)",
             "hflip@horizontal,vflip",
         ] {

@@ -354,6 +354,7 @@ pub enum RawSelectorExpr {
         matcher: RawValueMatcher,
     },
     OptionsBeforePositionals,
+    ContiguousPositionals,
     NoPositionalArgs,
     NoArguments,
     HasDashDash,

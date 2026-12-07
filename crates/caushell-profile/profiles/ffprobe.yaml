@@ -1,0 +1,91 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: ffprobe, aliases: []}
+trust: {tier: tier_a, source: built_in}
+platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+environment_inputs:
+  - name: report_options
+    environment: {name: FFREPORT, empty_is_unset: false}
+    require_observation: true
+    semantic: {kind: plain_value}
+
+forms:
+  - id: inspect_local_media
+    selector:
+      kind: all
+      items:
+        - &input
+          kind: all
+          items:
+            - {kind: no_dash_dash}
+            - kind: any
+              items:
+                - {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_modifier, modifier: explicit_input}}]}
+                - {kind: all, items: [{kind: no_positional_args}, {kind: has_modifier, modifier: explicit_input}]}
+        - &format {kind: has_modifier, modifier: input_format}
+    remaining_selector: {kind: no_positional_args}
+    parameters: &inputs
+      - name: input_path
+        semantic: {kind: path, role: read, purpose: generic_operand}
+        binding: {kind: next_positional}
+        cardinality: optional_one
+        value_constraints: &local_path [{kind: require_match, pattern: '\A(?:/[\s\S]*|[^:/-][^:/]*(?:/[\s\S]*)?)\z'}]
+    effects: &effects
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_path}}
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: explicit_input_path}}
+      - kind: write_path
+        target:
+          kind: configured_path
+          sources: [{slot: report_options, projection: {kind: unknown}}]
+          missing: skip
+      - {kind: transform_data, target: {kind: none}}
+    stream_contract: &streams {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
+
+  - id: inspect_with_automatic_format
+    selector: {kind: all, items: [*input, {kind: not, item: *format}]}
+    remaining_selector: {kind: no_positional_args}
+    parameters: *inputs
+    effects: *effects
+    # Automatic format selection can open resources named by the input.
+    operation_semantics_unresolved: true
+    stream_contract: *streams
+
+modifiers:
+  - {id: show_metadata, matcher: {kind: any_flag, flags: [-show_format, -show_streams, -show_programs, -show_chapters, -show_error, -hide_banner]}}
+  - id: log_level
+    matcher: {kind: any_flag, flags: [-v, -loglevel]}
+    parameters:
+      - {name: log_level, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: output_format
+    matcher: {kind: any_flag, flags: [-print_format, -of, -output_format]}
+    parameters:
+      - name: output_format
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '\A(?:default|compact|csv|flat|ini|json|xml)\z'}]
+  - id: input_format
+    matcher: {kind: any_flag, flags: [-f]}
+    parameters:
+      - name: input_format
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '\A(?:matroska|webm|flac|mp3|ogg|wav)\z'}]
+  - id: explicit_input
+    matcher: {kind: any_flag, flags: [-i]}
+    parameters:
+      - name: explicit_input_path
+        semantic: {kind: path, role: read, purpose: generic_operand}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_one
+        value_constraints: *local_path
+
+extensions:
+  caushell.profile/source_research:
+    - https://ffmpeg.org/ffprobe.html
+    - https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/fftools/cmdutils.c

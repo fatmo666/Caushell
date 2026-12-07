@@ -303,6 +303,7 @@ pub enum SelectorPredicate {
     NoPositionalAfterLeadingMatcher(ValueMatcher),
     LastPositionalMatches(ValueMatcher),
     OptionsBeforePositionals,
+    ContiguousPositionals,
     NoPositionalArgs,
     NoArguments,
     HasDashDash,

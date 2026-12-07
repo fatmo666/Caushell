@@ -19,7 +19,7 @@ fn local_config_write_has_config_file_effect() {
 #[test]
 fn local_config_read_does_not_write_config_file() {
     let resolved = resolve("git config --local --get http.extraHeader");
-    assert_eq!(resolved.form_id, "inspect_local_config");
+    assert_eq!(resolved.form_id, "inspect_config_value");
     assert!(
         resolved
             .effects

@@ -46,6 +46,8 @@ pub struct InvocationShape {
     pub has_dashdash: bool,
     /// The ownership scan found no option or terminator after the first operand.
     pub options_before_positionals: bool,
+    /// An owned argv scan placed all positional fields in one contiguous run.
+    pub contiguous_positionals: bool,
     pub subcommand_path: Vec<String>,
     pub stdin_payload_available: bool,
     pub interactive_session: bool,
@@ -2523,7 +2525,9 @@ fn shape_for_scope_internal<'a>(
     populate_modifier_parameters_for_shape(projection, modifiers, options, &mut shape);
 
     let mut before_dashdash = true;
+    let mut previous_positional = None;
     if let Some(options) = options {
+        shape.contiguous_positionals = !options.ownership_unresolved && options.error.is_none();
         shape.option_matching = OptionMatchingPolicy::ExactNames;
         // Selectors describe option presence, not the scanner's consumption
         // order. Operands have already been excluded by the ownership scan.
@@ -2552,6 +2556,8 @@ fn shape_for_scope_internal<'a>(
 
         if options.is_some() {
             // After the option prefix every token is argv data, even `--`.
+            shape.contiguous_positionals &= previous_positional.is_none_or(|previous| index == previous + 1);
+            previous_positional = Some(index);
             shape.observe_positional_width(arg);
             if let Some(structure) = native_template {
                 shape
@@ -4992,6 +4998,7 @@ fn predicate_matches(predicate: &SelectorPredicate, shape: &InvocationShape) -> 
             .last()
             .is_some_and(|text| argument_matches_value_matcher(text, matcher)),
         SelectorPredicate::OptionsBeforePositionals => shape.options_before_positionals,
+        SelectorPredicate::ContiguousPositionals => shape.contiguous_positionals,
         SelectorPredicate::NoPositionalArgs => shape.positional_args.is_empty(),
         SelectorPredicate::NoArguments => {
             shape.positional_args.is_empty() && shape.flags.is_empty() && !shape.has_dashdash

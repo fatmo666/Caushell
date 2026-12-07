@@ -1,0 +1,70 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: tesseract, aliases: []}
+trust: {tier: tier_a, source: built_in}
+platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: {kind: all, items: [{kind: has_modifier, modifier: information}, {kind: no_positional_args}]}
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+  - id: recognize_text
+    selector:
+      kind: all
+      items:
+        - {kind: no_dash_dash}
+        - {kind: exact_positional_count, count: 2}
+        - {kind: contiguous_positionals}
+        - {kind: not, item: {kind: has_modifier, modifier: information}}
+    remaining_selector: {kind: no_positional_args}
+    parameters:
+      - name: image
+        semantic: {kind: plain_value}
+        binding: {kind: next_positional}
+        cardinality: required_one
+        structured_projection:
+          branches:
+            - {matcher: {kind: literal, value: "-"}, target: {name: input_stream, semantic: {kind: plain_value}}}
+            - {matcher: {kind: literal, value: "stdin"}, target: {name: input_stream, semantic: {kind: plain_value}}}
+          fallback: {name: input_image, semantic: {kind: path, role: read, purpose: generic_operand}}
+      - name: output
+        semantic: {kind: plain_value}
+        binding: {kind: next_positional}
+        cardinality: required_one
+        structured_projection:
+          branches:
+            - {matcher: {kind: literal, value: "-"}, target: {name: output_stream, semantic: {kind: plain_value}}}
+            - {matcher: {kind: literal, value: "stdout"}, target: {name: output_stream, semantic: {kind: plain_value}}}
+          fallback: {name: output_base, semantic: {kind: path, role: write, purpose: generic_operand}}
+    effects:
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_image}}
+      - {kind: consume_stdin, target: {kind: slot, name: input_stream}}
+      - {kind: write_path, path_access: content_open, target: {kind: derived_path, source: {kind: slot, name: output_base}, rule: {kind: append_suffix, suffix: ".txt"}, purpose: generic_operand}}
+      - {kind: transform_data, target: {kind: none}}
+    stream_contract: {stdin_mode: declared_effects, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: ["-h", --help, --help-extra, --version, --list-langs, --print-parameters]}}
+  - id: recognition_parameters
+    matcher: {kind: any_flag, flags: ["-l", --oem, --dpi]}
+    parameters:
+      - {name: option_value, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: text_segmentation_mode
+    matcher: {kind: any_flag, flags: [--psm]}
+    parameters:
+      - name: mode
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '\A(?:[1-9]|1[0-3])\z'}]
+  - id: segmentation_setting
+    matcher: {kind: any_flag, flags: ["-c"]}
+    parameters:
+      - name: segmentation_mode
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '\A(?:tessedit_pageseg_mode=(?:[1-9]|1[0-3]))\z'}]

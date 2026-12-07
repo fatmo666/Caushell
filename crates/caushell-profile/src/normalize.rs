@@ -1855,6 +1855,9 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
         RawSelectorExpr::OptionsBeforePositionals => Ok(SelectorExpr::Predicate(
             SelectorPredicate::OptionsBeforePositionals,
         )),
+        RawSelectorExpr::ContiguousPositionals => Ok(SelectorExpr::Predicate(
+            SelectorPredicate::ContiguousPositionals,
+        )),
         RawSelectorExpr::NoPositionalArgs => {
             Ok(SelectorExpr::Predicate(SelectorPredicate::NoPositionalArgs))
         }
@@ -3212,11 +3215,11 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
                 | EffectKind::TargetPath
         ) || !matches!(
             target,
-            EffectTarget::Slot(_) | EffectTarget::ConfiguredPath(_)
+            EffectTarget::Slot(_) | EffectTarget::ConfiguredPath(_) | EffectTarget::ToolConventionPath(_)
         ) || raw.path_access.is_some())
     {
         return Err(NormalizeError::InvalidPathScope(
-            "subtree requires a slot/configured filesystem target, not a content open".into(),
+            "subtree requires a filesystem target, not a content open".into(),
         ));
     }
     if raw.runtime_input_binding.is_some() && kind != EffectKind::BindVariableFromRuntimeInput {

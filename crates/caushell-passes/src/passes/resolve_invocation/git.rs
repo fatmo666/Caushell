@@ -687,7 +687,11 @@ pub(super) fn refresh(
     }
     let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound);
     let declared_index = declares_index(&resolved.bound);
-    if !declared_index && hook_kind.is_none() {
+    let writes_lost_found = resolved.bound.effects.iter().any(|effect| {
+        matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+            if target.convention == "git.lost_found")
+    });
+    if !declared_index && hook_kind.is_none() && !writes_lost_found {
         return;
     }
     let external_diff_enabled = last_owned_control(registry, resolved, "diff_external_control")
@@ -934,6 +938,7 @@ pub(super) fn refresh(
     let mut common_dir = None;
     let mut resolved_gitdir = None;
     if let Some(mut gitdir) = local {
+        let mut gitdir_known = true;
         if matches!(
             inputs.view.entry(&gitdir),
             caushell_types::FilesystemEntry::File
@@ -947,21 +952,27 @@ pub(super) fn refresh(
                     Some(path) => {
                         gitdir = absolute(gitdir.rsplit_once('/').map_or(base, |(p, _)| p), path)
                     }
-                    None => state.unresolved("Git directory pointer malformed"),
+                    None => {
+                        gitdir_known = false;
+                        state.unresolved("Git directory pointer malformed");
+                    }
                 },
-                _ => state.unresolved("Git directory pointer unavailable"),
+                _ => {
+                    gitdir_known = false;
+                    state.unresolved("Git directory pointer unavailable");
+                }
             }
         }
         common_dir = match environment.scalar("GIT_COMMON_DIR") {
             Ok(Some(path)) => cwd.as_ref().map(|cwd| absolute(cwd, path)),
-            Ok(None) => match inputs.read(&crate::path::join_shell_path(&gitdir, "commondir")) {
+            Ok(None) if gitdir_known => match inputs.read(&crate::path::join_shell_path(&gitdir, "commondir")) {
                 Content::Absent => Some(gitdir.clone()),
                 Content::Known(path) if !path.trim().is_empty() && !path.trim().contains('\n') => {
                     Some(absolute(&gitdir, path.trim()))
                 }
                 _ => None,
             },
-            Err(_) => None,
+            _ => None,
         };
         if let Some(common) = &common_dir {
             resolved_gitdir = Some(gitdir.clone());
@@ -1383,6 +1394,29 @@ pub(super) fn refresh(
                 caushell_profile::ResidualSurface::Control,
                 "Git index location unresolved",
             ));
+        }
+        if writes_lost_found {
+            if let Some(common) = &common_dir {
+                for effect in &mut resolved.bound.effects {
+                    if let EffectTarget::ToolConventionPath(target) = &mut effect.target
+                        && target.convention == "git.lost_found"
+                    {
+                        target.path = crate::path::join_shell_path(common, &target.path);
+                    }
+                }
+            } else if no_repository {
+                resolved.bound.effects.retain(|effect| {
+                    !matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+                        if target.convention == "git.lost_found")
+                });
+            } else {
+                resolved.bound.operation_semantics_unresolved = true;
+                resolved.bound.residuals.push(caushell_profile::Residual::new(
+                    caushell_profile::ResidualKind::UnboundControlSurface,
+                    caushell_profile::ResidualSurface::Control,
+                    "Git lost-found directory unresolved",
+                ));
+            }
         }
         if sources.iter().any(|s| s.may_execute) {
             resolved.bound.effects.push(caushell_profile::Effect::new(
