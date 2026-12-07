@@ -1,11 +1,10 @@
-//! Pip configuration discovery on the owning executor filesystem. Never probes Pip,
-//! imports Python, evaluates an INI value, or grants resource authority.
+//! Static Pip configuration discovery and write effects.
 use super::*;
 use caushell_profile::{
     EnvironmentValueRef, NativeConfigurationSyntax, PipConfiguration, SessionValue,
     ExecutionEnvironment, pip_boolean,
 };
-use caushell_types::{PIP_POSIX_CONFIG_VARIANT, PipRuntimeLayout};
+use caushell_types::{FilesystemObservationSource, PIP_POSIX_CONFIG_VARIANT};
 
 pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mut RunnerContext) {
     let records = graph_backed_execution_resolve_records(ctx);
@@ -125,62 +124,16 @@ fn resolve(
     };
     let bound = &original.bound;
     let command = record.command().ok_or("Pip command origin is missing")?;
-    // An env/module/native-generated child may select a different interpreter.
-    // A parent Shell's executable observation is not a transfer certificate.
-    if record.variable_frame().is_some() {
-        return Err("Pip child runtime identity is not proven in its own frame".into());
-    }
     let spelling = command
         .command_name
         .as_deref()
         .ok_or("Pip executable spelling is unknown")?;
-    if record.bindings().native_variant(spelling) != Some(PIP_POSIX_CONFIG_VARIANT) {
-        return Err("Pip implementation has no current owning-frame identity".into());
-    }
-    let layout = exp
-        .view
-        .pip_runtime(spelling)
-        .ok_or("private executor Pip layout is unavailable")?;
-    layout.validate()?;
-    if exp.view.execution_account().as_ref() != Some(&layout.account) {
-        return Err("Pip runtime execution account does not match".into());
-    }
     if bound.operation_semantics_unresolved
         || original.materialized_projection.shell_expansion_unresolved
     {
         return Err("Pip invocation is incomplete independently of configuration".into());
     }
     let environment = ExecutionEnvironment::for_command(record.bindings(), command);
-    // Pip scans *all* PIP_* keys and normalizes case. A finite named capture
-    // cannot establish that an unobserved alias (e.g. PIP_log) is absent.
-    if !complete_environment || !environment.is_complete() {
-        return Err(
-            "Pip requires a complete executor environment, not only named observations".into(),
-        );
-    }
-    for name in environment.names() {
-        if name.starts_with("PIP_")
-            && !caushell_profile::PIP_CONFIGURATION_ENVIRONMENT.contains(&name.as_str())
-            && !matches!(environment.value(&name), EnvironmentValueRef::Absent)
-        {
-            return Err(format!("unmodeled or noncanonical Pip environment key {name}"));
-        }
-    }
-    for (key, value) in environment.prefix_values() {
-        if key == "PATH"
-            || key.starts_with("LD_")
-            || key.starts_with("DYLD_")
-            || matches!(key.as_str(), "GCONV_PATH" | "GLIBC_TUNABLES")
-        {
-            return Err("Pip prefix changes its native lookup/loader contract".into());
-        }
-        if key.starts_with("PYTHON")
-            && !matches!(key.as_str(), "PYTHONDONTWRITEBYTECODE")
-            && !matches!(value,SessionValue::ExactScalar(v) if v.is_empty())
-        {
-            return Err("Pip prefix changes interpreter startup".into());
-        }
-    }
     let env = |name: &str| -> Result<Option<String>, String> {
         match environment.value(name) {
             EnvironmentValueRef::Absent => Ok(None),
@@ -190,6 +143,17 @@ fn resolve(
             _ => Err(format!("{name} is not observed in the owning Pip frame")),
         }
     };
+    let layout = exp.view.pip_runtime(spelling);
+    if let Some(layout) = &layout {
+        layout.validate()?;
+        if record.variable_frame().is_some()
+            || record.bindings().native_variant(spelling) != Some(PIP_POSIX_CONFIG_VARIANT)
+            || exp.view.execution_account().as_ref() != Some(&layout.account)
+        {
+            return Err("Pip layout does not apply to this invocation".into());
+        }
+        validate_executor_environment(&environment, &env, complete_environment)?;
+    }
     for name in [
         "PYTHONHOME",
         "PYTHONPATH",
@@ -207,22 +171,26 @@ fn resolve(
         "PYTHONSAFEPATH",
         "PIP_AUTO_COMPLETE",
     ] {
-        if env(name)?.is_some_and(|v| !v.is_empty()) {
-            return Err(format!("{name} changes the attested Pip runtime"));
+        match env(name) {
+            Ok(Some(value)) if !value.is_empty() => {
+                exp.error(format!("{name} changes Pip startup"));
+            }
+            Err(error) if layout.is_some() => exp.error(error),
+            _ => (),
         }
     }
-    // This also excludes unmodeled import-cache writes from an otherwise read-only query.
-    if env("PYTHONDONTWRITEBYTECODE")?.as_deref() != Some("1") {
-        return Err("Pip startup bytecode writes are not disabled by observed evidence".into());
-    }
+
     let mut cli = owned_options(bound);
     let operation = bound
         .subcommand_path
         .first()
         .ok_or("Pip operation is unknown")?;
-    // Pip 25.3's bootstrap also uses literal argv membership/removal. A data
-    // operand with these spellings can change bootstrap dispatch independently
-    // of optparse ownership. Keep that boundary unknown rather than rescan data.
+    let rewrite = operation == "config"
+        && bound
+            .subcommand_path
+            .get(1)
+            .is_some_and(|v| matches!(v.as_str(), "set" | "unset" | "edit"));
+    // Pip also consumes some bootstrap options before subcommand parsing.
     if bound
         .bound_parameters
         .iter()
@@ -235,74 +203,90 @@ fn resolve(
     {
         return Err("Pip bootstrap argv/option-operand ambiguity is unsupported".into());
     }
-    if env("PIP_ISOLATED")?.is_some_and(|v| !v.is_empty()) {
+    if env("PIP_ISOLATED").ok().flatten().is_some_and(|v| !v.is_empty()) {
         return Err("Pip environment-selected isolated startup is not modeled".into());
     }
     let isolated = cli.contains_key("--isolated");
-    let home = match env("HOME")? {
-        Some(v) if v.is_empty() => {
-            return Err("empty HOME has unsupported native user expansion".into());
-        }
-        Some(v) => v,
-        None => layout.account_home.clone(),
-    };
-    absolute(&home)?;
-    let directories = if let Some(v) = env("XDG_CONFIG_DIRS")?.filter(|v| !v.is_empty()) {
-        if v.trim() != v {
-            return Err("whitespace-normalized XDG config search is unsupported".into());
-        }
-        let parts = v.split(':').map(String::from).collect::<Vec<_>>();
-        if parts.len() > 16 {
-            return Err("Pip config directory budget exceeded".into());
-        }
-        for p in &parts {
-            if p.trim() != p {
-                return Err("whitespace-normalized XDG config directory is unsupported".into());
-            }
-            absolute(p)?;
-        }
-        parts
-    } else {
-        vec!["/etc/xdg".into()]
-    };
-    let config_home = env("XDG_CONFIG_HOME")?
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| join(&home, ".config"));
-    if config_home.trim() != config_home {
-        return Err("whitespace-normalized XDG config home is unsupported".into());
+    if !isolated && !environment.is_complete() {
+        exp.error("Pip environment options are incomplete");
     }
-    absolute(&config_home)?;
-    let mut global = directories
-        .iter()
-        .map(|p| join(p, "pip/pip.conf"))
-        .collect::<Vec<_>>();
-    global.push("/etc/pip.conf".into());
-    let user = vec![
-        join(&home, ".pip/pip.conf"),
-        join(&config_home, "pip/pip.conf"),
-    ];
-    let site = join(&layout.prefix, "pip.conf");
-    let explicit = env("PIP_CONFIG_FILE")?;
+    for name in environment.names() {
+        if !isolated
+            && name.starts_with("PIP_")
+            && !caushell_profile::PIP_CONFIGURATION_ENVIRONMENT.contains(&name.as_str())
+            && !matches!(environment.value(&name), EnvironmentValueRef::Absent)
+        {
+            exp.error(format!("unmodeled or noncanonical Pip environment key {name}"));
+        }
+    }
+    let explicit = match env("PIP_CONFIG_FILE") {
+        Ok(path) => path,
+        Err(error) => {
+            exp.error(error);
+            None
+        }
+    };
     let disabled = explicit.as_deref() == Some("/dev/null");
-    let explicit_exists = if let Some(p) = explicit.as_ref().filter(|p| !p.is_empty() && !disabled)
-    {
-        Some(observe(exp, p)?.is_some())
+    let explicit_path = explicit.as_deref().filter(|p| !p.is_empty() && !disabled);
+    let explicit_content = if let Some(p) = explicit_path {
+        match observe(exp, p) {
+            Ok(file) => file,
+            Err(error) => {
+                exp.error(error);
+                None
+            }
+        }
     } else {
         None
     };
+    let home = match env("HOME") {
+        Ok(Some(home)) if absolute(&home).is_ok() => Some(home),
+        Ok(None) => layout
+            .as_ref()
+            .map(|layout| layout.account_home.clone())
+            .or_else(|| match exp.view.execution_account_home() {
+                caushell_runner::ExecutionAccountHome::Present(home) => Some(home),
+                _ => None,
+            }),
+        _ => None,
+    };
+    let site = layout.as_ref().map(|layout| join(&layout.prefix, "pip.conf"));
+
     let mut config = PipConfiguration::default();
+    let mut global = Vec::new();
+    let mut user = Vec::new();
+    let load_user = !isolated && explicit_content.is_none();
     if !disabled {
-        for path in &global {
-            load(exp, &mut config, path)?;
+        let unix_defaults = layout.is_some()
+            || cfg!(target_os = "linux")
+                && exp.view.source() == FilesystemObservationSource::CurrentProcess;
+        if unix_defaults {
+            match unix_global_configuration(&env) {
+                Ok(paths) => global = paths,
+                Err(error) => exp.error(error),
+            }
+            global.push("/etc/pip.conf".into());
+            if load_user || rewrite {
+                match unix_user_configuration(home.as_deref(), &env) {
+                    Ok(paths) => user = paths,
+                    Err(error) => exp.error(error),
+                }
+            }
+        } else {
+            exp.error("Pip platform configuration locations are unresolved");
         }
-        if !isolated && explicit_exists != Some(true) {
-            for path in &user {
-                load(exp, &mut config, path)?;
+        if site.is_none() {
+            exp.error("Pip environment configuration location is unresolved");
+        }
+        for path in global.iter().chain(user.iter().filter(|_| load_user)).chain(&site) {
+            match observe(exp, path) {
+                Ok(Some(bytes)) => merge_configuration(exp, &mut config, path, &bytes),
+                Ok(None) => (),
+                Err(error) => exp.error(error),
             }
         }
-        load(exp, &mut config, &site)?;
-        if let Some(p) = explicit.as_ref().filter(|p| !p.is_empty()) {
-            load(exp, &mut config, p)?;
+        if let Some((path, content)) = explicit_path.zip(explicit_content) {
+            merge_configuration(exp, &mut config, path, &content);
         }
     }
     for error in &config.errors {
@@ -323,8 +307,12 @@ fn resolve(
             ("verbose", "PIP_VERBOSE"),
             ("quiet", "PIP_QUIET"),
         ] {
-            if let Some(v) = env(name)?.filter(|v| !v.is_empty()) {
-                options.insert(key.into(), v);
+            match env(name) {
+                Ok(Some(value)) if !value.is_empty() => {
+                    options.insert(key.into(), value);
+                }
+                Err(error) if environment.is_complete() => exp.error(error),
+                _ => (),
             }
         }
         for name in [
@@ -334,7 +322,7 @@ fn resolve(
             "PIP_PROXY",
             "PIP_KEYRING_PROVIDER",
         ] {
-            if env(name)?.is_some_and(|v| !v.is_empty()) {
+            if env(name).ok().flatten().is_some_and(|v| !v.is_empty()) {
                 exp.error(format!("{name} native effects are not yet modeled"));
             }
         }
@@ -406,34 +394,35 @@ fn resolve(
                 .subcommand_path
                 .get(1)
                 .is_some_and(|v| matches!(v.as_str(), "list" | "debug" | "get"));
-    let rewrite = operation == "config"
-        && bound
-            .subcommand_path
-            .get(1)
-            .is_some_and(|v| matches!(v.as_str(), "set" | "unset" | "edit"));
     let mut additions = Vec::new();
     if let Some(path) = options.get("log") {
-        additions.push(path_effect(EffectKind::WritePath, relative(exp, path)?));
+        match relative(exp, path) {
+            Ok(path) => additions.push(path_effect(EffectKind::WritePath, path)),
+            Err(error) => exp.error(error),
+        }
     }
     let disable_version = bool_option(&options, "disable-pip-version-check")?.unwrap_or(false);
     let version_effect = operation == "list" && !disable_version;
     if version_effect || !query && operation != "config" {
-        let cache = options.get("cache-dir").cloned().unwrap_or_else(|| {
-            env("XDG_CACHE_HOME")
-                .ok()
-                .flatten()
-                .filter(|v| !v.is_empty())
-                .map(|v| join(&v, "pip"))
-                .unwrap_or_else(|| join(&home, ".cache/pip"))
-        });
-        // Unknown XDG_CACHE_HOME cannot silently choose HOME's default.
-        if !options.contains_key("cache-dir") {
-            env("XDG_CACHE_HOME")?;
+        let cache = match options.get("cache-dir") {
+            Some(path) => Ok(path.clone()),
+            None => env("XDG_CACHE_HOME").and_then(|value| {
+                value
+                    .filter(|v| !v.is_empty())
+                    .map(|v| join(&v, "pip"))
+                    .or_else(|| home.as_ref().map(|v| join(v, ".cache/pip")))
+                    .ok_or_else(|| "Pip cache location is unresolved".into())
+            }),
+        };
+        match cache.and_then(|path| {
+            if path.trim() != path {
+                return Err("whitespace-normalized XDG cache home is unsupported".into());
+            }
+            relative(exp, &path)
+        }) {
+            Ok(path) => additions.push(path_effect(EffectKind::WritePath, path)),
+            Err(error) => exp.error(error),
         }
-        if cache.trim() != cache {
-            return Err("whitespace-normalized XDG cache home is unsupported".into());
-        }
-        additions.push(path_effect(EffectKind::WritePath, relative(exp, &cache)?));
     }
     for key in [
         "no-cache-dir",
@@ -461,24 +450,26 @@ fn resolve(
                 "Pip configuration modification has no loaded parser under /dev/null".into(),
             );
         }
-        let target = edit_target(exp, &layout, &global, &user, &site, &options)?;
-        additions.push(path_effect(EffectKind::WritePath, target));
+        match edit_target(exp, &global, &user, site.as_deref(), &options) {
+            Ok(target) => additions.push(path_effect(EffectKind::WritePath, target)),
+            Err(error) => exp.error(error),
+        }
     }
-    // Recheck the private runtime/lease and every observed file, including
-    // absences, before removing any unknown lifecycle effect.
-    if exp.view.pip_runtime(spelling).as_ref() != Some(&layout)
-        || exp.view.execution_account().as_ref() != Some(&layout.account)
-    {
-        exp.error("Pip runtime/configuration lease changed during analysis");
-    }
-    let paths = exp
-        .evidence
-        .files
-        .iter()
-        .map(|f| f.path.clone())
-        .collect::<BTreeSet<_>>();
-    for path in paths {
-        observe(exp, &path)?;
+    if let Some(layout) = &layout {
+        if exp.view.pip_runtime(spelling).as_ref() != Some(layout)
+            || exp.view.execution_account().as_ref() != Some(&layout.account)
+        {
+            exp.error("Pip runtime/configuration lease changed during analysis");
+        }
+        let paths = exp
+            .evidence
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect::<BTreeSet<_>>();
+        for path in paths {
+            observe(exp, &path)?;
+        }
     }
     let complete = exp.evidence.errors.is_empty();
     if let Some(bound) = bound_mut(result) {
@@ -516,6 +507,73 @@ fn resolve(
     }
     cli.clear();
     Ok(())
+}
+
+fn validate_executor_environment(
+    environment: &ExecutionEnvironment<'_>,
+    env: &impl Fn(&str) -> Result<Option<String>, String>,
+    complete_environment: bool,
+) -> Result<(), String> {
+    if !complete_environment || !environment.is_complete() {
+        return Err("Pip executor environment is incomplete".into());
+    }
+    for (key, value) in environment.prefix_values() {
+        if key == "PATH"
+            || key.starts_with("LD_")
+            || key.starts_with("DYLD_")
+            || matches!(key.as_str(), "GCONV_PATH" | "GLIBC_TUNABLES")
+        {
+            return Err("Pip prefix changes its native lookup/loader contract".into());
+        }
+        if key.starts_with("PYTHON")
+            && key != "PYTHONDONTWRITEBYTECODE"
+            && !matches!(value, SessionValue::ExactScalar(v) if v.is_empty())
+        {
+            return Err("Pip prefix changes interpreter startup".into());
+        }
+    }
+    if env("PYTHONDONTWRITEBYTECODE")?.as_deref() != Some("1") {
+        return Err("Pip startup bytecode writes are not disabled by observed evidence".into());
+    }
+    Ok(())
+}
+
+fn unix_global_configuration(
+    env: &impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let value = env("XDG_CONFIG_DIRS")?
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".into());
+    value
+        .split(':')
+        .enumerate()
+        .map(|(index, directory)| {
+            if index >= 16 {
+                return Err("Pip config directory budget exceeded".into());
+            }
+            checked_config_directory(directory)?;
+            Ok(join(directory, "pip/pip.conf"))
+        })
+        .collect()
+}
+
+fn unix_user_configuration(
+    home: Option<&str>,
+    env: &impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let home = home.ok_or("Pip user configuration home is unresolved")?;
+    let directory = env("XDG_CONFIG_HOME")?
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| join(home, ".config"));
+    checked_config_directory(&directory)?;
+    Ok(vec![join(home, ".pip/pip.conf"), join(&directory, "pip/pip.conf")])
+}
+
+fn checked_config_directory(directory: &str) -> Result<(), String> {
+    if directory.trim() != directory {
+        return Err("whitespace-normalized Pip config directory is unsupported".into());
+    }
+    absolute(directory)
 }
 
 fn absolute(path: &str) -> Result<(), String> {
@@ -643,30 +701,31 @@ fn observe(exp: &mut Expansion<'_>, path: &str) -> Result<Option<Vec<u8>>, Strin
     }
     Ok(Some(bytes))
 }
-fn load(exp: &mut Expansion<'_>, config: &mut PipConfiguration, path: &str) -> Result<(), String> {
-    if let Some(bytes) = observe(exp, path)? {
-        let parsed = PipConfiguration::parse(&bytes);
-        for (section, values) in &parsed.sections {
-            for (key, value) in values {
-                exp.evidence.options.push(ToolConfigOptionEvidence {
-                    path: path.into(),
-                    line: 0,
-                    order: exp.evidence.options.len(),
-                    option: format!("{section}.{key}"),
-                    argument_sha256: Some(content_sha256(value.as_bytes())),
-                });
-            }
+fn merge_configuration(
+    exp: &mut Expansion<'_>,
+    config: &mut PipConfiguration,
+    path: &str,
+    bytes: &[u8],
+) {
+    let parsed = PipConfiguration::parse(bytes);
+    for (section, values) in &parsed.sections {
+        for (key, value) in values {
+            exp.evidence.options.push(ToolConfigOptionEvidence {
+                path: path.into(),
+                line: 0,
+                order: exp.evidence.options.len(),
+                option: format!("{section}.{key}"),
+                argument_sha256: Some(content_sha256(value.as_bytes())),
+            });
         }
-        config.merge(parsed);
     }
-    Ok(())
+    config.merge(parsed);
 }
 fn edit_target(
     exp: &mut Expansion<'_>,
-    _layout: &PipRuntimeLayout,
     global: &[String],
     user: &[String],
-    site: &str,
+    site: Option<&str>,
     options: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let scopes = ["user", "global", "site"]
@@ -682,16 +741,19 @@ fn edit_target(
     }
     let scope = if let Some(scope) = scopes.first() {
         *scope
-    } else if observe(exp, site)?.is_some() {
+    } else if observe(exp, site.ok_or("Pip environment configuration location is unresolved")?)?
+        .is_some()
+    {
         "site"
     } else {
         "user"
     };
-    Ok(match scope {
-        "site" => site.to_owned(),
-        "global" => global.last().unwrap().clone(),
-        _ => user.last().unwrap().clone(),
-    })
+    match scope {
+        "site" => site.map(str::to_owned),
+        "global" => global.last().cloned(),
+        _ => user.last().cloned(),
+    }
+    .ok_or_else(|| "Pip configuration write location is unresolved".into())
 }
 fn path_effect(kind: EffectKind, path: String) -> Effect {
     let mut temp = BoundInvocation::new(

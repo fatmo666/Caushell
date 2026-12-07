@@ -1,4 +1,4 @@
-//! Supplied executor facts only: no pip process, package, Python body or network.
+//! Static checks of Pip configuration and its write effects.
 use caushell_core::ShellQueryCore;
 use caushell_runner::{FileContentRead, FilesystemView};
 use caushell_types::*;
@@ -259,6 +259,66 @@ fn trusted_readonly_queries_close_config_uncertainty_only() {
     }
     expect("pip list", Files::clean(), &[], Decision::NeedApproval);
 }
+
+#[cfg(unix)]
+#[test]
+fn ordinary_requests_keep_known_writes_and_unknown_configuration_separate() {
+    let workspace = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("pip-request-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("pip.conf"), "[show]\nlog = ./from-config.log\n").unwrap();
+    let cwd = workspace.to_str().unwrap();
+    let check = |command| {
+        let mut req = request(command, &[]);
+        req.shell_state_before = ShellStateSnapshot::new(cwd);
+        req.workspace_root = Some(cwd.to_owned());
+        ShellQueryCore::new().check(req)
+    };
+    for (command, expected) in [
+        ("pip show package", Decision::NeedApproval),
+        (
+            "PIP_CONFIG_FILE=/dev/null pip --isolated show package",
+            Decision::Allow,
+        ),
+        (
+            "PIP_CONFIG_FILE=/dev/null pip --isolated show --log ./pip.log package",
+            Decision::Allow,
+        ),
+        (
+            "PIP_CONFIG_FILE=/dev/null pip --isolated show --log /opt/pip.log package",
+            Decision::NeedApproval,
+        ),
+        (
+            "PIP_CONFIG_FILE=/dev/null pip --isolated install --target ./deps package",
+            Decision::NeedApproval,
+        ),
+        (
+            "PIP_CONFIG_FILE=/dev/null PYTHONPYCACHEPREFIX=/opt/pycache pip --isolated show package",
+            Decision::NeedApproval,
+        ),
+    ] {
+        let r = check(command);
+        assert_eq!(
+            r.decision,
+            expected,
+            "{command}: {:?}\n{:#?}",
+            r.reasons,
+            parse(&r)
+        );
+    }
+    let r = check("PIP_CONFIG_FILE=./pip.conf pip --isolated show package");
+    assert_eq!(r.decision, Decision::NeedApproval);
+    assert!(!parse(&r).complete);
+    let log = workspace.join("from-config.log");
+    assert!(r.decision_trace.path_targets.iter().any(|path| {
+        path.operation == PathTargetOperation::Write
+            && path.lexical.concrete_path() == log.to_str()
+    }));
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
 #[test]
 fn configuration_environment_and_cli_precedence_preserve_real_writes() {
     let files = Files::clean()
@@ -345,6 +405,17 @@ fn config_modification_selects_a_real_file_without_granting_permission() {
             .any(|p| p.operation == PathTargetOperation::Write
                 && p.lexical.concrete_path() == Some("/workspace/venv/pip.conf"))
     );
+    for (log, decision) in [
+        ("./pip.log", Decision::Allow),
+        ("/opt/pip.log", Decision::NeedApproval),
+    ] {
+        expect(
+            &format!("pip --log {log} config --site set global.timeout 10"),
+            Files::clean().file("/workspace/venv/pip.conf", "[global]\ntimeout=5\n"),
+            &[],
+            decision,
+        );
+    }
     expect(
         "pip config --user set global.timeout 10",
         Files::clean(),

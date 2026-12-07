@@ -5,7 +5,11 @@ before it can remove an unknown effect. The resolver never runs `pip config`,
 starts an interpreter, imports a package, evaluates a value, or probes a version.
 It does not analyze inline Python; that remains subject to the existing Ask rule.
 
-## Required executor contract
+## Optional executor layout
+
+Ordinary checks resolve options from the command, its observed environment
+and the configuration files that can be located. Unresolved configuration
+sources retain unknown effects.
 
 The `pip_posix_configuration` contract covers the configuration search and
 precedence rules described below. The deployment owner attests those rules for
@@ -38,12 +42,10 @@ this operator setting; it neither discovers a runtime nor creates a snapshot
 lease. Use it only when the surrounding executor actually enforces the contract
 for every checked action. Its ordinary named-frame collector does **not** claim
 complete environment knowledge, so that collector alone cannot enable closure.
-Without these guarantees the default remains Ask. No existing frozen evaluation
-or prepared assets acquire this opt-in automatically.
 
 ## Data and native semantics
 
-The existing private filesystem channel supplies regular-file bytes with bounded
+The filesystem view supplies regular-file bytes with bounded
 size, identity, SHA and before/after namespace checks. Unreadable, nonregular,
 changed, oversized, cross-source and mismatched observations remain unknown.
 Same-action redirections and independent namespace/content writes invalidate
