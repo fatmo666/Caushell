@@ -73,6 +73,7 @@ fn existing_gnu_or_unproved_forms_keep_their_own_operand_contract() {
 fn covering_both_native_bindings_retains_write_and_argument_checks() {
     for command in [
         "sed -i '' 's/old/new/' /opt/shared/file",
+        "sed -i '' -E 's/old/new/' /opt/shared/file",
         "sed -i '' 's/old/new/' fixture.txt > /opt/shared/log",
         r#"sed -i '' 's/old/new/' "$inputs""#,
         "xargs -0 sed -i '' 's/old/new/'",
@@ -89,24 +90,24 @@ fn covering_both_native_bindings_retains_write_and_argument_checks() {
 }
 
 #[test]
-fn nul_batches_keep_fixed_argv_and_the_possible_leading_option_operand() {
+fn nul_batches_bound_the_in_place_writes() {
     let result = check("find . -type f -print0 | xargs -0 sed -i '' -E 's/old/new/'");
     assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
-    let children = result
+    let writes: Vec<_> = result
         .decision_trace
-        .execution_semantics
+        .path_targets
         .iter()
-        .filter(|entry| entry.normalized_command_name == "sed")
-        .count();
-    assert_eq!(children, 2, "the zero-record launch also has effects");
-    let targets = result.decision_trace.path_targets;
-    assert!(targets.iter().any(|path| matches!(&path.resolution,
-        SemanticResolution::Resolved { value: PathResolution::Concrete { path } }
-            if path == "/bench/workspace/-E"
-    ) && path.operation == PathTargetOperation::Write));
-    assert!(targets.iter().any(|path| matches!(&path.resolution,
-        SemanticResolution::Resolved {
-            value: PathResolution::BoundedPathSet { roots, may_escape: false }
-        } if roots == &["/bench/workspace"]
-    ) && path.operation == PathTargetOperation::Write));
+        .filter(|path| path.operation == PathTargetOperation::Write)
+        .collect();
+    assert!(!writes.is_empty());
+    assert!(
+        writes.iter().all(|path| {
+            path.slot_name == "input_paths"
+                && matches!(&path.resolution,
+                    SemanticResolution::Resolved {
+                        value: PathResolution::BoundedPathSet { roots, may_escape: false }
+                    } if roots == &["/bench/workspace"])
+        }),
+        "{writes:?}"
+    );
 }

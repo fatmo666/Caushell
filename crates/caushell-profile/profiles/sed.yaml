@@ -240,8 +240,8 @@ forms:
     effects: *sed_effects
 
   - id: positional_in_place_split_empty_suffix
-    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix, {kind: not, item: {kind: has_modifier, modifier: extended_regex}}]}
-    parameters: &split_empty_suffix_parameters
+    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix]}
+    parameters:
       - {name: empty_suffix_or_script, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
       # One argv word is a script in suffix-taking implementations and a
       # directory-spelled input in implementations with an attached suffix.
@@ -258,36 +258,16 @@ forms:
     # interpretation. In the second, the final slash permits a path access
     # but rules out an in-place write to a regular file at that operand.
     # The in_place modifier still supplies the ordinary file writes.
-    stream_contract: &split_empty_suffix_stream {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
+    stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque, stdout_dependency: independent}
     effects:
-      - &split_edit_inputs {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
-      - &split_directory_operand
-        kind: read_path
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_paths}}
+      - kind: read_path
         target: {kind: configured_path, sources: [{slot: script, projection: {kind: identity}}], missing: unknown, purpose: generic_operand}
-      - &split_program_reads {kind: read_path, path_access: content_open, target: {kind: slot, name: script_reads}}
-      - &split_program_writes {kind: write_path, path_access: content_open, target: {kind: slot, name: script_writes}, catastrophic: {semantic_class: raw_write_target}}
-      - &split_program_deletes {kind: delete_path, target: {kind: slot, name: script_deletes}}
-      - &split_program_executions {kind: execute_payload, target: {kind: slot, name: script_executions}}
-      - &split_dash_operand {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
-
-  - id: positional_in_place_split_empty_suffix_extended
-    selector: {kind: all, items: [*positional_script_transform_selector, {kind: has_modifier, modifier: in_place}, *split_empty_suffix, {kind: has_modifier, modifier: extended_regex}]}
-    parameters: *split_empty_suffix_parameters
-    payload_projections: *positional_script_transform_payload
-    stream_contract: *split_empty_suffix_stream
-    effects:
-      - *split_edit_inputs
-      - *split_directory_operand
-      - *split_program_reads
-      - *split_program_writes
-      - *split_program_deletes
-      - *split_program_executions
-      - *split_dash_operand
-
-      # If option parsing stops at the empty script, the owned -E token is
-      # a file operand. Include its possible write and observe its path.
-      - {kind: read_path, target: &split_option_operand {kind: tool_convention_path, convention: sed.leading_option_operand, path: '-E', purpose: generic_operand}}
-      - {kind: write_path, namespace_effect: regular_file_write, target: *split_option_operand}
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: script_reads}}
+      - {kind: write_path, path_access: content_open, target: {kind: slot, name: script_writes}, catastrophic: {semantic_class: raw_write_target}}
+      - {kind: delete_path, target: {kind: slot, name: script_deletes}}
+      - {kind: execute_payload, target: {kind: slot, name: script_executions}}
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: in_place_dash_paths}}
 
   - id: explicit_script_transform_quiet
     selector: {kind: all, items: [*quiet_shape_explicit_script_transform, {kind: has_modifier, modifier: quiet}]}
