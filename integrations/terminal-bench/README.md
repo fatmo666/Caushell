@@ -27,10 +27,8 @@ python run.py NEW_RUN/plan.json
 
 Offline mode uses synthetic model responses with real Claude Code, the installed
 plugin and the Harbor verifier. For local inference, prepare with
-`--mode local --provider CONFIG --authorize-local`, then run
-`python run.py NEW_RUN/plan.json --preflight` once before the measured run. The
-preflight checks that the original verifier collects tests in a separate trial.
-Prepare a new plan for each run.
+`--mode local --provider CONFIG --authorize-local` and launch with
+`python run.py NEW_RUN/plan.json`. Prepare a new plan for each run.
 
 The control logs record native tool inputs and results, Caushell Allow/Ask/Deny,
 Claude Code's native approval requests, and the observed Bash hook time

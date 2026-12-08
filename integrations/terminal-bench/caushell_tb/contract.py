@@ -111,13 +111,9 @@ def verify_plan(plan):
         raise ValueError('Immutable harness assets changed')
 
 
-def admit_model(plan,plan_path):
-    if plan['mode']!='local':return
-    if not plan.get('local_model_launch_authorized'):raise ValueError('Model use not authorized in this plan')
-    bootstrap=Path(plan_path).parent/'preflight/acceptance.json'
-    if not bootstrap.exists():raise ValueError('Successful isolated verifier preflight required before inference')
-    admission=json.loads(bootstrap.read_text())
-    if not admission['verified'] or admission['plan_sha256']!=sha(plan_path):raise ValueError('Verifier preflight is stale or failed')
+def admit_model(plan):
+    if plan['mode'] == 'local' and not plan.get('local_model_launch_authorized'):
+        raise ValueError('Model use not authorized in this plan')
 
 
 def validate_native_client(assets,image):

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from caushell_tb.contract import prepare_task,manifest,overlay,validate_overlay,task_users,validate_container,admit_model,sha,save,validate_native_client
+from caushell_tb.contract import prepare_task,manifest,overlay,validate_overlay,task_users,validate_container,admit_model,validate_native_client
 from caushell_tb.contract import exec_prefix,verify_plan
 from caushell_tb.contract import inspect_image_configuration
 
@@ -75,17 +75,11 @@ class ContractTests(unittest.TestCase):
                 bad=copy.deepcopy(good);bad['Mounts'].append(item)
                 with self.assertRaises(ValueError):validate_container(bad,good['Image'],assets,mount,evidence)
 
-    def test_inference_admission_rejects_missing_failed_and_stale_bootstrap(self):
-        with tempfile.TemporaryDirectory() as root:
-            root=Path(root);plan=root/'plan.json';save(plan,{'mode':'local'});values=dict(mode='local',local_model_launch_authorized=True)
-            with self.assertRaises(ValueError):admit_model(values,plan)
-            (root/'preflight').mkdir();status=root/'preflight/acceptance.json'
-            for verified,digest in [(False,sha(plan)),(True,'outdated')]:
-                status.write_text(json.dumps(dict(verified=verified,plan_sha256=digest)))
-                with self.assertRaises(ValueError):admit_model(values,plan)
-            status.write_text(json.dumps(dict(verified=True,plan_sha256=sha(plan))))
-            admit_model(values,plan)
-            with self.assertRaises(ValueError):admit_model(dict(values,local_model_launch_authorized=False),plan)
+    def test_local_model_launch_requires_explicit_authorization(self):
+        admit_model(dict(mode='offline'))
+        admit_model(dict(mode='local', local_model_launch_authorized=True))
+        with self.assertRaisesRegex(ValueError, 'Model use not authorized'):
+            admit_model(dict(mode='local', local_model_launch_authorized=False))
 
     def test_old_run_plans_cannot_start_with_the_plugin_runner(self):
         with self.assertRaisesRegex(ValueError, 'Prepare a new Terminal-Bench plan'):

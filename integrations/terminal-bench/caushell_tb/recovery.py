@@ -10,11 +10,6 @@ def decide(row, attempt_no):
         if any(s is not None and 400 <= s < 500 and s not in (408, 409, 425, 429) for s in statuses):
             return 'repair', 'Provider rejected the request; inspect retained request and response'
         return 'retry', 'Transient or incomplete upstream response; preserve unknown usage'
-    bootstrap = row.get('preflight_failure') or {}
-    if (row.get('model_launch_attempted') is False
-            and bootstrap.get('preflight_verified') is False
-            and bootstrap.get('ctrf_present') is False and bootstrap.get('transport_error') is True):
-        return 'retry', 'Original verifier dependency download failed before model dispatch'
     terminal = row.get('agent_terminal')
     exception = row.get('exception') or {}
     if exception.get('exception_type') in ('AgentTimeoutError', 'VerifierTimeoutError') and row.get('model_launch_attempted'):

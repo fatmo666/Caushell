@@ -9,29 +9,14 @@ import sys
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('plan',type=Path);p.add_argument('--preflight',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('plan',type=Path);args=p.parse_args()
     plan=json.loads(args.plan.read_text());root=args.plan.resolve().parent
     # Explicit dependency on the pinned RQ3 telemetry/protocol package, not an
     # import from a mutable old run's common.py or agent.py.
     sys.path.insert(0,plan['runtime_root']);sys.path.insert(0,str(Path(__file__).resolve().parent))
-    from caushell_tb.contract import sha,save,verify_plan,admit_model
+    from caushell_tb.contract import save,verify_plan,admit_model
     verify_plan(plan)
-    if args.preflight:
-        preflight=root/'preflight';preflight.mkdir(exist_ok=False)
-        clone=dict(plan,mode='offline',fixture_steps=[],model='fixture-model',local_model_launch_authorized=False,host_workdir=str(preflight),outputs=str(preflight/'outputs'),trial=plan['trial']+'-bootstrap')
-        (preflight/'outputs').mkdir();save(preflight/'plan.json',clone)
-        import subprocess
-        process=subprocess.run([sys.executable,'-B',__file__,str(preflight/'plan.json')])
-        returned=preflight/'returned-result.json';report=preflight/'outputs'/clone['trial']/'verifier/ctrf.json'
-        # Standard TB pytest tasks: collect real tests, even if expected outputs
-        # are absent in this zero-agent clone. A bootstrap/network failure is not ready.
-        ready=False
-        if process.returncode==0 and returned.exists() and not json.loads(returned.read_text()).get('exception_info') and report.exists():
-            value=json.loads(report.read_text());ready=bool(value.get('results',{}).get('tests'))
-        save(preflight/'acceptance.json',dict(verified=ready,plan_sha256=sha(args.plan),real_model_requests=0,synthetic_model_used=True,original_task_unchanged=True,ctrf=str(report),exit_code=process.returncode))
-        if not ready:raise RuntimeError('Verifier preflight failed; model execution remains disabled. Inspect preserved bootstrap logs.')
-        return
-    admit_model(plan,args.plan)
+    admit_model(plan)
     if (root/'launch.json').exists():raise FileExistsError('Run plans cannot be replayed')
     os.environ.pop('CLAUDECODE',None)
     from harbor.models.trial.config import TrialConfig
