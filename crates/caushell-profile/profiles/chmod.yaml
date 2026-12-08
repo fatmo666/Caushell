@@ -5,7 +5,6 @@ opaque_on_unresolved: true
 option_operand_matcher: {"kind":"regex_pattern","pattern":"^-([rwxXst]*|[ugo])([+=-]([rwxXst]*|[ugo]))*(,[ugoa]*[+=-]([rwxXst]*|[ugo])([+=-]([rwxXst]*|[ugo]))*)*$"}
 identity: {"canonical_name":"chmod","aliases":[]}
 trust: {"tier":"tier_a","source":"built_in"}
-platform: {"os_families":["posix","linux","macos"],"shell_families":[],"requires_features":[]}
 forms:
   - id: "missing_targets"
     selector:

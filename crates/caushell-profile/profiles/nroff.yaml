@@ -4,7 +4,6 @@ option_scope: leading_options
 opaque_on_unresolved: true
 identity: {canonical_name: nroff, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux], shell_families: [], requires_features: []}
 environment_inputs:
   - name: helper_search_path
     environment: {name: GROFF_BIN_PATH, empty_is_unset: true}

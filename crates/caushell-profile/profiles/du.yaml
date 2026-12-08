@@ -6,7 +6,6 @@ read_only_control_surface: true
 native_argv_effect_envelope: [content_read, metadata_query]
 identity: {canonical_name: du, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 
 forms:
   - id: show_help

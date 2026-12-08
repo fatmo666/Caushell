@@ -2033,11 +2033,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
-
 forms:
   - id: load_convention
     selector:
@@ -2108,11 +2103,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
 
 forms:
   - id: default
@@ -2201,11 +2191,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
-
 forms:
   - id: default
     selector:
@@ -2273,11 +2258,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
 
 forms:
   - id: default
@@ -2349,11 +2329,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
-
 forms:
   - id: default
     selector:
@@ -2420,11 +2395,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: []
-  requires_features: []
 
 forms:
   - id: default

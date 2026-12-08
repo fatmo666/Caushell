@@ -5,7 +5,6 @@ option_matching: exact_names
 opaque_on_unresolved: true
 identity: {canonical_name: R, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos, windows], shell_families: [], requires_features: []}
 forms:
   - id: native_configuration_query
     # R CMD config evaluates Makefiles and native configuration, rather than

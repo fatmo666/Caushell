@@ -4,7 +4,6 @@ opaque_on_unresolved: true
 option_matching: exact_names
 identity: {canonical_name: rename.ul, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux], shell_families: [], requires_features: []}
 forms:
   - id: rename_paths
     parameters: [{name: argv, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}]

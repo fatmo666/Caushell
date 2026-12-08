@@ -249,35 +249,10 @@ pub struct ProfileTrustMetadata {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OsFamily {
-    Posix,
-    Linux,
-    MacOs,
-    Windows,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellFamily {
-    Bourne,
-    Bash,
-    Sh,
-    Dash,
-    PowerShell,
-    Cmd,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeFeature {
     InteractiveSession,
     StdinPayloadAvailable,
     PipelineInputAvailable,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PlatformConstraints {
-    pub os_families: Vec<OsFamily>,
-    pub shell_families: Vec<ShellFamily>,
-    pub requires_features: Vec<RuntimeFeature>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2400,7 +2375,6 @@ pub struct CommandProfile {
     pub word_context: WordContext,
     pub identity: CommandIdentity,
     pub trust: ProfileTrustMetadata,
-    pub platform: PlatformConstraints,
     pub argument_files: Vec<ArgumentFileRule>,
     pub environment_inputs: Vec<EnvironmentInput>,
     pub option_environment: Option<OptionEnvironment>,
@@ -2493,7 +2467,6 @@ impl CommandProfile {
             word_context: WordContext::default(),
             identity: CommandIdentity::new(name),
             trust: ProfileTrustMetadata::default(),
-            platform: PlatformConstraints::default(),
             argument_files: Vec::new(),
             environment_inputs: Vec::new(),
             option_environment: None,

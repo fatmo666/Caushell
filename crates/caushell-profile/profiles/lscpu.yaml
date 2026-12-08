@@ -11,14 +11,6 @@
     "tier": "tier_a",
     "source": "built_in"
   },
-  "platform": {
-    "os_families": [
-      "posix",
-      "linux"
-    ],
-    "shell_families": [],
-    "requires_features": []
-  },
   "forms": [
     {
       "id": "query_system_information",

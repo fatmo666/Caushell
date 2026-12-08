@@ -3,7 +3,6 @@ kind: command_profile
 identity: {canonical_name: nvidia-smi, aliases: []}
 option_matching: exact_names
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [linux, windows], shell_families: [], requires_features: []}
 
 # Hardware changes deliberately have no filesystem/process-control surrogate.
 # This profile's approved device-operation scope is power-limit and GPU reset.

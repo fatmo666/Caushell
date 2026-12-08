@@ -13,7 +13,6 @@ option_matching: exact_names
 opaque_on_unresolved: true
 identity: {{canonical_name: native-worker, aliases: []}}
 trust: {{tier: tier_a, source: built_in}}
-platform: {{os_families: [posix], shell_families: [], requires_features: []}}
 forms:
   - id: operate
     parameters: [{{name: operands, semantic: {{kind: plain_value}}, binding: {{kind: remaining_positionals}}, cardinality: optional_many}}]

@@ -4,7 +4,6 @@ identity: {canonical_name: postfix, aliases: []}
 option_scope: leading_options
 opaque_on_unresolved: true
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix], shell_families: [], requires_features: []}
 
 # The native program invokes postfix-script or a configured multi-instance
 # wrapper. CLI identity alone cannot certify that helper/configuration route.

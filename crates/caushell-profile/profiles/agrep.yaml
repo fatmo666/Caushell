@@ -4,7 +4,6 @@ option_scope: leading_options
 opaque_on_unresolved: true
 identity: {canonical_name: agrep, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 forms:
   - id: positional_pattern
     selector: {kind: not, item: {kind: any, items: [{kind: has_modifier, modifier: pattern}, {kind: has_modifier, modifier: pattern_file}]}}

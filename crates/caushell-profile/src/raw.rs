@@ -11,7 +11,6 @@ pub struct RawCommandProfile {
     pub kind: String,
     pub identity: RawCommandIdentity,
     pub trust: RawProfileTrustMetadata,
-    pub platform: RawPlatformConstraints,
     pub argument_files: Vec<RawArgumentFileRule>,
     pub environment_inputs: Vec<RawEnvironmentInput>,
     pub option_environment: Option<crate::OptionEnvironment>,
@@ -181,38 +180,10 @@ pub struct RawProfileTrustMetadata {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RawOsFamily {
-    Posix,
-    Linux,
-    Macos,
-    Windows,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RawShellFamily {
-    Bourne,
-    Bash,
-    Sh,
-    Dash,
-    Powershell,
-    Cmd,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum RawRuntimeFeature {
     InteractiveSession,
     StdinPayloadAvailable,
     PipelineInputAvailable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RawPlatformConstraints {
-    pub os_families: Vec<RawOsFamily>,
-    pub shell_families: Vec<RawShellFamily>,
-    pub requires_features: Vec<RawRuntimeFeature>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

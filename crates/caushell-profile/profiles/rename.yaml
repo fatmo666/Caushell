@@ -12,13 +12,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families:
-    - posix
-    - linux
-    - macos
-  shell_families: []
-  requires_features: []
 
 # The Perl implementation can load modules before consuming any filenames.
 environment_inputs:

@@ -10,12 +10,12 @@ use crate::raw::{
     RawHostRiskSemanticClass, RawImplicitInput, RawImplicitInputSource, RawInProcessCodeLoadKind,
     RawInteractiveEscapeCapability, RawInteractiveEscapeSurface, RawInteractiveEscapeSurfaceKind,
     RawModifier, RawModifierConstraint, RawModifierMatcher, RawMutationScopeKind,
-    RawOptionMatchingPolicy, RawOptionPrefixPolicy, RawOptionScopePolicy, RawOsFamily,
+    RawOptionMatchingPolicy, RawOptionPrefixPolicy, RawOptionScopePolicy,
     RawPackageLocatorKind, RawPackageManagerKind, RawParameter, RawPathPurpose, RawPathRole,
-    RawPayloadLanguage, RawPayloadSource, RawPlatformConstraints, RawProcessTargetKind,
+    RawPayloadLanguage, RawPayloadSource, RawProcessTargetKind,
     RawProfileSourceKind, RawProfileTrustMetadata, RawProfileTrustTier, RawRepositoryOperationKind,
     RawRepositoryWorktreePathSet, RawRuntimeFeature, RawSelectorExpr, RawSemanticType,
-    RawShellFamily, RawStreamContract, RawStreamInputMode, RawStreamOutputMode,
+    RawStreamContract, RawStreamInputMode, RawStreamOutputMode,
     RawStructuredValueContext, RawSubcommandNode, RawSubcommandTree, RawValueConstraint,
     RawValueMatcher,
 };
@@ -27,11 +27,11 @@ use crate::{
     FlagOperandMode, Form, FormId, HostRiskEffectMetadata, HostRiskSemanticClass, ImplicitInput,
     ImplicitInputSource, InProcessCodeLoadSemantic, Modifier, ModifierConstraint, ModifierId,
     ModifierMatcher, MutationScopeTarget, OptionMatchingPolicy, OptionPrefixPolicy,
-    OptionScopePolicy, OsFamily, PackageLocatorKind, PackageLocatorSemantic, PackageManagerKind,
+    OptionScopePolicy, PackageLocatorKind, PackageLocatorSemantic, PackageManagerKind,
     Parameter, PathPurpose, PathRole, PathSemantic, PayloadLanguage, PayloadSemantic,
-    PayloadSource, PlatformConstraints, ProcessTargetKind, ProcessTargetSemantic,
+    PayloadSource, ProcessTargetKind, ProcessTargetSemantic,
     ProfileSourceKind, ProfileTrustMetadata, ProfileTrustTier, RuntimeFeature, SelectorExpr,
-    SelectorPredicate, SemanticType, ShellFamily, SlotName, StreamContract, StreamInputMode,
+    SelectorPredicate, SemanticType, SlotName, StreamContract, StreamInputMode,
     StreamOutputMode, StructuredValueContext, StructuredValueSemantic, SubcommandNode,
     SubcommandTree, ToolConventionPathTarget, ValueConstraint, ValueMatcher,
 };
@@ -641,7 +641,6 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
         word_context: raw.word_context,
         identity,
         trust: normalize_trust(raw.trust),
-        platform: normalize_platform(raw.platform),
         argument_files,
         environment_inputs,
         option_environment: raw.option_environment,
@@ -1321,42 +1320,6 @@ fn normalize_trust(raw: RawProfileTrustMetadata) -> ProfileTrustMetadata {
         },
         reviewed_by: raw.reviewed_by,
         review_notes: raw.review_notes,
-    }
-}
-
-fn normalize_platform(raw: RawPlatformConstraints) -> PlatformConstraints {
-    PlatformConstraints {
-        os_families: raw
-            .os_families
-            .into_iter()
-            .map(|value| match value {
-                RawOsFamily::Posix => OsFamily::Posix,
-                RawOsFamily::Linux => OsFamily::Linux,
-                RawOsFamily::Macos => OsFamily::MacOs,
-                RawOsFamily::Windows => OsFamily::Windows,
-            })
-            .collect(),
-        shell_families: raw
-            .shell_families
-            .into_iter()
-            .map(|value| match value {
-                RawShellFamily::Bourne => ShellFamily::Bourne,
-                RawShellFamily::Bash => ShellFamily::Bash,
-                RawShellFamily::Sh => ShellFamily::Sh,
-                RawShellFamily::Dash => ShellFamily::Dash,
-                RawShellFamily::Powershell => ShellFamily::PowerShell,
-                RawShellFamily::Cmd => ShellFamily::Cmd,
-            })
-            .collect(),
-        requires_features: raw
-            .requires_features
-            .into_iter()
-            .map(|value| match value {
-                RawRuntimeFeature::InteractiveSession => RuntimeFeature::InteractiveSession,
-                RawRuntimeFeature::StdinPayloadAvailable => RuntimeFeature::StdinPayloadAvailable,
-                RawRuntimeFeature::PipelineInputAvailable => RuntimeFeature::PipelineInputAvailable,
-            })
-            .collect(),
     }
 }
 
@@ -4588,7 +4551,7 @@ mod tests {
         RawBindingSpec, RawCardinality, RawCommandIdentity, RawCommandProfile, RawEffect,
         RawEffectKind, RawEffectTarget, RawFlagOperandMode, RawForm, RawInProcessCodeLoadKind,
         RawModifier, RawModifierMatcher, RawParameter, RawPathPurpose, RawPathRole,
-        RawPayloadLanguage, RawPayloadSource, RawPlatformConstraints, RawProfileSourceKind,
+        RawPayloadLanguage, RawPayloadSource, RawProfileSourceKind,
         RawProfileTrustMetadata, RawProfileTrustTier, RawSelectorExpr, RawSemanticType,
         RawValueConstraint,
     };
@@ -4638,7 +4601,6 @@ mod tests {
                 reviewed_by: None,
                 review_notes: None,
             },
-            platform: Default::default(),
             forms: vec![RawForm {
                 id: "command_string".to_string(),
                 operation_semantics_unresolved: false,
@@ -4857,7 +4819,6 @@ mod tests {
                 reviewed_by: None,
                 review_notes: None,
             },
-            platform: RawPlatformConstraints::default(),
             forms: vec![RawForm {
                 id: "copy".to_string(),
                 operation_semantics_unresolved: false,
@@ -4989,7 +4950,6 @@ mod tests {
                 reviewed_by: None,
                 review_notes: None,
             },
-            platform: RawPlatformConstraints::default(),
             forms: vec![RawForm {
                 id: "interactive".to_string(),
                 operation_semantics_unresolved: false,
@@ -5121,7 +5081,6 @@ mod tests {
                 reviewed_by: None,
                 review_notes: None,
             },
-            platform: RawPlatformConstraints::default(),
             forms: vec![RawForm {
                 id: "retargeted".to_string(),
                 operation_semantics_unresolved: false,
@@ -5368,7 +5327,6 @@ mod tests {
                 ..Default::default()
             },
             trust: Default::default(),
-            platform: Default::default(),
             forms: vec![RawForm {
                 id: "require_hook".to_string(),
                 operation_semantics_unresolved: false,

@@ -5,7 +5,6 @@ option_matching: exact_names
 opaque_on_unresolved: true
 identity: {canonical_name: tsc, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos, windows], shell_families: [], requires_features: []}
 forms:
   - id: compile_explicit_sources
     selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_modifier, modifier: out_file}}, {kind: not, item: {kind: has_modifier, modifier: no_emit}}]}

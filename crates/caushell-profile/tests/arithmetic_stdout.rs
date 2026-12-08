@@ -86,7 +86,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: counter, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [], shell_families: [], requires_features: []}
 forms:
   - id: numeric
     selector: {kind: all, items: []}

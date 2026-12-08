@@ -11,11 +11,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families:
-    - linux
-  shell_families: []
-  requires_features: []
 
 configuration_files: {syntax: apt, modifier: configuration_file, operand: configuration_paths}
 environment_inputs:

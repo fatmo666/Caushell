@@ -11,13 +11,6 @@
     "tier": "tier_a",
     "source": "built_in"
   },
-  "platform": {
-    "os_families": [
-      "macos"
-    ],
-    "shell_families": [],
-    "requires_features": []
-  },
   "forms": [
     {
       "id": "query_status",

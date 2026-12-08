@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: xattr, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [macos], shell_families: [], requires_features: []}
 # POSIXLY_CORRECT can disable the native permutation of options and files.
 # Own only the option prefix and require the remaining words to be non-options.
 option_scope: leading_options

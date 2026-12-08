@@ -4,7 +4,6 @@ identity: {canonical_name: postmulti, aliases: []}
 option_scope: leading_options
 opaque_on_unresolved: true
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix], shell_families: [], requires_features: []}
 selection_failure_effects:
   - &configured_instances {kind: state_operation, state_operation: {domain: service_manager, operation: opaque}, target: {kind: none}}
 forms:

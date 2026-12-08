@@ -9,13 +9,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-platform:
-  os_families:
-  - posix
-  - linux
-  - macos
-  shell_families: []
-  requires_features: []
 environment_inputs:
   - name: compiler_command
     environment: {name: COB_CC, empty_is_unset: true}

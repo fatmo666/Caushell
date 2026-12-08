@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: ruff}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos, windows], shell_families: [], requires_features: []}
 option_scope: leading_options
 # Ruff expands argv before parsing it; existing literal @paths cannot be
 # distinguished without filesystem probing. Keep both interpretations possible.

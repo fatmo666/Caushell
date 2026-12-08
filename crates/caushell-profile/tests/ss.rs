@@ -58,13 +58,12 @@ fn has_file_values(b: &BoundInvocation) -> bool {
 }
 
 #[test]
-fn registers_linux_ss_without_inventing_an_alias() {
+fn registers_ss_without_inventing_an_alias() {
     let r = ProfileRegistry::built_in().unwrap();
     for name in ["ss", "/usr/bin/ss", "/usr/sbin/ss"] {
         let p = r.lookup(name).profile.unwrap();
         assert_eq!(p.primary_name(), "ss");
         assert!(p.identity.aliases.is_empty());
-        assert_eq!(p.platform.os_families, [OsFamily::Linux]);
     }
 }
 

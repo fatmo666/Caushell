@@ -9,12 +9,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-platform:
-  os_families:
-  - posix
-  - linux
-  shell_families: []
-  requires_features: []
 forms:
 - id: translate_dvi
   selector:

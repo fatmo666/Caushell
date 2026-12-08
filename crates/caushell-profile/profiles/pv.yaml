@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: pv, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [linux, macos], shell_families: [], requires_features: []}
 # GNU getopt can permute options past input filenames. Monitor admission
 # requires the documented -- boundary so the child's options stay its own.
 option_scope: permuted_options

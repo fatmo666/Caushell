@@ -5,7 +5,6 @@ option_matching: exact_names
 opaque_on_unresolved: true
 identity: {canonical_name: lua, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 forms:
   - id: information
     selector: {kind: all, items: [{kind: has_modifier, modifier: information}, {kind: not, item: {kind: has_modifier, modifier: code}}]}

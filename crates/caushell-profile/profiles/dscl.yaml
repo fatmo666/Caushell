@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: dscl, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [macos], shell_families: [], requires_features: []}
 option_scope: leading_options
 option_matching: exact_names
 opaque_on_unresolved: true

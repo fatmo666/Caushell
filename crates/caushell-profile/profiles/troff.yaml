@@ -4,7 +4,6 @@ option_scope: leading_options
 opaque_on_unresolved: true
 identity: {canonical_name: troff, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux], shell_families: [], requires_features: []}
 forms:
   - id: typeset_input_files
     selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_modifier, modifier: unsafe}}]}

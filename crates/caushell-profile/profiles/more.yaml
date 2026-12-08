@@ -9,13 +9,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families:
-    - posix
-    - linux
-    - macos
-  shell_families: []
-  requires_features: []
 
 # Some systems ship less under this command name. Its input-file hooks may
 # run before output is copied to a pipe. Model them as native control data

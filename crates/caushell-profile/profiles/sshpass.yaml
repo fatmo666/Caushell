@@ -9,8 +9,6 @@ trust:
   tier: tier_a
   source: built_in
   review_notes: "sshpass 1.10: own options stop before command; -e optionally accepts an attached environment-variable name."
-platform:
-  os_families: [posix, linux, macos]
 
 forms:
   - id: dispatch_with_password_source

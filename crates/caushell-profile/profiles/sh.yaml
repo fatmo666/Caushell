@@ -11,15 +11,6 @@ trust:
   tier: tier_a
   source: built_in
 
-platform:
-  os_families:
-    - posix
-    - linux
-    - macos
-  shell_families:
-    - bourne
-    - sh
-  requires_features: []
 
 opaque_on_unresolved: true
 option_scope: leading_options

@@ -5,7 +5,6 @@ opaque_on_unresolved: true
 option_operand_matcher: &legacy_key {kind: regex_pattern, pattern: '^[+-][0-9]+(?:\.[0-9]*)?[bdfgiMhnrRV]*$'}
 identity: {canonical_name: sort, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 
 forms:
   - id: show_help

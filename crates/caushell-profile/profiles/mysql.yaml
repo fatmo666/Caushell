@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: mysql, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 # Official MySQL 8.4.6 client, not MariaDB. Native my_getopt visits options
 # among operands; required values own option-looking words and '--'.
 option_scope: permuted_options

@@ -8,14 +8,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-platform:
-  os_families:
-  - posix
-  - linux
-  - macos
-  - windows
-  shell_families: []
-  requires_features: []
 forms:
 - id: run_toolchain_command
   selector:

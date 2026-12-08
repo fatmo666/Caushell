@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: screen, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 # Explicit spellings avoid confusing native multi-letter options with clusters.
 # Undeclared clusters remain opaque and require approval, not a guessed parse.
 option_matching: exact_names

@@ -12,7 +12,6 @@ option_scope: permuted_options
 opaque_on_unresolved: true
 identity: {canonical_name: fixture, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix], shell_families: [], requires_features: []}
 forms:
   - id: run
     parameters:

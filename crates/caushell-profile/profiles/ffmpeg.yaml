@@ -9,13 +9,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-platform:
-  os_families:
-  - posix
-  - linux
-  - macos
-  shell_families: []
-  requires_features: []
 forms:
 # The native CLI treats every non-option, non -i operand as an output URL.
 # Bind all local outputs, not just the final one. Unmodeled URL protocols,

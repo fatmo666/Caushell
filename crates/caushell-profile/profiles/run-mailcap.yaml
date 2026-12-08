@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: run-mailcap, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [linux], shell_families: [], requires_features: []}
 opaque_on_unresolved: true
 forms:
   - id: view_mailcap_file

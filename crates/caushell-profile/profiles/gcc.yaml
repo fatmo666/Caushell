@@ -21,13 +21,6 @@ opaque_on_unresolved: true
 argument_files:
   - {prefix: '@', possible_effects: [read_path, write_path]}
 
-platform:
-  os_families:
-    - posix
-    - linux
-    - macos
-  shell_families: []
-  requires_features: []
 
 forms:
   - id: show_verbose_information

@@ -3,10 +3,6 @@ kind: command_profile
 word_context: scalar
 identity: {canonical_name: '[[', aliases: [], execution_domain: shell_builtin}
 trust: {tier: tier_a, source: built_in}
-platform:
-  os_families: [posix, linux, macos]
-  shell_families: [bash]
-  requires_features: []
 forms:
   - id: regex_condition
     selector: &regex

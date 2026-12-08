@@ -3,7 +3,6 @@ kind: command_profile
 option_matching: exact_names
 identity: {canonical_name: uvicorn, aliases: [], module_entrypoints: [{runtime: python, name: uvicorn}]}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [posix, linux, macos], shell_families: [], requires_features: []}
 
 # Upstream: Kludex/uvicorn @ 724f82fdba1765fe5f821a3ebed6da5c1ddcb386
 # Click CLI values override UVICORN_*; an empty env value is unset.

@@ -8,13 +8,6 @@ identity:
 trust:
   tier: tier_a
   source: built_in
-platform:
-  os_families:
-  - posix
-  - linux
-  - macos
-  shell_families: []
-  requires_features: []
 forms:
 - id: list_scripts
   selector: {kind: all, items: [{kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^(run-script|run)$'}}, {kind: has_modifier, modifier: list_scripts}, {kind: not, item: {kind: has_modifier, modifier: information}}]}

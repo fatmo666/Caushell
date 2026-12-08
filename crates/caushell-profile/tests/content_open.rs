@@ -2,7 +2,7 @@ use caushell_profile::{EffectKind, PathAccessKind, load_command_profile_from_str
 
 fn profile(effect: &str) -> String {
     format!(
-        "dsl_version: caushell.profile/v1alpha1\nkind: command_profile\nidentity: {{canonical_name: io-test, aliases: []}}\ntrust: {{tier: tier_a, source: built_in}}\nplatform: {{os_families: [linux], shell_families: [], requires_features: []}}\nforms:\n  - id: default\n    selector: {{kind: all, items: []}}\n    parameters:\n      - name: file\n        semantic: {{kind: path, role: write}}\n        binding: {{kind: positional_at, index: 0}}\n        cardinality: required_one\n    effects:\n      - {effect}\nmodifiers: []\nsubcommands: null\nextensions: {{}}\n"
+        "dsl_version: caushell.profile/v1alpha1\nkind: command_profile\nidentity: {{canonical_name: io-test, aliases: []}}\ntrust: {{tier: tier_a, source: built_in}}\nforms:\n  - id: default\n    selector: {{kind: all, items: []}}\n    parameters:\n      - name: file\n        semantic: {{kind: path, role: write}}\n        binding: {{kind: positional_at, index: 0}}\n        cardinality: required_one\n    effects:\n      - {effect}\nmodifiers: []\nsubcommands: null\nextensions: {{}}\n"
     )
 }
 

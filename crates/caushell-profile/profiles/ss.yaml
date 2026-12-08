@@ -2,7 +2,6 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 identity: {canonical_name: ss, aliases: []}
 trust: {tier: tier_a, source: built_in}
-platform: {os_families: [linux], shell_families: [], requires_features: []}
 
 # iproute2 uses getopt_long: POSIX short clusters/attached operands are valid.
 # Socket filters select existing objects; they are not paths being opened,
