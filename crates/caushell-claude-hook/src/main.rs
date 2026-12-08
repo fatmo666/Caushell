@@ -1262,7 +1262,6 @@ fn write_active_session_record(context: &HookContext) -> Result<(), HookError> {
     }
 
     let _lock = acquire_exclusive_lock(&context.paths.active_sessions_lock_path)?;
-    remove_legacy_session_start_record(context)?;
     prune_stale_active_sessions_locked(context)?;
     let path = active_session_record_path(context);
     if let Some(parent) = path.parent() {
@@ -1311,15 +1310,6 @@ fn remove_active_session_record(context: &HookContext) -> Result<(), HookError> 
     }
     prune_stale_active_sessions_locked(context)?;
     Ok(())
-}
-
-fn remove_legacy_session_start_record(context: &HookContext) -> Result<(), HookError> {
-    remove_if_exists(
-        &context
-            .paths
-            .workspace_runtime_dir
-            .join("session-start.json"),
-    )
 }
 
 fn prune_stale_active_sessions_locked(context: &HookContext) -> Result<(), HookError> {
