@@ -863,6 +863,7 @@ fn emit_pre_context_fallback_response<W: Write>(
     reason: &str,
     action: FailureAction,
 ) -> Result<(), HookError> {
+    let _ = writeln!(io::stderr(), "caushell_failure_action={}", action.as_str());
     match action {
         FailureAction::Allow => Ok(()),
         FailureAction::NeedApproval => write_claude_response(

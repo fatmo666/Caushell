@@ -25,6 +25,7 @@ if [[ -z "${native_hook}" || ! -x "${native_hook}" ]]; then
   fi
   fallback_reason_json='[Caushell] Caushell could not analyze this shell action, so approval is required by the current configuration.\nIf you want Caushell to allow shell actions when analysis is unavailable, you can change the fallback behavior:\n  caushell config set failure_action allow'
   if [[ "${1:-}" == "PreToolUse" ]]; then
+    printf 'caushell_failure_action=%s\n' "${failure_action}" >&2 || :
     case "${failure_action}" in
       deny)
         printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[Caushell] hook executable is unavailable"}}\n'

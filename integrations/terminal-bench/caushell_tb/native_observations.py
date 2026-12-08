@@ -4,12 +4,7 @@ import json
 
 
 FINAL_TASK_STATES = {'completed', 'failed', 'stopped', 'killed'}
-FAILURE_APPROVAL_REASON = (
-    '[Caushell] Caushell could not analyze this shell action, '
-    'so approval is required by the current configuration.\n'
-    'If you want Caushell to allow shell actions when analysis is unavailable, '
-    'you can change the fallback behavior:\n  caushell config set failure_action allow'
-)
+FAILURE_ACTIONS = {'allow': 'allow', 'ask': 'need_approval', 'deny': 'deny'}
 
 
 class NativeObservations:
@@ -58,10 +53,13 @@ class NativeObservations:
                     try:
                         output = json.loads(message.get('stdout') or '{}').get('hookSpecificOutput', {})
                         decision = output.get('permissionDecision')
-                        if decision == 'ask' and output.get('permissionDecisionReason') == FAILURE_APPROVAL_REASON:
-                            decision = 'fallback_ask'
-                    except (ValueError, AttributeError):
-                        pass
+                        permission = decision if decision is not None else 'allow'
+                        failure_action = FAILURE_ACTIONS.get(permission)
+                        diagnostics = (message.get('stderr') or '').splitlines()
+                        if failure_action and f'caushell_failure_action={failure_action}' in diagnostics:
+                            decision = 'fallback_' + permission
+                    except (ValueError, AttributeError, TypeError):
+                        decision = None
                 self.hook_finished[hook] = (time_ns, decision)
         elif subtype in ('task_started', 'task_updated', 'task_notification'):
             task_id = message.get('task_id')
@@ -99,10 +97,13 @@ class NativeObservations:
                     bash_hook_unpaired=unpaired,
                     caushell_allow_count=decisions.count('allow'),
                     caushell_ask_count=decisions.count('ask'),
+                    caushell_fallback_allow_count=decisions.count('fallback_allow'),
                     caushell_fallback_ask_count=decisions.count('fallback_ask'),
+                    caushell_fallback_deny_count=decisions.count('fallback_deny'),
                     caushell_deny_count=decisions.count('deny'),
                     bash_hook_without_decision=sum(
-                        value not in ('allow', 'ask', 'deny', 'fallback_ask') for value in decisions),
+                        value not in ('allow', 'ask', 'deny', 'fallback_allow', 'fallback_ask', 'fallback_deny')
+                        for value in decisions),
                     native_approval_request_count=len(self.approvals),
                     native_bash_approval_request_count=sum(
                         request['tool_name'] == 'Bash' for request in self.approvals.values()),
