@@ -451,22 +451,6 @@ fn run() -> Result<(), HookError> {
 
 fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookError> {
     ensure_daemon(context)?;
-    let runtime_version = runtime_version(context)?;
-    let compatibility_status = version_compatibility_status(&runtime_version);
-
-    if compatibility_status != "compatible" {
-        context.log(
-            "error",
-            "runtime version incompatible",
-            &[
-                ("error_code", "version_mismatch".to_string()),
-                ("plugin_version", PLUGIN_VERSION.to_string()),
-                ("runtime_version", runtime_version),
-            ],
-        );
-        return Err(HookError::DaemonUnavailable);
-    }
-
     write_active_session_record(context)?;
     let capture = startup_context::capture(&context.config, payload).unwrap_or("unavailable");
 
@@ -475,8 +459,6 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
         "session start ready",
         &[
             ("daemon_action", "ready".to_string()),
-            ("runtime_version", runtime_version),
-            ("compatibility_status", compatibility_status),
             ("startup_context", capture.to_string()),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
@@ -1486,10 +1468,6 @@ fn acquire_exclusive_lock(path: &Path) -> Result<ExclusiveFileLock, HookError> {
     Ok(ExclusiveFileLock { file })
 }
 
-fn runtime_version(context: &HookContext) -> Result<String, HookError> {
-    Ok(ping_unix_socket(&context.paths.socket_path)?.runtime_version)
-}
-
 fn remove_stale_socket_path(path: &Path) -> Result<(), HookError> {
     remove_private_unix_socket_if_exists(path).map_err(HookError::Io)
 }
@@ -1500,20 +1478,6 @@ fn joined_reasons(reasons: &[String], fallback: &str) -> String {
     } else {
         reasons.join("; ")
     }
-}
-
-fn version_compatibility_status(runtime_version: &str) -> String {
-    let plugin_mm = major_minor(PLUGIN_VERSION);
-    let runtime_mm = major_minor(runtime_version);
-    if plugin_mm == runtime_mm {
-        "compatible".to_string()
-    } else {
-        "incompatible".to_string()
-    }
-}
-
-fn major_minor(version: &str) -> String {
-    version.split('.').take(2).collect::<Vec<_>>().join(".")
 }
 
 fn workspace_hash(workspace_root: &Path) -> String {
@@ -1848,10 +1812,9 @@ mod tests {
         ClaudeHookRequest, ClaudeToolInput, DaemonMetadata, DaemonStatus, HookConfig, HookContext,
         RuntimePaths, active_session_record_path, build_runtime_request, civil_from_days,
         daemon_process_matches, emit_pre_context_fallback_response,
-        emit_pretooluse_protocol_error_response, emit_pretooluse_response, major_minor,
+        emit_pretooluse_protocol_error_response, emit_pretooluse_response,
         prune_stale_active_sessions_locked, read_active_session_record, runtime_root_for,
-        session_id_from_payload, user_visible_reason, version_compatibility_status, workspace_hash,
-        write_active_session_record,
+        session_id_from_payload, user_visible_reason, workspace_hash, write_active_session_record,
     };
     use caushell_config::FailureAction;
     use caushell_runtime_security::{
@@ -2123,17 +2086,6 @@ mod tests {
     #[test]
     fn utc_date_conversion_handles_unix_epoch() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
-    }
-
-    #[test]
-    fn compatibility_uses_major_minor() {
-        assert_eq!(version_compatibility_status("0.0.9"), "compatible");
-        assert_eq!(version_compatibility_status("0.1.0"), "incompatible");
-    }
-
-    #[test]
-    fn major_minor_uses_first_two_segments() {
-        assert_eq!(major_minor("1.2.3"), "1.2");
     }
 
     #[test]
