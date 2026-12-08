@@ -70,8 +70,6 @@ pub struct RawEnvironmentInput {
     pub structured_projection: Option<RawStructuredProjection>,
     #[serde(default)]
     pub unless_modifiers: Vec<String>,
-    #[serde(default)]
-    pub unless_native_variant: Option<String>,
 }
 
 /// A tool expands matching argv before parsing its ordinary options.
@@ -233,7 +231,6 @@ pub struct RawForm {
     pub stdout_growth: Option<crate::StreamGrowthContract>,
     pub stdout_records: Option<RawStdoutRecordContract>,
     pub stdout_scalar: Option<crate::StdoutScalarShape>,
-    pub stdout_scalar_native_variant: Option<String>,
     pub stdout_scalar_argv_grammar: Option<crate::StdoutScalarArgvGrammar>,
     pub stdout_scalar_inputs: Vec<String>,
     pub extensions: BTreeMap<String, JsonValue>,
@@ -370,9 +367,6 @@ pub enum RawSelectorExpr {
         feature: RawRuntimeFeature,
     },
     HasOrdinaryNativeLookup,
-    HasNativeVariant {
-        variant: String,
-    },
 }
 
 impl Default for RawSelectorExpr {

@@ -37,12 +37,6 @@ fn collect_execution_semantics_mutations(ctx: &RunnerContext) -> Vec<PendingMuta
                 ctx,
                 record,
                 implicit_startup_sources.contains(record.source_node_id()),
-                ctx.request()
-                    .shell_state_before
-                    .execution_frame
-                    .as_ref()
-                    .map(|frame| frame.environment.as_slice())
-                    .unwrap_or(&[]),
             )
         })
         .collect()
@@ -52,7 +46,6 @@ fn project_execution_semantics_mutation(
     ctx: &RunnerContext,
     record: crate::support::ExecutionResolveRecordRef<'_>,
     has_implicit_startup_config: bool,
-    current_environment: &[caushell_types::ShellEnvironmentSnapshot],
 ) -> Option<PendingMutation> {
     let (name, bound) = match record.result() {
         ResolveInvocationArtifactResult::Resolved(resolved) => {
@@ -105,7 +98,7 @@ fn project_execution_semantics_mutation(
             || !effect.resource_unless_modifiers.is_empty()
             || !effect.resource_environment_absent.is_empty()
     }) {
-        project_state_operations(&mut semantics, bound, record.environment(), current_environment);
+        project_state_operations(&mut semantics, bound, record.environment());
     }
     semantics.network_listeners = crate::support::network_listeners(record);
     Some(PendingMutation::AddExecutionSemantics {
@@ -119,7 +112,6 @@ fn project_state_operations(
     semantics: &mut ExecutionSemantics,
     bound: &BoundInvocation,
     environment: crate::support::ExecutionEnvironment<'_>,
-    current_environment: &[caushell_types::ShellEnvironmentSnapshot],
 ) {
     let loopback_eligible = !semantics.operation_semantics_unresolved
         && !semantics.loads_startup_config
@@ -138,8 +130,7 @@ fn project_state_operations(
         };
         let mut operation = declared_operation;
         let environment_proved = effect.resource_environment_absent.iter().all(|name| {
-            (environment.prefix_value(name).is_some()
-                || current_environment.iter().any(|entry| entry.name == *name))
+            environment.prefix_value(name).is_some()
                 && match environment.value(name) {
                     caushell_profile::EnvironmentValueRef::Absent => true,
                     caushell_profile::EnvironmentValueRef::Present(

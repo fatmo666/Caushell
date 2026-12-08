@@ -1,10 +1,7 @@
 //! Decision and execution-semantic checks only, never native top execution.
-#[path = "common/frame_fixture.rs"]
-mod frame_fixture;
 
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
-use std::collections::BTreeMap;
 
 fn request(command: &str) -> CheckRequest {
     CheckRequest {
@@ -29,31 +26,6 @@ fn check(command: &str, decision: Decision) -> CheckResponse {
     r
 }
 
-#[test]
-fn a_native_variant_does_not_change_interactive_mode() {
-    use Decision::NeedApproval;
-
-    for (command, variant, expected) in [
-        ("top -n 1", Some("procps_ng"), NeedApproval),
-        // A parent observation does not attest lookup inside watch's child shell.
-        ("watch -d 'top -n1 | grep fixture'", Some("procps_ng"), NeedApproval),
-        ("top -n 2", Some("procps_ng"), NeedApproval),
-        ("top -n \"$FRAMES\"", Some("procps_ng"), NeedApproval),
-        ("top -n1 -n2", Some("procps_ng"), NeedApproval),
-        ("PATH=./bin:$PATH top -n1", Some("procps_ng"), NeedApproval),
-        ("top -n1", Some("busybox"), NeedApproval),
-        ("top -n1", None, NeedApproval),
-    ] {
-        let mut req = request(command);
-        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
-        let inventory: BTreeMap<_, _> = variant
-            .map(|variant| ("top".into(), variant.into()))
-            .into_iter()
-            .collect();
-        let response = frame_fixture::judge(&mut ShellQueryCore::new(), req, inventory);
-        assert_eq!(response.decision, expected, "{command} [{variant:?}]");
-    }
-}
 #[test]
 fn explicit_batch_and_logging_queries_allow_without_interactive_findings() {
     for c in [

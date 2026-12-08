@@ -1554,9 +1554,9 @@ gzip 默认后缀的递归压缩对语法明确的目录保留子树范围；无
 
 `implicit_config_files` 声明普通选项解析之前的有序文件搜索。来源支持
 `environment_directory`（环境名、相对后缀、可选 `unless_environment_set`）和
-`account_home`（相对后缀）。环境值来自执行帧的导出环境和命令前缀赋值；
+`account_home`（相对后缀）。环境值来自已观测的导出环境和命令前缀赋值；
 目录为空或未设置时跳过。抑制条件区分变量未设置与已设置为空。账户 home
-来自请求事实，不使用未导出的 Shell HOME。相对目录沿用执行帧的 cwd 候选。
+来自请求事实，不使用未导出的 Shell HOME。相对目录沿用本次命令的 cwd 候选。
 
 `disabled_by_first_argument` 的 `words` 和 `prefixes` 只匹配已证明的首个 argv
 字段。`case_insensitive_words` 仅影响完整词。目录项未知不能视为不存在；
@@ -1625,7 +1625,7 @@ here-doc 正文不作为普通单词投影。根据原始头部、换行和结�
 
 ### Git 执行上下文证据
 
-Git 原生配置契约向所属执行帧声明逐名导出环境依赖；空且未知的状态不是已观测不存在，守卫不读取自身环境来补齐事实。计数选择的 KEY/VALUE 导出使用有界 `environment_series`，Rust 收集器只采集实际选中的名称；不支持依赖收集的旧收集器保留未知值并继续 Ask。尚未观测的 `--config-env` 自定义环境引用也不能当成缺失。
+Git 原生配置使用已观测的导出变量，并区分未知和确认未设置。计数索引的配置必须取得对应的键和值。缺失键值或无法解析的 `--config-env` 引用需要审批。
 
 Claude Code 插件在 SessionStart 记录 Git 的默认系统配置路径。判定时读取本次命令对应的配置，并优先使用显式设置的 `GIT_CONFIG_SYSTEM`。
 

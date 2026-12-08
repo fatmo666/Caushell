@@ -196,17 +196,3 @@ fn expansion_parts_keep_splittable_and_quoted_fragments_separate() {
         );
     }
 }
-
-#[test]
-fn frame_planning_requests_ifs_for_unquoted_substitution_without_explicit_variables() {
-    for raw in ["find $(pwd)/ -type f", "find `pwd` -type f"] {
-        let names =
-            caushell_parse::observed_shell_variables(raw, caushell_types::ShellKind::Bash).unwrap();
-        assert!(names.contains("IFS"), "{raw}: {names:?}");
-    }
-    for raw in [r#"find "$(pwd)" -type f"#, r#"find '$(pwd)' -type f"#] {
-        let names =
-            caushell_parse::observed_shell_variables(raw, caushell_types::ShellKind::Bash).unwrap();
-        assert!(!names.contains("IFS"), "{raw}: {names:?}");
-    }
-}

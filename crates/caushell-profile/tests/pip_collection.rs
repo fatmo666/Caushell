@@ -40,16 +40,6 @@ fn parameterless_options_retain_scoped_ownership_and_never_rescan_operands() {
             .flat_map(|p| &p.values)
             .any(|v| matches!(v,BoundValue::Argument{text,..} if text=="--isolated"))
     );
-    let names = execution_frame_requirements(ProfileRegistry::built_in().unwrap().profiles())
-        .environment_names;
-    assert!(
-        names.len() + 28 <= 128,
-        "{} names leave insufficient native-loader budget",
-        names.len()
-    );
-    for name in ["PIP_CONFIG_FILE", "PIP_LOG", "PYTHONWARNINGS"] {
-        assert!(names.contains(name));
-    }
 }
 
 #[test]

@@ -101,9 +101,6 @@ forms:
         - &native_numeric_format {kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^\+(%[sNYmdHMS]|[0-9+ -])+$'}}
     parameters: *operands
     remaining_selector: {kind: no_positional_args}
-    stdout_scalar: arithmetic_text
-    stdout_scalar_native_variant: gnu_coreutils
-    stdout_scalar_inputs: [format_or_dates]
     stream_contract: *conversion_stream
     effects:
       - {kind: read_path, path_access: content_open, target: {kind: slot, name: file_or_format}}

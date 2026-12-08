@@ -2,31 +2,16 @@
 //! environment reads, filesystem discovery or second shell expansion.
 use crate::{
     ArgumentBindingSource, BoundArgumentMaterialization, BoundInvocation, BoundParameter,
-    BoundValue, CommandProfile, Effect, EffectKind, EffectTarget, EnvironmentValueRef, ExecutionEnvironment,
-    ImplicitInputSource, SemanticType, SessionBindings, SessionValue,
+    BoundValue, CommandProfile, Effect, EffectKind, EffectTarget, EnvironmentValueRef,
+    ExecutionEnvironment, ImplicitInputSource, SemanticType, SessionValue,
 };
 
 pub(crate) fn attach(
     profile: &CommandProfile,
     mut bound: BoundInvocation,
     command: &caushell_parse::CommandFact,
-    bindings: &SessionBindings,
     environment: &ExecutionEnvironment<'_>,
-    native_variant: Option<&str>,
 ) -> BoundInvocation {
-    // This fact is supplied by the owning executor, not guessed from a name,
-    // host platform, task environment, or a version probe before approval.
-    if let Some(required) = &bound.stdout_scalar_native_variant {
-        if !command.prefix_assignments.is_empty()
-            || command
-                .command_name
-                .as_deref()
-                .and_then(|n| bindings.native_variant(n))
-                != Some(required.as_str())
-        {
-            bound.stdout_scalar_complete = false;
-        }
-    }
     bound.archive_extraction = profile.archive_extraction;
     if let Some(input) = &profile.option_environment {
         for name in input.names() {
@@ -45,8 +30,7 @@ pub(crate) fn attach(
     }
     let mut added = false;
     for input in &profile.environment_inputs {
-        if native_variant.is_some_and(|variant| input.unless_native_variant.as_deref() == Some(variant))
-            || input
+        if input
                 .unless_modifiers
                 .iter()
                 .any(|id| bound.applied_modifiers.contains(id))

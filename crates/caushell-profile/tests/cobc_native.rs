@@ -9,12 +9,10 @@ fn compiler_effects_and_required_observations_are_declarative() {
         "canonical_name: another-native-compiler",
     );
     let profile = load_command_profile_from_str(&yaml).unwrap();
-    let requirements = execution_frame_requirements([&profile]);
-    assert!(requirements.environment_names.contains("COB_CC"));
-    assert!(requirements.environment_names.contains("COB_CONFIG_DIR"));
     let mut snapshot = ShellStateSnapshot::new("/workspace");
-    for name in &requirements.environment_names {
-        snapshot = snapshot.with_environment_observation(name, ShellEnvironmentValue::Absent);
+    for input in &profile.environment_inputs {
+        snapshot = snapshot
+            .with_environment_observation(&input.environment.name, ShellEnvironmentValue::Absent);
     }
     let bindings =
         SessionBindings::from_summary_and_shell_state(&SessionSummary::default(), &snapshot);

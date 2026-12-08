@@ -291,7 +291,6 @@ struct Parser<'a> {
     max_depth: Option<usize>,
     has_output: bool,
     depth_first: bool,
-    apple_leading_x: bool,
 }
 impl Parser<'_> {
     fn peek(&self) -> Option<&str> {
@@ -408,9 +407,6 @@ impl Parser<'_> {
             "-prune" => Expression::Prune,
             "-follow" => Expression::FollowLinks,
             "-xdev" | "-mount" => Expression::StayOnDevice,
-            "-printf" if self.apple_leading_x => {
-                return Err("Apple find does not support -printf");
-            }
             "-print" | "-print0" | "-printf" => {
                 let format = match word.as_str() {
                     "-print" => NativeRecordFormat::Line,
@@ -425,7 +421,7 @@ impl Parser<'_> {
     }
 }
 
-pub(crate) fn parse(argv: &[String], apple_find: bool) -> Result<ParsedFind, &'static str> {
+pub(crate) fn parse(argv: &[String]) -> Result<ParsedFind, &'static str> {
     if argv.len() > 256 || argv.iter().any(|a| a.len() > 4096 || a.contains('\0')) {
         return Err("producer argv budget exceeded");
     }
@@ -436,22 +432,13 @@ pub(crate) fn parse(argv: &[String], apple_find: bool) -> Result<ParsedFind, &'s
         max_depth: None,
         has_output: false,
         depth_first: false,
-        apple_leading_x: false,
     };
     let mut follow_descendants = false;
     let mut requires_explicit_root = false;
-    while let Some(mode @ ("-H" | "-L" | "-P" | "-x")) = parser.peek() {
-        if mode == "-x" {
-            if !apple_find {
-                return Err("leading -x requires an Apple find dialect proof");
-            }
-            parser.apple_leading_x = true;
-        } else {
-            // The last link setting wins. With -H, the observer must see a
-            // real directory at the root, so descendant traversal is physical.
-            follow_descendants = mode == "-L";
-            requires_explicit_root |= mode != "-P";
-        }
+    while let Some(mode @ ("-H" | "-L" | "-P")) = parser.peek() {
+        // The last link setting wins.
+        follow_descendants = mode == "-L";
+        requires_explicit_root |= mode != "-P";
         parser.at += 1;
     }
     if parser.peek() == Some("--") {
@@ -470,9 +457,6 @@ pub(crate) fn parse(argv: &[String], apple_find: bool) -> Result<ParsedFind, &'s
     }
     let implicit_root = roots.is_empty();
     if implicit_root {
-        if parser.apple_leading_x {
-            return Err("native device traversal requires an explicit starting point");
-        }
         if requires_explicit_root {
             return Err("native link mode requires an explicit search root");
         }
@@ -497,9 +481,6 @@ pub(crate) fn parse(argv: &[String], apple_find: bool) -> Result<ParsedFind, &'s
     }
     if implicit_root && expression.stays_on_device() {
         return Err("native device traversal requires an explicit starting point");
-    }
-    if parser.apple_leading_x {
-        expression = Expression::And(Box::new(Expression::StayOnDevice), Box::new(expression));
     }
     if follow_descendants {
         expression = Expression::And(Box::new(Expression::FollowLinks), Box::new(expression));
@@ -529,7 +510,7 @@ mod depth_tests {
         argv.extend(arguments.iter().map(|word| (*word).to_owned()));
         let name = path.rsplit('/').next().unwrap();
         let mut result = NativeFindEvaluation::default();
-        parse(&argv, false)
+        parse(&argv)
             .expect("recognize the traversal expression")
             .expression
             .evaluate(
@@ -591,7 +572,7 @@ mod depth_tests {
         for argv in [vec!["-depth", "-print0"], vec!["--", "-depth", "-print0"]] {
             let argv = argv.into_iter().map(str::to_owned).collect::<Vec<_>>();
             assert_eq!(
-                parse(&argv, false).err(),
+                parse(&argv).err(),
                 Some("native depth traversal requires an explicit starting point")
             );
         }

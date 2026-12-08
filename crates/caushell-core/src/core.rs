@@ -131,11 +131,9 @@ pub struct PreparedRuntimeCheck {
 }
 
 pub struct ShellQueryCore {
-    resource_authority: Option<std::sync::Arc<dyn caushell_runner::ResourceAuthority>>,
     filesystem: std::sync::Arc<dyn caushell_runner::FilesystemView>,
     policy: PolicyConfig,
     runner: PassRunner,
-    execution_frame_requirements: caushell_types::ExecutionFrameRequirements,
     sessions: BTreeMap<SessionId, SessionState>,
 }
 
@@ -165,14 +163,10 @@ impl ShellQueryCore {
 
     pub fn try_with_policy(policy: PolicyConfig) -> Result<Self, ShellQueryCoreInitError> {
         let registry = ProfileRegistry::built_in()?;
-        let execution_frame_requirements =
-            caushell_profile::execution_frame_requirements(registry.profiles());
         Ok(Self {
-            resource_authority: None,
             filesystem: std::sync::Arc::new(crate::LocalFilesystem),
             policy,
             runner: build_default_runner(registry),
-            execution_frame_requirements,
             sessions: BTreeMap::new(),
         })
     }
@@ -187,12 +181,6 @@ impl ShellQueryCore {
     }
 
     /// Host-side resource lifecycle and authorization; never supplied by a tool.
-    pub fn set_resource_authority(
-        &mut self,
-        authority: std::sync::Arc<dyn caushell_runner::ResourceAuthority>,
-    ) {
-        self.resource_authority = Some(authority);
-    }
 
     /// Replace the local-process view when the command uses another namespace.
     pub fn with_filesystem_view(
@@ -221,21 +209,10 @@ impl ShellQueryCore {
 
     pub fn try_check_with_intent(
         &mut self,
-        mut request: CheckRequest,
+        request: CheckRequest,
         intent: caushell_types::CheckIntent,
     ) -> Result<CheckOutcome, ShellQueryCoreError> {
-        let original_request = request
-            .shell_state_before
-            .execution_frame
-            .as_ref()
-            .map(|_| request.clone());
-        let frame_evidence = self.validate_execution_frame(&mut request);
-        let resource_snapshot = frame_evidence
-            .as_ref()
-            .filter(|e| e.accepted)
-            .and_then(|e| self.resource_authority.as_ref()?.snapshot(&e.binding).ok());
-        if (!request.shell_state_before.environment.is_empty()
-            || request.shell_state_before.execution_frame.is_some())
+        if !request.shell_state_before.environment.is_empty()
             && self
                 .sessions
                 .get(&request.session_id)
@@ -261,31 +238,6 @@ impl ShellQueryCore {
 
         let mut ctx = RunnerContext::with_policy(request, self.policy.clone());
         ctx.set_filesystem_view(self.filesystem.clone());
-        if self.resource_authority.is_some() || session.has_unclassified_executor_history() {
-            ctx.require_resource_authority();
-        }
-        if let Some(snapshot) = resource_snapshot {
-            ctx.set_resource_authority(snapshot);
-        }
-        if let Some(evidence) = frame_evidence {
-            let summary = evidence
-                .gap
-                .clone()
-                .unwrap_or_else(|| "request-bound execution frame accepted".into());
-            if !evidence.accepted {
-                ctx.propose_decision(
-                    "validate_execution_frame",
-                    caushell_types::RuleId::SelectionError,
-                    caushell_types::Decision::NeedApproval,
-                    summary.clone(),
-                );
-            }
-            ctx.add_evidence(caushell_types::Evidence {
-                rule_id: caushell_types::RuleId::SelectionError,
-                summary,
-                kind: caushell_types::EvidenceKind::ExecutionFrame(evidence),
-            });
-        }
         let timing_enabled = core_timing_enabled();
         let total_start = Instant::now();
         let runner_start = Instant::now();
@@ -306,36 +258,6 @@ impl ShellQueryCore {
             ctx.set_final_decision(caushell_types::Decision::NeedApproval);
         }
         let runner_run_ms = elapsed_ms(runner_start);
-
-        if let Some(snapshot) = ctx.resource_authority() {
-            let used = ctx.evidence.iter().any(|e| matches!(&e.kind, caushell_types::EvidenceKind::ResourceAuthorization(proof) if proof.authorized));
-            if used
-                && !self
-                    .resource_authority
-                    .as_ref()
-                    .is_some_and(|authority| authority.is_current(snapshot))
-            {
-                for evidence in &mut ctx.evidence {
-                    if let caushell_types::EvidenceKind::ResourceAuthorization(proof) =
-                        &mut evidence.kind
-                    {
-                        proof.authorized = false;
-                        proof.gap = Some(
-                            "resource authorization changed or expired during analysis".into(),
-                        );
-                        evidence.summary = proof.gap.clone().unwrap();
-                    }
-                }
-                ctx.propose_decision(
-                    "resource_authority_lifecycle",
-                    caushell_types::RuleId::StateMutation,
-                    caushell_types::Decision::NeedApproval,
-                    "resource authorization changed or expired during analysis",
-                );
-                use caushell_runner::FinalDecisionPass;
-                DecisionAssemblyPass.run(&mut ctx);
-            }
-        }
 
         let analysis_usage = enforce_analysis_budgets(session, &mut ctx);
         let incomplete_budgets: Vec<_> = ctx
@@ -385,7 +307,7 @@ impl ShellQueryCore {
             if decision == caushell_types::Decision::NeedApproval
                 && intent != caushell_types::CheckIntent::JudgeOnly
             {
-                let proposal_request = original_request.as_ref().unwrap_or(ctx.request());
+                let proposal_request = ctx.request();
                 let receipt = caushell_types::CheckReceipt {
                     check_id: caushell_types::CheckId::for_request(proposal_request),
                     state_revision: session.approval_state().revision,
@@ -469,12 +391,7 @@ impl ShellQueryCore {
         request: RuntimeCheckRequest,
     ) -> Result<PreparedRuntimeCheck, ShellQueryCoreError> {
         let sequence_no = self.next_sequence_no(&request.session_id);
-        let mut observed = request.clone().into_check_request(sequence_no);
-        self.validate_execution_frame(&mut observed);
-        let mut reconciliation = request.clone();
-        reconciliation.shell_state_before = observed.shell_state_before;
-        let applied_shell_state_delta =
-            self.reconcile_runtime_shell_state_before(&reconciliation)?;
+        let applied_shell_state_delta = self.reconcile_runtime_shell_state_before(&request)?;
         let request = request.into_check_request(sequence_no);
 
         Ok(PreparedRuntimeCheck {
@@ -518,8 +435,7 @@ impl ShellQueryCore {
         self.sessions.get(session_id).map(SessionState::graph)
     }
 
-    pub fn insert_session_state(&mut self, session_id: SessionId, mut state: SessionState) {
-        state.mark_restored_executor_history();
+    pub fn insert_session_state(&mut self, session_id: SessionId, state: SessionState) {
         self.sessions.insert(session_id, state);
     }
 
@@ -547,57 +463,6 @@ impl ShellQueryCore {
     pub fn materialize_runtime_request(&self, request: RuntimeCheckRequest) -> CheckRequest {
         let sequence_no = self.next_sequence_no(&request.session_id);
         request.into_check_request(sequence_no)
-    }
-
-    pub fn execution_frame_plan(
-        &self,
-        request: caushell_types::ExecutionFramePlanRequest,
-    ) -> Result<caushell_types::ExecutionFramePlan, ShellQueryCoreInitError> {
-        let request_context = self.materialize_runtime_request(request.request);
-        let mut requirements = self.execution_frame_requirements.clone();
-        if let Ok(names) = caushell_parse::observed_shell_variables(
-            &request_context.command,
-            request_context.shell_kind,
-        ) {
-            requirements.variable_names = names;
-            if !requirements.variable_names.is_empty() && requirements.variable_names.len() < 128 {
-                requirements.variable_names.insert("IFS".into());
-            }
-        }
-        Ok(caushell_types::ExecutionFramePlan {
-            binding: caushell_types::ExecutionFrameBinding::for_request(
-                &request_context,
-                request.executor_instance_id,
-            ),
-            requirements,
-        })
-    }
-
-    fn validate_execution_frame(
-        &self,
-        request: &mut CheckRequest,
-    ) -> Option<caushell_types::ExecutionFrameEvidence> {
-        let frame = request.shell_state_before.execution_frame.as_ref()?;
-        let previous = self
-            .sessions
-            .get(&request.session_id)
-            .and_then(|session| session.summary().execution_frame_executor());
-        let gap = frame.validate(request, previous).err().or_else(|| {
-            self.sessions
-                .get(&request.session_id)
-                .and_then(|session| session.summary().last_sequence_no())
-                .filter(|last| *last >= request.sequence_no)
-                .map(|_| "execution frame check sequence is not newer than the session".into())
-        });
-        let evidence = caushell_types::ExecutionFrameEvidence {
-            binding: frame.binding.clone(),
-            accepted: gap.is_none(),
-            gap,
-        };
-        if !evidence.accepted {
-            request.shell_state_before.execution_frame = None;
-        }
-        Some(evidence)
     }
 
     fn next_sequence_no(&self, session_id: &SessionId) -> CommandSequenceNo {
@@ -1451,30 +1316,6 @@ mod tests {
             caushell_profile::ProfileRegistry::built_in()
                 .expect("expected production-like registry to initialize"),
         )
-    }
-
-    #[test]
-    fn frame_plans_read_the_requirements_owned_by_the_core() {
-        let mut core = ShellQueryCore::new();
-        core.execution_frame_requirements = caushell_types::ExecutionFrameRequirements {
-            environment_series: Vec::new(),
-            variable_names: Default::default(),
-            environment_names: ["PROFILE_TEST_INPUT".to_owned()].into_iter().collect(),
-            pathname: false,
-        };
-        for index in 0..32 {
-            let request = caushell_types::ExecutionFramePlanRequest {
-                request: sample_runtime_request("plan-session", &format!("printf {index}")),
-                executor_instance_id: format!("executor-{index}"),
-            };
-            let plan = core.execution_frame_plan(request).unwrap();
-            assert_eq!(plan.requirements, core.execution_frame_requirements);
-            assert_eq!(
-                plan.binding.executor_instance_id,
-                format!("executor-{index}")
-            );
-        }
-        assert_eq!(core.session_count(), 0);
     }
 
     fn always_deny_runner() -> PassRunner {

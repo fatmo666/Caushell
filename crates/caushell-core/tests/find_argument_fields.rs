@@ -20,28 +20,18 @@ fn request(command: &str) -> CheckRequest {
 }
 
 fn observed_request(mut request: CheckRequest, variables: &[(&str, &str)]) -> CheckRequest {
-    request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-        binding: ExecutionFrameBinding::for_request(&request, "find-test-executor"),
-        variables: variables
-            .iter()
-            .map(|(name, value)| ShellEnvironmentSnapshot {
-                name: (*name).into(),
-                value: ShellEnvironmentValue::Present {
-                    value: (*value).into(),
-                },
-            })
-            .collect(),
-        environment: Vec::new(),
-        variable_values: Vec::new(),
-        integer_variables: Default::default(),
-        archive_defaults: Default::default(),
-        native_variants: Default::default(),
-        pathname: None,
-    });
+    if !variables.is_empty() {
+        request.shell_state_before.observability.variables = ShellStateKnowledge::Complete;
+    }
+    for (name, value) in variables {
+        request.shell_state_before = request
+            .shell_state_before
+            .with_exact_scalar_variable(*name, *value, false);
+    }
     request
 }
 
-fn check_with_frame(command: &str, variables: &[(&str, &str)]) -> CheckResponse {
+fn check_with_variables(command: &str, variables: &[(&str, &str)]) -> CheckResponse {
     ShellQueryCore::new().check(observed_request(request(command), variables))
 }
 
@@ -50,7 +40,7 @@ fn check(command: &str, pwd: Option<&str>, ifs: Option<&str>) -> CheckResponse {
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?)))
         .collect();
-    check_with_frame(command, &variables)
+    check_with_variables(command, &variables)
 }
 
 fn observed_records(result: &CheckResponse) -> Vec<Vec<u8>> {
@@ -208,7 +198,7 @@ fn visible_directory_changes_invalidate_old_pwd_and_oldpwd_spellings() {
     for name in ["PWD", "OLDPWD"] {
         for prefix in ["cd /bench;", "change() { cd /bench; }; change;"] {
             let raw = format!(r#"{prefix} find "${name}" -maxdepth 0"#);
-            let response = check_with_frame(&raw, &[(name, "/bench/workspace/stale")]);
+            let response = check_with_variables(&raw, &[(name, "/bench/workspace/stale")]);
             assert!(
                 has_ownership_gap(&response),
                 "{raw}: {:?}",

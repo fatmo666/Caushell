@@ -77,16 +77,6 @@ impl<'a> ExecutionEnvironment<'a> {
             .map_or_else(|| self.bindings.environment_value(name), EnvironmentValueRef::Present)
     }
 
-    pub(crate) fn native_variant(&self, name: &str) -> Option<&str> {
-        match self.scope {
-            Scope::Inherited => self.bindings.native_variant(name),
-            Scope::Command(command) if command.prefix_assignments.is_empty() => {
-                self.bindings.native_variant(name)
-            }
-            _ => None,
-        }
-    }
-
     pub fn scalar(&self, name: &str) -> Result<Option<&str>, String> {
         match self.value(name) {
             EnvironmentValueRef::Absent => Ok(None),

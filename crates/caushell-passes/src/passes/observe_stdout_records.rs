@@ -143,13 +143,7 @@ pub(super) fn observe_outputs(
         let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
             continue;
         };
-        let native_variant = record
-            .command()
-            .filter(|command| command.prefix_assignments.is_empty())
-            .and_then(|command| command.command_name.as_deref())
-            .filter(|name| !record.bindings().profile_has_alias_shadow(name))
-            .and_then(|name| record.bindings().native_variant(name));
-        let Some(plan) = resolved.native_stdout_record_plan_with_variant(native_variant) else {
+        let Some(plan) = resolved.native_stdout_record_plan() else {
             continue;
         };
         let mut output = StdoutRecordsEvidence {

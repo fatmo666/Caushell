@@ -137,11 +137,6 @@ fn local_configuration_and_unknown_native_syntax_cannot_authorize_services() {
             "{command}: {:?}",
             response.reasons
         );
-        for evidence in &response.decision_trace.evidence {
-            if let EvidenceKind::ResourceAuthorization(proof) = &evidence.kind {
-                assert!(!proof.authorized, "{command}: {proof:#?}");
-            }
-        }
     }
 }
 

@@ -158,7 +158,7 @@ pub(super) fn resolve(
                 load(exp, &mut config, p, &command.span, true)
             }
         }
-        _ => exp.error("APT_CONFIG presence/value is unknown in the owning execution frame"),
+        _ => exp.error("APT_CONFIG presence or value is unknown"),
     }
     // Phase names are captured before loading that phase. Earlier configuration
     // may redirect the next phase; CLI overrides do not hide already-loaded files.

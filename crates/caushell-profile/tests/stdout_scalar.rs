@@ -45,7 +45,7 @@ fn incompatible_or_unknown_declarations_are_rejected() {
 }
 
 #[test]
-fn native_variant_contracts_are_declarative_and_cannot_stand_alone() {
+fn removed_native_variant_profile_fields_are_rejected() {
     for source in [
         SOURCE.replace(
             "    stdout_scalar: absolute_path",

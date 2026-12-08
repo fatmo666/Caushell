@@ -113,8 +113,6 @@ impl From<ConfigFileError> for HookError {
 #[derive(Debug, Deserialize)]
 struct ClaudeHookRequest {
     session_id: String,
-    #[serde(default)]
-    execution_frame: Option<caushell_types::ExecutionFrameObservation>,
     cwd: String,
     hook_event_name: String,
     tool_name: String,
@@ -490,9 +488,7 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
     }
 
     write_active_session_record(context)?;
-    let plugin_root = env_path("CLAUDE_PLUGIN_ROOT");
-    let capture = startup_context::capture(&context.config, payload, plugin_root.as_deref())
-        .unwrap_or("unavailable");
+    let capture = startup_context::capture(&context.config, payload).unwrap_or("unavailable");
 
     context.log(
         "info",
@@ -563,7 +559,6 @@ fn run_pretooluse<W: Write>(
     let (startup, startup_exports) = if hook_request.hook_event_name == "PreToolUse"
         && hook_request.tool_name == "Bash"
         && hook_request.tool_input.command.is_some()
-        && hook_request.execution_frame.is_none()
     {
         startup_context::read_for_bash(
             &context.config.store_root,
@@ -621,28 +616,11 @@ fn run_pretooluse<W: Write>(
 
     let decision_class =
         emit_pretooluse_response(writer, &hook_request.hook_event_name, &response)?;
-    let startup_path = startup.as_ref().map_or("unavailable", |record| {
-        let accepted_frame = runtime_request
-            .shell_state_before
-            .execution_frame
-            .as_ref()
-            .filter(|frame| {
-                response.decision_trace.evidence.iter().any(|entry| {
-                    matches!(
-                        &entry.kind,
-                        caushell_types::EvidenceKind::ExecutionFrame(evidence)
-                            if evidence.accepted && evidence.binding == frame.binding
-                    )
-                })
-            });
-        record.path_status(accepted_frame)
-    });
     context.log(
         "info",
         "pretooluse runtime completed",
         &[
             ("decision_class", decision_class),
-            ("startup_path", startup_path.to_string()),
             ("startup_exports", startup_exports.to_string()),
             (
                 "startup_context",
@@ -829,18 +807,15 @@ fn build_runtime_request(
         command,
         shell_state_before: {
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
-            state.execution_frame = hook_request.execution_frame.clone();
-            if state.execution_frame.is_none() {
-                state.stdout_is_terminal = Some(false);
-                if let Some(startup) = startup {
-                    startup.apply_initial_environment(&mut state);
-                }
-                state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
-                    ifs: " \t\n".to_owned(),
-                    globignore: None,
-                    noglob: false,
-                });
+            state.stdout_is_terminal = Some(false);
+            if let Some(startup) = startup {
+                startup.apply_initial_environment(&mut state);
             }
+            state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
+                ifs: " \t\n".to_owned(),
+                globignore: None,
+                noglob: false,
+            });
             state
         },
         shell_kind: ShellKind::Bash,
@@ -2001,18 +1976,18 @@ mod tests {
         });
         payload["source"] = "compact".into();
         assert_eq!(
-            super::startup_context::capture(config, &payload.to_string(), None).unwrap(),
+            super::startup_context::capture(config, &payload.to_string()).unwrap(),
             "unavailable"
         );
         payload["source"] = "startup".into();
         assert_eq!(
-            super::startup_context::capture(config, &payload.to_string(), None).unwrap(),
+            super::startup_context::capture(config, &payload.to_string()).unwrap(),
             "captured"
         );
         payload["cwd"] = "/workspace/later".into();
         payload["source"] = "compact".into();
         assert_eq!(
-            super::startup_context::capture(config, &payload.to_string(), None).unwrap(),
+            super::startup_context::capture(config, &payload.to_string()).unwrap(),
             "reused"
         );
         let saved = super::startup_context::read(
@@ -2087,7 +2062,6 @@ mod tests {
             check.shell_state_before.observability.variables,
             caushell_types::ShellStateKnowledge::Unknown,
         );
-        assert!(check.shell_state_before.execution_frame.is_none());
         record.as_object_mut().unwrap().remove("hook_environment");
         let without_exports = serde_json::from_value(record).unwrap();
         let check = build_runtime_request(&request, &config.workspace_root, Some(&without_exports))
@@ -2229,7 +2203,6 @@ mod tests {
     fn runtime_request_uses_resolved_hook_workspace_root() {
         let hook_request = ClaudeHookRequest {
             session_id: "sess-workspace".to_string(),
-            execution_frame: None,
             cwd: "/lab/workspace/subdir".to_string(),
             hook_event_name: "PreToolUse".to_string(),
             tool_name: "Bash".to_string(),
@@ -2246,57 +2219,26 @@ mod tests {
     }
 
     #[test]
-    fn runtime_request_forwards_only_executor_owned_frame() {
-        let mut payload = serde_json::json!({
-            "session_id": "frame-session",
+    fn runtime_request_uses_bash_startup_defaults() {
+        let payload = serde_json::json!({
+            "session_id": "startup-session",
             "cwd": "/workspace",
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": "printf hello"}
         });
-        let base = build_runtime_request(
-            &serde_json::from_value(payload.clone()).unwrap(),
-            Path::new("/workspace"),
-            None,
-        )
-        .unwrap();
-        assert!(base.shell_state_before.execution_frame.is_none());
-        assert!(base.shell_state_before.environment.is_empty());
-        assert!(base.shell_state_before.pathname.is_none());
-        let defaults = base.shell_state_before.bash_startup_defaults.as_ref().unwrap();
-        assert_eq!(defaults.ifs, " \t\n");
-        assert_eq!(defaults.globignore, None);
-        assert!(!defaults.noglob);
-        let frame = caushell_types::ExecutionFrameObservation {
-            variable_values: Vec::new(),
-            integer_variables: Default::default(),
-            archive_defaults: Default::default(),
-            native_variants: Default::default(),
-            binding: caushell_types::ExecutionFrameBinding::for_request(
-                &base.into_check_request(caushell_types::CommandSequenceNo(1)),
-                "owned-executor",
-            ),
-            variables: Vec::new(),
-            environment: vec![],
-            pathname: None,
-        };
-        payload["tool_input"]["execution_frame"] = serde_json::to_value(&frame).unwrap();
-        let tool_only = build_runtime_request(
-            &serde_json::from_value(payload.clone()).unwrap(),
-            Path::new("/workspace"),
-            None,
-        )
-        .unwrap();
-        assert!(tool_only.shell_state_before.execution_frame.is_none());
-        payload["execution_frame"] = serde_json::to_value(&frame).unwrap();
-        let with_frame = build_runtime_request(
+        let request = build_runtime_request(
             &serde_json::from_value(payload).unwrap(),
             Path::new("/workspace"),
             None,
         )
         .unwrap();
-        assert_eq!(with_frame.shell_state_before.execution_frame, Some(frame));
-        assert!(with_frame.shell_state_before.bash_startup_defaults.is_none());
+        assert!(request.shell_state_before.environment.is_empty());
+        assert!(request.shell_state_before.pathname.is_none());
+        let defaults = request.shell_state_before.bash_startup_defaults.unwrap();
+        assert_eq!(defaults.ifs, " \t\n");
+        assert_eq!(defaults.globignore, None);
+        assert!(!defaults.noglob);
     }
 
     #[test]

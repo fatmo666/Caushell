@@ -9,7 +9,7 @@ The `apt-get` profile declares the native APT configuration component through
   configuration and argv proof. Normal installation retains unknown package filesystem effects.
 - `update` retains deletion approval for native list cleanup. Source extraction remains incomplete.
 
-Startup configuration is loaded from the owning frame's named `APT_CONFIG` fact, the sorted
+Startup configuration is loaded from the observed `APT_CONFIG` setting, the sorted
 `Dir::Etc::Parts` directory, then `Dir::Etc::main`, followed by owned CLI overrides/configuration files.
 Configuration files have bounded reads, content hashes and namespace observations. Directory
 membership is checked again after loading. Nothing is read from the guard process's environment.
@@ -25,10 +25,6 @@ Complete configuration yields candidate output roots. Those roots still pass thr
 generic directory-tree namespace proof and ordinary workspace/path authorization. Symlinks,
 special entries, incomplete directory traversal, sibling mutation and outside-workspace writes
 cannot borrow permission from configuration facts. The component never creates a grant.
-
-The external owning-Bash observer in `integrations/execution-frame` collects the named input
-required by this profile. A hook without an owning-executor capture channel must leave it unknown.
-The observer is not installed into any already-running evaluation.
 
 Tests parse/check candidates without invoking APT, installing packages, executing hooks or
 calling a model. They cover native option ownership, configuration order, download/install

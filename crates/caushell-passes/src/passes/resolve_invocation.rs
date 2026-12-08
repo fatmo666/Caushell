@@ -8291,7 +8291,7 @@ fn expanded_static_xargs_children(
             &entry.command_ref,
         );
         if protected_records.is_none() && (needs_protected_records || requires_protected_operands(&child_candidate)) {
-            parent_bindings.forget_native_variants();
+            parent_bindings.invalidate_native_lookup();
         }
         let child_bindings =
             dispatch_child_session_bindings(&parent_bindings, &child_candidate, &command);
@@ -8313,16 +8313,6 @@ fn expanded_static_xargs_children(
                 &command,
                 &child_bindings,
                 entry.shell_kind,
-                // The launcher's own environment and initial argv must
-                // preserve the protected lookup and the first utility option.
-                matches!(config.dispatch_mode, XargsDispatchMode::AppendAll)
-                    && insertion_index.is_none()
-                    && entry.parsed_scope.commands.get(entry.command_ref.command_index)
-                        .is_some_and(|launcher| {
-                            launcher.command_name.as_deref() == Some("xargs")
-                                && !launcher.command_name_runtime_data
-                                && caushell_profile::non_path_prefix_assignments(launcher).next().is_none()
-                        }),
                 &mut resolved_child,
             );
         }
@@ -9532,20 +9522,6 @@ enum XargsDispatchMode {
     ReplaceToken { token: String },
     MaxArgs { max_args: usize },
     MaxLines { max_lines: usize },
-}
-
-pub(super) fn xargs_accepts_plain_path_lines(
-    resolved: &caushell_profile::ResolvedInvocationArtifact,
-) -> bool {
-    let config = xargs_static_expansion_config(resolved);
-    config.decoding_proved
-        && config.item_mode == XargsItemMode::WhitespaceSeparated
-        && config.eof_marker.is_none()
-        && config.insert_batch_token.is_none()
-        && matches!(
-            config.dispatch_mode,
-            XargsDispatchMode::AppendAll | XargsDispatchMode::MaxArgs { .. }
-        )
 }
 
 fn xargs_static_expansion_config(

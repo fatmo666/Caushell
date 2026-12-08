@@ -455,96 +455,6 @@ pub(crate) fn bind_info_zip_listing<'a>(
     Some((selection, bound))
 }
 
-/// Nonmutating modes selected by an exact first native option word.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GnuGzipReadMode {
-    List,
-    Test,
-    DecompressToStdout,
-}
-
-impl GnuGzipReadMode {
-    /// The symbolic inspection dispatch can bound the effects of each child.
-    /// Streamed decompression through a dispatcher still uses its existing
-    /// input-record and output-stream checks.
-    pub fn is_inspection(self) -> bool {
-        matches!(self, Self::List | Self::Test)
-    }
-
-    /// Recover just argv ownership for the selected nonmutating form.
-    pub fn owns_argv_gap(self, bound: &crate::BoundInvocation) -> bool {
-        let known_form = match self {
-            Self::List => matches!(
-                bound.form_id.as_str(),
-                "inspect_files" | "inspect_stdin" | "list_files" | "list_stdin"
-            ),
-            Self::Test => matches!(bound.form_id.as_str(), "test_files" | "test_stdin"),
-            Self::DecompressToStdout => matches!(
-                bound.form_id.as_str(),
-                "decompress_stdout_files" | "decompress_stdout_stdin"
-            ),
-        };
-        known_form && has_only_argument_ownership_gap(bound)
-    }
-}
-
-/// Modern GNU gzip parses its environment options separately. A first option
-/// word containing only reviewed flag-only switches cannot lose its output or
-/// inspection mode to a subsequent operand. The gunzip wrapper must also be
-/// certified to forward argv to the protected gzip lookup in this environment.
-pub fn gnu_gzip_read_mode(
-    profile: &CommandProfile,
-    flag: &crate::ProjectedArg,
-    environment: &crate::ExecutionEnvironment<'_>,
-) -> Option<GnuGzipReadMode> {
-    use GnuGzipReadMode::*;
-    let attested = environment.native_variant("gzip") == Some("gnu_modern");
-    let wrapper = match profile.primary_name() {
-        "gzip" if attested => false,
-        "gunzip" if attested && environment.native_variant("gunzip") == Some("gnu_gzip_wrapper") => true,
-        _ => return None,
-    };
-    if profile.trust.source != crate::ProfileSourceKind::BuiltIn
-        || !native_controls_are_direct(profile)
-        || profile.environment_inputs.iter().any(|input| {
-            input.environment.name != "GZIP"
-                || input.semantic != crate::SemanticType::PlainValue
-                || input.structured_projection.is_some()
-        })
-        || profile.native_variable_writes.is_some()
-        || profile.modifiers.iter().any(|modifier| {
-            modifier.effects.iter().any(|effect| {
-                !native_effect_contract_allows_effect(NativeArgvEffectEnvelope::ContentRead, effect)
-            })
-        })
-        || flag.implicit_input_source.is_some()
-    {
-        return None;
-    }
-
-    let structure = crate::argument_structure(flag);
-    let word = structure.exact_value()?;
-    match word {
-        "--list" => return Some(List),
-        "--test" => return Some(Test),
-        "--stdout" | "--to-stdout" if wrapper => return Some(DecompressToStdout),
-        _ => {}
-    }
-    let flags = word.strip_prefix('-')?.as_bytes();
-    if !flags.iter().all(|flag| b"cdlqtv".contains(flag)) {
-        return None;
-    }
-    if flags.contains(&b'l') {
-        Some(List)
-    } else if flags.contains(&b't') {
-        Some(Test)
-    } else if flags.contains(&b'c') && (wrapper || flags.contains(&b'd')) {
-        Some(DecompressToStdout)
-    } else {
-        None
-    }
-}
-
 /// GNU date consumes a required operand after the leading query flag. If the
 /// operand vanishes, getopt either consumes the next field or reports an error.
 /// After choosing a date string, the native parser rejects all clock-setting
@@ -1274,7 +1184,6 @@ fn discard_output_shape(bound: &mut crate::BoundInvocation) {
     bound.stdout_growth = None;
     bound.stdout_scalar = None;
     bound.stdout_scalar_inputs.clear();
-    bound.stdout_scalar_native_variant = None;
     bound.stdout_scalar_complete = false;
     bound.stdout_growth_complete = false;
 }
@@ -1344,23 +1253,15 @@ pub(crate) fn symbolic_shell_argv_prefix(
 pub(crate) fn close_symbolic_shell_argv(
     profile: &CommandProfile,
     materialized: &crate::MaterializedProjectedInvocation,
-    gzip_read_mode: Option<GnuGzipReadMode>,
     bound: &mut crate::BoundInvocation,
 ) {
     use crate::*;
-    let (contract, start) = if let Some(prefix) = symbolic_shell_argv_prefix(profile, materialized) {
-        (profile.native_argv_effect_envelope.unwrap(), prefix.args.len())
-    } else if let [flag, tail] = materialized.invocation.args.as_slice()
-        && materialized.invocation.shell_kind == caushell_types::ShellKind::Bash
-        && !materialized.shell_expansion_unresolved
-        && !flag.runtime_data
-        && !tail.runtime_data
-        && tail.implicit_input_source.is_none()
-        && tail.runtime_argument_domain.is_none()
-        && argument_structure(tail).exact_value().is_none()
-        && gzip_read_mode.is_some_and(|mode| mode.owns_argv_gap(bound))
+    let (contract, start) = if let Some(prefix) = symbolic_shell_argv_prefix(profile, materialized)
     {
-        (NativeArgvEffectEnvelope::ContentRead, 1)
+        (
+            profile.native_argv_effect_envelope.unwrap(),
+            prefix.args.len(),
+        )
     } else {
         return;
     };

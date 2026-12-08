@@ -3086,12 +3086,12 @@ implicit_config_files:
       - {kind: account_home, suffix: .toolrc}
 ```
 
-Environment-directory sources use the execution frame's exported environment
+Environment-directory sources use the observed exported environment
 and command-prefix assignments. Empty or unset directory values are skipped.
 `unless_environment_set` suppresses a source when the named environment input
 is present, including an empty value. Account-home sources use the supplied
 account-home fact, not an unexported Shell `HOME` override. Relative directories
-use the execution frame's possible working directories.
+use the command's possible working directories.
 
 The disable matcher applies only to a proven first argv field. Exact words can
 opt into ASCII case-insensitive matching; prefixes remain case-sensitive.
@@ -3258,7 +3258,7 @@ policy default or executable-name exception is introduced.
 
 ### Git execution context evidence
 
-Git's native configuration contract declares named exported-environment dependencies to the owning execution-frame collector. Empty unknown state is not observed absence; the guard never borrows its own environment. Count-indexed exports use a bounded `environment_series` requirement; Rust collectors capture only the selected KEY/VALUE names. Collectors that do not implement a dependent capture retain unknown pair values and require approval. Native `--config-env` references outside an observed frame likewise remain unknown.
+Git's native configuration uses observed exported variables. An unknown value is distinct from a confirmed absence. Count-indexed settings require the corresponding observed key and value. Missing pairs and unresolved `--config-env` references require approval.
 
 The Claude Code plugin records Git's default system configuration path at SessionStart. Analysis reads the selected configuration for the current command and honors an explicit `GIT_CONFIG_SYSTEM` override.
 

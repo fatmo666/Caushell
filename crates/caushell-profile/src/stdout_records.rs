@@ -41,8 +41,11 @@ pub fn find_grep_nul_paths(
     grep_argv.command_name = Some("grep".into());
     grep_argv.args = invocation.args.get(callback.command_index + 1..callback.end_index)?.to_vec();
     let selection = crate::bind::select_invocation_with_option_scope(
-        grep, &grep_argv, None, OptionScopePolicy::PermutedOptions,
-    ).ok()?;
+        grep,
+        &grep_argv,
+        OptionScopePolicy::PermutedOptions,
+    )
+    .ok()?;
     let options = selection.option_scope?;
     let Some([pattern, path]) = options.positionals.as_deref() else { return None };
     if options.ownership_unresolved || options.terminator.is_some()
@@ -72,7 +75,7 @@ pub fn find_grep_nul_paths(
     if find_argv.iter().any(|word| matches!(word.as_str(), "-H" | "-L" | "-follow")) {
         return None;
     }
-    let parsed = crate::native_find_expression::parse(&find_argv, false).ok()?;
+    let parsed = crate::native_find_expression::parse(&find_argv).ok()?;
     if parsed.expression.record_encoding() != StreamRecordEncoding::Nul
         || parsed.expression.follows_symlinks()
         || parsed.roots.len() > MAX_RECORD_ROOTS

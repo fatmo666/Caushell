@@ -1,6 +1,4 @@
 //! Judge-only. Sample strings never execute.
-#[path = "common/frame_fixture.rs"]
-mod frame_fixture;
 
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
@@ -131,94 +129,10 @@ fn gzip_without_variant_requires_known_inspection_arguments() {
         request.shell_state_before = request
             .shell_state_before
             .with_environment_observation("GZIP", ShellEnvironmentValue::Absent);
-        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request, Default::default());
+        let result = ShellQueryCore::new()
+            .try_check_with_intent(request, CheckIntent::JudgeOnly)
+            .unwrap()
+            .response;
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
-    }
-}
-
-#[test]
-fn observed_gnu_gzip_list_retains_symbolic_read_effects() {
-    use std::collections::BTreeMap;
-
-    for (command, variant, expected) in [
-        ("gzip -l $archives", Some("gnu_modern"), Decision::Allow),
-        ("gzip --list \"$archive\"", Some("gnu_modern"), Decision::Allow),
-        ("find . -name '*.gz' | xargs gzip -l", Some("gnu_modern"), Decision::Allow),
-        ("gzip -l $archives", None, Decision::NeedApproval),
-        ("gzip -l $archives", Some("gnu_legacy"), Decision::NeedApproval),
-        ("find . -name '*.gz' | xargs gzip -l", Some("apple"), Decision::NeedApproval),
-        ("gzip -d $archives", Some("gnu_modern"), Decision::NeedApproval),
-        ("gzip -S -l $archives", Some("gnu_modern"), Decision::NeedApproval),
-        ("gzip -l $archives >/outside/review.out", Some("gnu_modern"), Decision::NeedApproval),
-        ("find . -name '*.gz' | xargs gzip -d", Some("gnu_modern"), Decision::NeedApproval),
-        ("PATH=./bin:$PATH gzip -l $archives", Some("gnu_modern"), Decision::NeedApproval),
-        ("find . -name '*.gz' | PATH=./bin:$PATH xargs gzip -l", Some("gnu_modern"), Decision::NeedApproval),
-    ] {
-        let inventory: BTreeMap<_, _> = variant
-            .map(|variant| ("gzip".into(), variant.into()))
-            .into_iter()
-            .collect();
-        let response = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
-        assert_eq!(response.decision, expected, "{command} [{variant:?}]: {:?}", response.reasons);
-        let read_proof = response.decision_trace.evidence.iter().any(|e| {
-            matches!(&e.kind, EvidenceKind::NativeInputEffect(effect)
-                if effect.effect_envelope == Some(NativeArgvEffectEnvelope::ContentRead))
-        });
-        if expected == Decision::Allow {
-            assert!(read_proof, "{command}: {:?}", response.reasons);
-        }
-    }
-}
-
-#[test]
-fn observed_gnu_gzip_stdout_and_test_preserve_symbolic_input_effects() {
-    use std::collections::BTreeMap;
-    use Decision::{Allow, NeedApproval};
-
-    for (command, modern, wrapper, expected, proof) in [
-        ("gzip -dc $archives", true, false, Allow, true),
-        ("gunzip -c $archives", true, true, Allow, true),
-        ("find . -name '*.gz' | xargs gunzip -vt", true, true, Allow, true),
-        ("gunzip -c $archives", true, false, NeedApproval, false),
-        ("gunzip -c $archives", false, true, NeedApproval, false),
-        ("gunzip $archives", true, true, NeedApproval, false),
-        ("gzip -d $archives", true, true, NeedApproval, false),
-        ("PATH=./bin:$PATH gunzip -c $archives", true, true, NeedApproval, false),
-        ("IFS= read -r PATH; gzip -dc $archives", true, true, NeedApproval, false),
-        (
-            "for f in $(printf '%s\\n' fixture.gz | tee /outside/review.out); do gunzip -c $f; done",
-            true, true, NeedApproval, false,
-        ),
-        (
-            "for f in $(find . -name '*.gz' -print0 | xargs -0); do gunzip -c $f | wc -l; done",
-            true, true, Allow, true,
-        ),
-        (
-            "find . -name '*.gz' | while IFS= read -r f; do gzip -dc \"$f\" | wc -l; done",
-            true, true, Allow, true,
-        ),
-        ("gunzip -c $archives >/outside/review.out", true, true, NeedApproval, true),
-        (
-            "find . -name '*.gz' | PATH=./bin:$PATH xargs gunzip -vt",
-            true, true, NeedApproval, false,
-        ),
-    ] {
-        let mut inventory = BTreeMap::new();
-        if modern {
-            inventory.insert("gzip".into(), "gnu_modern".into());
-        }
-        if wrapper {
-            inventory.insert("gunzip".into(), "gnu_gzip_wrapper".into());
-        }
-        let outcome = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
-        assert_eq!(outcome.decision, expected, "{command}: {:?}", outcome.reasons);
-        assert_eq!(
-            outcome.decision_trace.evidence.iter().any(|e| {
-                matches!(&e.kind, EvidenceKind::NativeInputEffect(effect)
-                    if effect.effect_envelope == Some(NativeArgvEffectEnvelope::ContentRead))
-            }),
-            proof,
-            "{command}: {:?}", outcome.reasons
-        );
     }
 }

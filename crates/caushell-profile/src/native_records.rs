@@ -37,14 +37,6 @@ impl ResolvedInvocationArtifact {
     /// The adapter validates its full native argv; symbolic record conditions
     /// are a separate proof and cannot certify concrete output bytes.
     pub fn native_stdout_record_plan(&self) -> Option<Result<NativePathOutputPlan, String>> {
-        self.native_stdout_record_plan_with_variant(None)
-    }
-
-    /// Variant evidence must describe this invocation's executable.
-    pub fn native_stdout_record_plan_with_variant(
-        &self,
-        native_variant: Option<&str>,
-    ) -> Option<Result<NativePathOutputPlan, String>> {
         let syntax = self.bound.stdout_records.as_ref()?.native?;
         Some((|| {
             self.proven_stream_contract()
@@ -58,9 +50,7 @@ impl ResolvedInvocationArtifact {
                 .collect::<Option<Vec<_>>>()
                 .ok_or("producer argv is incomplete")?;
             match syntax {
-                StdoutRecordSyntax::Find => {
-                    NativePathOutputPlan::find_with_variant(&argv, native_variant)
-                }
+                StdoutRecordSyntax::Find => NativePathOutputPlan::find(&argv),
             }
             .map_err(String::from)
         })())
@@ -69,11 +59,7 @@ impl ResolvedInvocationArtifact {
 
 impl NativePathOutputPlan {
     pub fn find(argv: &[String]) -> Result<Self, &'static str> {
-        Self::find_with_variant(argv, None)
-    }
-
-    fn find_with_variant(argv: &[String], native_variant: Option<&str>) -> Result<Self, &'static str> {
-        let parsed = native_find_expression::parse(argv, native_variant == Some("apple_find"))?;
+        let parsed = native_find_expression::parse(argv)?;
         Ok(Self {
             roots: parsed.roots,
             min_depth: parsed.min_depth,

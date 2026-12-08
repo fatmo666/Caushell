@@ -1,6 +1,4 @@
 //! Static checks for getconf integer-limit queries.
-#[path = "common/frame_fixture.rs"]
-mod frame_fixture;
 
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
@@ -164,20 +162,5 @@ fn malformed_or_dynamic_enumeration_stays_unresolved() {
             "{command}: {:?}",
             result.decision_trace.execution_semantics
         );
-    }
-}
-
-#[test]
-fn query_decisions_are_independent_of_variant_metadata() {
-    for (command, expected) in [
-        ("getconf LONG_BIT", Decision::Allow),
-        ("getconf WORD_BIT", Decision::Allow),
-        ("getconf -a", Decision::Allow),
-        ("getconf -a | wc -l", Decision::Allow),
-        ("getconf -a ./fixture", Decision::NeedApproval),
-    ] {
-        let inventory = [("getconf".into(), "debian_getconf_2_36_deb12u14".into())].into();
-        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
-        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
 }

@@ -253,77 +253,21 @@ fn device_constraint_emits_the_boundary_and_uses_each_starting_point() {
 }
 
 #[test]
-fn leading_x_requires_a_current_apple_find_variant() {
-    let forms = [
-        (
-            "find -x . -print0 | wc -c",
-            Some("apple_find"),
-            Some(vec![".", "./cross", "./same"]),
-        ),
-        (
-            "find -P -x . ./cross -print0 | wc -c",
-            Some("apple_find"),
-            Some(vec![".", "./cross", "./cross", "./cross/other", "./same"]),
-        ),
-        ("find -x . -print0 | wc -c", None, None),
-        ("find -x . -print0 | wc -c", Some("gnu_findutils"), None),
-        (
-            "PATH=/elsewhere find -x . -print0 | wc -c",
-            Some("apple_find"),
-            None,
-        ),
-        ("find . -x -print0 | wc -c", Some("apple_find"), None),
-        ("find -x -print0 | wc -c", Some("apple_find"), None),
-        (
-            r#"find -x . -printf '%p\0' | wc -c"#,
-            Some("apple_find"),
-            None,
-        ),
-        ("find . -name -x -print0 | wc -c", None, Some(Vec::new())),
-    ];
-    for (command, variant, expected) in forms {
-        let mut request = dispatch_request(command);
-        if let Some(variant) = variant {
-            request.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-                binding: ExecutionFrameBinding::for_request(&request, "owner"),
-                environment: Vec::new(),
-                pathname: None,
-                variables: Vec::new(),
-                variable_values: Vec::new(),
-                integer_variables: Default::default(),
-                archive_defaults: Default::default(),
-                native_variants: [("find".into(), variant.into())].into(),
-            });
-        }
+fn leading_x_does_not_certify_find_output() {
+    for command in [
+        "find -x . -print0 | wc -c",
+        "find -P -x . ./cross -print0 | wc -c",
+        "find . -x -print0 | wc -c",
+    ] {
         let result = ShellQueryCore::new()
             .with_filesystem_view(Arc::new(MountFixture))
-            .check(request);
-        let evidence = result
-            .decision_trace
-            .evidence
-            .iter()
-            .find_map(|entry| {
-                if let EvidenceKind::StdoutRecords(records) = &entry.kind {
-                    Some(records)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| panic!("{command}: no find producer evidence"));
-        if let Some(expected) = expected {
-            assert!(evidence.complete, "{command}: {:?}", evidence.gap);
-            let mut names = evidence
-                .records
-                .iter()
-                .map(|entry| entry.path_spelling.as_str())
-                .collect::<Vec<_>>();
-            names.sort_unstable();
-            assert_eq!(names, expected, "{command}");
-        } else {
-            assert!(
-                !evidence.complete && evidence.records.is_empty(),
-                "{command}"
-            );
-        }
+            .check(dispatch_request(command));
+        assert!(
+            !result.decision_trace.evidence.iter().any(|entry| {
+                matches!(&entry.kind, EvidenceKind::StdoutRecords(records) if records.complete)
+            }),
+            "{command}: {:?}",
+            result.reasons
+        );
     }
 }

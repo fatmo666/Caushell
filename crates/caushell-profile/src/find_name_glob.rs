@@ -85,7 +85,7 @@ pub(crate) fn bind_find_name_globs<'a>(
 
     // Parse the layout with one field per glob. Additional fields cannot
     // be expression controls, and the shell evidence excludes zero fields.
-    let parsed = native_find_expression::parse(&words, false).ok()?;
+    let parsed = native_find_expression::parse(&words).ok()?;
     if parsed.roots != words[..1]
         || parsed.expression.follows_symlinks()
         || parsed.expression.record_encoding() != StreamRecordEncoding::Nul

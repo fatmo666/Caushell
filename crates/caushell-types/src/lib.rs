@@ -16,16 +16,8 @@ pub use file_content::{
     FileContentStatus,
 };
 mod execution;
-mod execution_frame;
-mod execution_frame_variable;
-pub use execution_frame_variable::{ExecutionFrameVariable, ExecutionFrameVariableValue};
 mod resource;
-pub use execution_frame::{
-    ExecutionFrameBinding, ExecutionFrameEvidence, ExecutionFrameObservation,
-    ExecutionFrameObserver, ExecutionFramePlan, ExecutionFramePlanRequest,
-    ExecutionFrameRequirements, IndexedEnvironmentRequirement, MAX_EXECUTION_FRAME_ENVIRONMENT_FIELDS,
-};
-pub use resource::{ResourceAuthorizationEvidence, ResourceTargetEvidence, StateResourceSelector};
+pub use resource::StateResourceSelector;
 mod finding;
 mod path;
 mod pathname_fields;

@@ -152,8 +152,6 @@ pub struct ShellStateSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdout_is_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_frame: Option<crate::ExecutionFrameObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_identity: Option<crate::ExecutionFilesystemIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathname: Option<ShellPathnameSnapshot>,
@@ -279,7 +277,6 @@ impl ShellStateSnapshot {
         Self {
             cwd: cwd.into(),
             stdout_is_terminal: None,
-            execution_frame: None,
             filesystem_identity: None,
             pathname: None,
             bash_startup_defaults: None,
@@ -516,7 +513,6 @@ mod tests {
         let snapshot = ShellStateSnapshot {
             cwd: "/tmp/project".to_string(),
             stdout_is_terminal: None,
-            execution_frame: None,
             filesystem_identity: None,
             pathname: None,
             bash_startup_defaults: None,

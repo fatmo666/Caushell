@@ -49,9 +49,6 @@ pub struct ShellVariableFacts {
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionBindings {
-    native_variants: BTreeMap<String, String>,
-    // A request can explicitly invalidate its entry lookup even when it
-    // never received a per-executable native variant.
     native_lookup_invalidated: bool,
     pathname_options: Option<caushell_types::ShellPathnameSnapshot>,
     startup_noglob: Option<bool>,
@@ -113,7 +110,6 @@ impl PartialEq for SessionBindings {
             ($($field:ident),* $(,)?) => { true $(&& self.$field == other.$field)* };
         }
         same!(
-            native_variants,
             native_lookup_invalidated,
             pathname_options,
             startup_noglob,
@@ -290,8 +286,6 @@ impl SessionBindings {
             binding.complete_literal_members &= peer.complete_literal_members;
             binding.domain == peer.domain
         });
-        self.native_variants
-            .retain(|name, value| other.native_variants.get(name) == Some(value));
         if environment_differs {
             // A missing export is not a proved absence. Do not let a safe
             // environment on one path hide configuration on the other.
@@ -386,29 +380,16 @@ impl SessionBindings {
 
     pub fn forget_all_variable_facts(&mut self) {
         self.variable_facts.clear();
-        self.forget_native_variants();
+        self.invalidate_native_lookup();
     }
 
-    pub fn has_native_variants(&self) -> bool {
-        !self.native_variants.is_empty()
-    }
-    pub fn native_variant(&self, command: &str) -> Option<&str> {
-        self.native_variants.get(command).map(String::as_str)
-    }
-    pub fn forget_native_variants(&mut self) {
-        self.forget_native_observations();
+    pub fn invalidate_native_lookup(&mut self) {
         self.native_lookup_invalidated = true;
     }
 
-    pub fn forget_native_observations(&mut self) {
-        self.native_variants.clear();
-    }
-
     fn invalidate_environment_observations(&mut self, name: &str) {
-        if name == "PATH" {
-            self.forget_native_observations();
-        } else {
-            self.forget_native_variants();
+        if name != "PATH" {
+            self.invalidate_native_lookup();
         }
     }
 
@@ -516,7 +497,7 @@ impl SessionBindings {
     }
 
     pub fn forget_variable_presence(&mut self) {
-        self.forget_native_variants();
+        self.invalidate_native_lookup();
         self.variables_complete = false;
         let names = self
             .variable_presence
@@ -775,109 +756,6 @@ impl SessionBindings {
 
         for (name, value) in crate::environment_observations(shell_state) {
             bindings.child_environment.insert(name, value);
-        }
-        // These are partial scalar facts from the owning execution frame.
-        // Never infer export status or a child-program default from this view.
-        if let Some(frame) = &shell_state.execution_frame {
-            for variable in &frame.variables {
-                let name = &variable.name;
-                bindings.forget_variable_facts(name);
-                bindings.argument_domains.remove(name);
-                bindings.session_variables.remove(name);
-                bindings.inherited_environment.remove(name);
-                let (presence, value) = match &variable.value {
-                    caushell_types::ShellEnvironmentValue::Present { value } => (
-                        VariablePresence::Present,
-                        Some(SessionValue::exact_scalar(value)),
-                    ),
-                    caushell_types::ShellEnvironmentValue::Absent => {
-                        (VariablePresence::Absent, None)
-                    }
-                    caushell_types::ShellEnvironmentValue::Unknown => (
-                        VariablePresence::Unknown,
-                        Some(if frame.integer_variables.contains(name) {
-                            SessionValue::opaque_dynamic("integer scalar value is unobserved")
-                        } else {
-                            SessionValue::structured(
-                                caushell_types::StructuredShellValue::Unknown {
-                                    reason: "shell variable attributes are unobserved".into(),
-                                },
-                            )
-                        }),
-                    ),
-                };
-                bindings.variable_presence.insert(name.clone(), presence);
-                if let Some(value) = value {
-                    bindings.session_variables.insert(name.clone(), value);
-                }
-                if frame.integer_variables.contains(name) {
-                    bindings.set_variable_facts(
-                        name,
-                        ShellVariableFacts {
-                            integer_scalar: true,
-                            scalar_shape: Some(crate::StdoutScalarShape::ArithmeticText),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-            // Current typed facts replace only their own names. Unknown is an
-            // explicit invalidation, never a fallback to a historical value.
-            // Do not update child_environment or infer resource permissions.
-            for variable in &frame.variable_values {
-                use caushell_types::ExecutionFrameVariableValue as V;
-                let name = &variable.name;
-                bindings.forget_variable_facts(name);
-                bindings.argument_domains.remove(name);
-                bindings.session_variables.remove(name);
-                bindings.inherited_environment.remove(name);
-                let presence = match variable.value {
-                    V::Absent => VariablePresence::Absent,
-                    V::Unknown | V::Unsupported => VariablePresence::Unknown,
-                    _ => VariablePresence::Present,
-                };
-                bindings.variable_presence.insert(name.clone(), presence);
-                let value = if matches!(variable.value, V::Unknown)
-                    && frame.integer_variables.contains(name)
-                {
-                    Some(SessionValue::opaque_dynamic(
-                        "integer scalar value is unobserved",
-                    ))
-                } else {
-                    variable.value.session_value()
-                };
-                if let Some(value) = value {
-                    bindings.session_variables.insert(name.clone(), value);
-                }
-                let array_kind = match &variable.value {
-                    V::IndexedArray { .. } => Some(ShellArrayKind::Indexed),
-                    V::AssociativeArray { .. } => Some(ShellArrayKind::Associative),
-                    _ => None,
-                };
-                if let Some(array_kind) = array_kind {
-                    bindings.set_variable_facts(
-                        name,
-                        ShellVariableFacts {
-                            array_kind: Some(array_kind),
-                            ..Default::default()
-                        },
-                    );
-                }
-                if matches!(variable.value, V::Scalar { integer: true, .. })
-                    || matches!(variable.value, V::Unknown)
-                        && frame.integer_variables.contains(name)
-                {
-                    bindings.set_variable_facts(
-                        name,
-                        ShellVariableFacts {
-                            integer_scalar: true,
-                            scalar_shape: Some(crate::StdoutScalarShape::ArithmeticText),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-            bindings.native_variants = frame.native_variants.clone();
         }
         bindings.pathname_options = crate::pathname::snapshot(shell_state);
 
@@ -1270,9 +1148,6 @@ impl SessionBindings {
     }
 
     pub fn export(&mut self, name: &str) {
-        if name == "PATH" {
-            self.forget_native_observations();
-        }
         let value = self
             .get(name)
             .map(|binding| binding.value.clone())
@@ -1281,14 +1156,11 @@ impl SessionBindings {
     }
 
     pub fn unexport(&mut self, name: &str) {
-        if name == "PATH" {
-            self.forget_native_observations();
-        }
         self.child_environment.insert(name.into(), None);
     }
 
     pub fn forget_environment(&mut self) {
-        self.forget_native_variants();
+        self.invalidate_native_lookup();
         self.child_environment.clear();
         self.entry_environment = None;
         self.child_environment_complete = false;
@@ -1297,7 +1169,7 @@ impl SessionBindings {
     /// Enter a child process after a wrapper resets (or obscures) its env.
     /// Its old shell locals must not survive as facts for a nested shell.
     pub fn reset_child_environment(&mut self, complete: bool) {
-        self.forget_native_variants();
+        self.invalidate_native_lookup();
         self.argument_domains.clear();
         self.functions.clear();
         self.variable_presence.clear();
@@ -1356,7 +1228,7 @@ impl SessionBindings {
         self.variable_facts
             .retain(|name, _| exported_scalars.contains(name));
         // An executor observation binds the parent frame only.
-        self.forget_native_variants();
+        self.invalidate_native_lookup();
         self.pathname_options = None;
         self.startup_noglob = None;
         self.pathname_fields.clear();

@@ -4,25 +4,6 @@ use caushell_runner::{
     NestedPayloadResolution, RunnerContext,
 };
 
-pub(crate) fn endpoint_is_loopback(
-    ctx: &RunnerContext,
-    source: &caushell_graph::NodeId,
-    endpoint: Option<&str>,
-    kind: caushell_types::ProvenanceEndpointKind,
-) -> bool {
-    let Some(endpoint) = endpoint else {
-        return false;
-    };
-    if owner_namespace_is_proved(ctx, source)
-        && let Some(resolved) = ctx
-            .resource_authority()
-            .and_then(|s| s.resolve_target(endpoint))
-    {
-        return caushell_query::endpoint_has_loopback_scope(&resolved.endpoint, kind);
-    }
-    caushell_query::endpoint_has_loopback_scope(endpoint, kind)
-}
-
 pub(crate) fn owner_namespace_is_proved(
     ctx: &RunnerContext,
     source: &caushell_graph::NodeId,

@@ -170,93 +170,14 @@ so an existing denial is not replaced by script approval. Python bodies are not
 evaluated to derive child commands, stdout or completeness proofs. Interpreter
 Profiles still describe source inputs, dispatch and declared CLI effects.
 
-## Managed Resource Authorization
+## Network state operations
 
-State operations may select declared endpoints on the same execution unit.
-`resource: {kind: endpoint, usage: upload_target}` selects one endpoint role;
-`resource: {kind: request_endpoints}` selects logical fetch/upload targets.
-Targets remain network resources, not filesystem paths. Missing or incomplete
-bindings retain approval.
-Derived calls retain the owning namespace only through proved local execution
-edges. Native dispatch effects opt in with `resource_namespace: same_executor`;
-remote execution and undeclared namespace transfers retain approval.
-For completely parsed Shell script-file and stdin payloads, the synthetic
-payload container links back to its exact owning invocation. This preserves
-the local ownership chain; it does not issue a resource grant or remove any
-independent script, transport, or denial rule. Unresolved payloads do not supply
-this ownership proof.
-
-The embedding host installs a `ResourceAuthority` through
-`ShellQueryCore::set_resource_authority` or `CliRuntime::set_resource_authority`.
-`ManagedResourceRegistry::register` records a resource instance, execution owner,
-network namespace and exact endpoints. `grant` separately issues permission for
-an operation on that instance. Registration and loopback location grant no rights.
-Locator scopes support exact numeric HTTP(S) endpoints and an explicit
-`HttpOrigin` contract for an entire owned service. Origin registration names
-only the root locator; it is not inferred from a pending URL. Neither scope
-resolves hostnames, matches path prefixes or guesses encoded-path semantics.
-
-Before checking, the host calls `admit_check` for the exact execution-frame
-binding. Neither a Profile nor a tool-facing stdio/socket request can register a
-resource, grant permission or admit a frame. All selected targets must match a
-live instance and an operation grant. Resource references are authority-local;
-instance replacement cannot inherit a previous instance's permission.
-
-`serve-host-stdio` connects an owning executor over private inherited pipes.
-The host first creates its service, registers its instance and namespace, then
-separately grants operations under its policy. These messages are not available
-on `serve-stdio` or `serve-unix`. The host control descriptors must never be
-passed to a model or tool subprocess; the embedding host is the trusted principal.
-The host must isolate its control process from tools, including process-inspection
-interfaces. A matching user ID or network address is not host authentication.
-
-Named endpoints require a separate host-maintained route binding to a registered
-numeric service instance. The binding preserves scheme, port and path scope;
-it does not grant operations or perform DNS resolution. The owning executor pins
-the effective name resolution in its namespace until execution completes, and
-unbinds before changing that route. Binding removal, expiry and service retirement
-invalidate checked snapshots. A replacement instance inherits neither names nor
-permissions. Upload checks use the bound numeric destination for locality;
-nonlocal destinations, TLS-verification controls and script policies remain
-independent of a resource grant.
-
-Each proposed execution holds the resource snapshot until the host reports
-completion. `BeginExecution` requires the exact current checked binding and an
-Allow decision or matching single-call approval. Deny cannot be authorized.
-Resource changes are rejected while an execution is pending. The host executes
-the exact checked action after the begin acknowledgement, waits for it to finish,
-then sends `CompleteExecution`. Judge-only checks never start execution.
-EOF or protocol failure ends the authority; the host must stop its owned work
-and must not resume or recreate authorization from persisted check records.
-
-Registration, grant and admission handles revoke their records on drop and have
-bounded lifetimes. Checks acquire fresh authority snapshots; lifecycle changes
-during analysis invalidate positive proofs. A host executing an allowed request
-uses `with_current_snapshot` with the same binding and holds the lifecycle guard
-through execution and completion. Resource retirement must precede removal or
-replacement of the managed route. Persisted check evidence does not restore
-live authority after restart.
-
-`resource_unless_modifiers` and `resource_environment_absent` declare route
-prerequisites. Curl requires current proxy-environment observations; redirects,
-request-target/header overrides and alternate transports do not gain permission
-from the original endpoint. These declarations describe scope, not authorization.
-
-State operations with a declared direct HTTP route can use the ordinary
-loopback policy when all request endpoints are numeric loopback addresses,
-the owning execution scope is known, and redirects, alternate transports,
-proxy variables, and routing configuration cannot change the route. HTTP
-headers still constrain the separate managed-resource proof. Managed
-executor checks continue to require their own authorization, including
-when a configured authority has no valid snapshot or restored history
-does not establish the original executor mode.
-
-Resource authorization removes only the covered state-operation approval.
-Explicit policy denials, other guards and the non-Shell script approval floor
-remain independent. Single-call approval does not create a resource grant.
-Permissions cover an operation class at the registered endpoints; a `mutate`
-grant is not a POST-only contract. Policies requiring narrower method or body
-constraints retain approval until those constraints have a declared contract.
+Profiles select endpoint roles on the same execution unit. State mutations
+require approval unless a declared direct HTTP route proves numeric loopback
+scope for every request endpoint. That proof requires known proxy configuration,
+a local execution scope, and ownership of the request's routing options.
+Remote execution and unresolved dispatches retain approval. Explicit denials
+and independent effect checks still apply.
 
 ## Decision Assembly
 

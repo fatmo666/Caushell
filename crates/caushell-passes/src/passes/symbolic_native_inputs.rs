@@ -1,7 +1,7 @@
 //! Optional byte recovery must not replace a closed symbolic effect proof.
 use caushell_profile::{
     CommandProfile, Effect, ProfileRegistry, ResolveInvocationArtifactResult,
-    ResolvedInvocationArtifact, SessionBindings, bind_invocation, select_invocation,
+    ResolvedInvocationArtifact, bind_invocation, select_invocation,
 };
 use caushell_runner::{ExecutionUnitOriginKind, RunnerContext};
 use caushell_types::NativeInputEffectEvidence;
@@ -19,27 +19,14 @@ pub(super) fn effect_profile(profile: &CommandProfile, contract: caushell_types:
     caushell_profile::native_effect_contract_is_closed(profile, contract)
 }
 
-fn closed_effects(
-    profile: &CommandProfile,
-    resolved: &ResolvedInvocationArtifact,
-    bindings: &SessionBindings,
-) -> bool {
+fn closed_effects(profile: &CommandProfile, resolved: &ResolvedInvocationArtifact) -> bool {
     let contract = resolved
         .bound
         .native_argv_effect_envelope
         .or(profile.native_argv_effect_envelope)
         .unwrap_or(caushell_types::NativeArgvEffectEnvelope::ContentRead);
-    // Authorize only the proved inspection effects of this dispatched child.
-    let gzip_inspection = resolved.bound.native_argv_effect_envelope
-        == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
-        && resolved.bound.form_id.as_str() == "__native_argv_effect_envelope__"
-        && resolved.materialized_projection.invocation.args.first().is_some_and(|flag| {
-            caushell_profile::gnu_gzip_read_mode(
-                profile, flag, &caushell_profile::ExecutionEnvironment::inherited(bindings),
-            )
-                .is_some_and(caushell_profile::GnuGzipReadMode::is_inspection)
-        });
-    let info_zip_listing = resolved.bound.form_id.as_str() == "__info_zip_listing_effect_envelope__"
+    let info_zip_listing = resolved.bound.form_id.as_str()
+        == "__info_zip_listing_effect_envelope__"
         && resolved.bound.native_argv_effect_envelope
             == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
         && caushell_profile::is_info_zip_listing_profile(profile);
@@ -51,7 +38,7 @@ fn closed_effects(
                 caushell_profile::argument_structure(arg).exact_value().map(str::to_owned)
             }),
         );
-    if (!effect_profile(profile, contract) && !gzip_inspection && !info_zip_listing && !native_rejection)
+    if (!effect_profile(profile, contract) && !info_zip_listing && !native_rejection)
         || resolved.bound.operation_semantics_unresolved
         || !resolved.bound.residuals.is_empty()
         || resolved
@@ -157,7 +144,7 @@ pub(super) fn prove(
             return None;
         };
         let profile = registry.lookup(&resolved.normalized_command_name).profile?;
-        if !closed_effects(profile, resolved, &child.bindings) {
+        if !closed_effects(profile, resolved) {
             return None;
         }
     }

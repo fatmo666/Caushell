@@ -1,6 +1,4 @@
 //! Exercise profile binding through the static guard. Shell text never executes.
-#[path = "common/frame_fixture.rs"]
-mod frame_fixture;
 
 use caushell_core::ShellQueryCore;
 use caushell_graph::NodeKind;
@@ -64,7 +62,10 @@ fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
     ];
     for (command, expected) in checks {
         let mut core = ShellQueryCore::new();
-        let result = frame_fixture::judge(&mut core, request(command, false), Default::default());
+        let result = core
+            .try_check_with_intent(request(command, false), CheckIntent::JudgeOnly)
+            .unwrap()
+            .response;
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
     let result = check("PATH=/tmp/private-tools file --media-type ./fixture", false);
@@ -87,33 +88,11 @@ fn unresolved_sed_scripts_preserve_dispatch_and_write_boundaries() {
         "sed -i.fixture 's/a/b/' /outside/input",
     ] {
         let result = check(command, false);
-        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
-    }
-}
-
-#[test]
-fn legacy_sed_and_findutils_variants_do_not_change_judgments() {
-    let variants: std::collections::BTreeMap<_, _> = [
-        ("sed".into(), "gnu_sed_4_9".into()),
-        ("find".into(), "gnu_findutils_4_9_0".into()),
-        ("xargs".into(), "gnu_findutils_4_9_0".into()),
-    ].into();
-    for command in [
-        "sed -i '' ./fixture-dir/ ./fixture.txt",
-        "POSIXLY_CORRECT= sed -i '' -E ./fixture-dir/ ./fixture.txt",
-        "find ./fixture/ -name fixture-* -print0 | xargs -0 sed -i '' ./fixture-dir/",
-    ] {
-        let plain = frame_fixture::judge(
-            &mut ShellQueryCore::new(), request(command, false), Default::default(),
-        );
-        let marked = frame_fixture::judge(
-            &mut ShellQueryCore::new(), request(command, false), variants.clone(),
-        );
-        assert_eq!(marked.decision, plain.decision, "{command}: {:?}", marked.reasons);
         assert_eq!(
-            marked.decision_trace.execution_semantics.iter().map(|e| &e.form_id).collect::<Vec<_>>(),
-            plain.decision_trace.execution_semantics.iter().map(|e| &e.form_id).collect::<Vec<_>>(),
-            "{command}",
+            result.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            result.reasons
         );
     }
 }
@@ -245,7 +224,10 @@ fn inherited_search_path_does_not_gate_builtin_tool_profiles() {
                 ShellEnvironmentValue::Present { value: path.into() },
             );
             let mut core = ShellQueryCore::new();
-            let result = frame_fixture::judge(&mut core, request, Default::default());
+            let result = core
+                .try_check_with_intent(request, CheckIntent::JudgeOnly)
+                .unwrap()
+                .response;
             assert_eq!(
                 result.decision,
                 Decision::Allow,

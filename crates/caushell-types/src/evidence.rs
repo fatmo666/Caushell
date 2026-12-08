@@ -500,8 +500,12 @@ pub enum EvidenceKind {
     #[doc(hidden)]
     #[serde(rename = "module_contract")]
     LegacyModuleContract(BTreeMap<String, serde_json::Value>),
-    ResourceAuthorization(crate::ResourceAuthorizationEvidence),
-    ExecutionFrame(crate::ExecutionFrameEvidence),
+    #[doc(hidden)]
+    #[serde(rename = "resource_authorization")]
+    LegacyResourceAuthorization(BTreeMap<String, serde_json::Value>),
+    #[doc(hidden)]
+    #[serde(rename = "execution_frame")]
+    LegacyExecutionFrame(BTreeMap<String, serde_json::Value>),
     NonShellScriptExecution(NonShellScriptExecutionEvidence),
     StdoutRecords(crate::StdoutRecordsEvidence),
     NativeInputDecode(crate::NativeInputDecodeEvidence),
@@ -1815,5 +1819,15 @@ mod tests {
                 }
             )
         );
+    }
+    #[test]
+    fn historical_host_evidence_round_trips_as_a_record() {
+        for original in [
+            serde_json::json!({"kind": "execution_frame", "accepted": true, "binding": {"protocol": 1}}),
+            serde_json::json!({"kind": "resource_authorization", "authorized": true, "targets": []}),
+        ] {
+            let evidence: EvidenceKind = serde_json::from_value(original.clone()).unwrap();
+            assert_eq!(serde_json::to_value(evidence).unwrap(), original);
+        }
     }
 }

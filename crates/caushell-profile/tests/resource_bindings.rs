@@ -1,6 +1,4 @@
-use caushell_profile::{
-    ProfileRegistry, execution_frame_requirements, load_command_profile_from_str,
-};
+use caushell_profile::load_command_profile_from_str;
 
 fn profile(resource: &str, extra: &str) -> String {
     format!(
@@ -29,8 +27,10 @@ fn resource_binding_is_a_declaration_not_an_authorization() {
         "resource_environment_absent: [TRANSFER_PROXY]",
     ))
     .unwrap();
-    let requirements = execution_frame_requirements([&p]);
-    assert!(requirements.environment_names.contains("TRANSFER_PROXY"));
+    assert_eq!(
+        p.forms[0].effects[1].resource_environment_absent,
+        ["TRANSFER_PROXY"]
+    );
     assert!(
         p.forms[0].effects[1]
             .state_operation
@@ -57,21 +57,5 @@ fn resource_binding_is_a_declaration_not_an_authorization() {
         "{kind: endpoint, usage: upload_target, trusted: true}",
     ] {
         assert!(load_command_profile_from_str(&profile(selector, "")).is_err());
-    }
-}
-
-#[test]
-fn builtin_resource_route_inputs_are_part_of_the_executor_plan() {
-    let registry = ProfileRegistry::built_in().unwrap();
-    let requirements = execution_frame_requirements(registry.profiles());
-    for name in [
-        "http_proxy",
-        "HTTP_PROXY",
-        "https_proxy",
-        "HTTPS_PROXY",
-        "all_proxy",
-        "ALL_PROXY",
-    ] {
-        assert!(requirements.environment_names.contains(name));
     }
 }

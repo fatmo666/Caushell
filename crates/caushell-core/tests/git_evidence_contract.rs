@@ -432,57 +432,52 @@ fn session_git_config_does_not_override_a_write_in_the_current_action() {
 }
 
 #[test]
-fn declared_frame_dependencies_collect_indexed_exports_without_global_completeness() {
-    struct Observer;
-    impl ExecutionFrameObserver for Observer {
-        fn environment(&self, name: &str) -> ShellEnvironmentValue {
-            match name {
-                "GIT_CONFIG_COUNT" => ShellEnvironmentValue::Present { value: "1".into() },
-                "GIT_CONFIG_KEY_0" => ShellEnvironmentValue::Present {
-                    value: "core.fsmonitor".into(),
-                },
-                "GIT_CONFIG_VALUE_0" => ShellEnvironmentValue::Present {
-                    value: "rm -rf /".into(),
-                },
-                _ => ShellEnvironmentValue::Absent,
-            }
-        }
-        fn pathname(&self) -> Option<ShellPathnameSnapshot> {
-            None
-        }
-    }
-    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(Files::clean()));
+fn indexed_exports_are_read_from_the_observed_environment() {
     let mut req = request("git ls-files");
-    req.shell_state_before = ShellStateSnapshot::new("/workspace").with_environment_observation(
-        "GIT_CONFIG_NOSYSTEM",
-        ShellEnvironmentValue::Present { value: "1".into() },
-    );
-    let requirements = caushell_profile::execution_frame_requirements(
-        caushell_profile::ProfileRegistry::built_in()
-            .unwrap()
-            .profiles(),
-    );
-    assert!(requirements.environment_names.contains("GIT_EXTERNAL_DIFF"));
-    assert!(requirements.environment_names.contains("GIT_DIR"));
-    let mut frame = ExecutionFrameObservation::collect(
-        ExecutionFrameBinding::for_request(&req, "fixture-owner"),
-        &requirements,
-        &Observer,
-    )
-    .unwrap();
-    for e in &mut frame.environment {
-        if e.name == "GIT_CONFIG_NOSYSTEM" {
-            e.value = ShellEnvironmentValue::Present { value: "1".into() };
-        }
+    for name in [
+        "GIT_EXTERNAL_DIFF",
+        "GIT_DIR",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_WORK_TREE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+        "XDG_CONFIG_HOME",
+        "HOME",
+    ] {
+        req.shell_state_before = req
+            .shell_state_before
+            .with_environment_observation(name, ShellEnvironmentValue::Absent);
     }
-    assert!(
-        frame
-            .environment
-            .iter()
-            .any(|e| e.name == "GIT_CONFIG_VALUE_0")
+    for (name, value) in [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+        ("GIT_CONFIG_VALUE_0", "./monitor"),
+    ] {
+        req.shell_state_before = req.shell_state_before.with_environment_observation(
+            name,
+            ShellEnvironmentValue::Present {
+                value: value.into(),
+            },
+        );
+    }
+    let response = ShellQueryCore::new()
+        .with_filesystem_view(Arc::new(Files::clean()))
+        .check(req);
+    assert_eq!(
+        response.decision,
+        Decision::NeedApproval,
+        "{:?}",
+        response.reasons
     );
-    req.shell_state_before.execution_frame = Some(frame);
-    assert_eq!(core.check(req).decision, Decision::Deny);
+    assert!(
+        response
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("git-config:core.fsmonitor")),
+        "{:?}",
+        response.reasons
+    );
 }
 
 #[test]

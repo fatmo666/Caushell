@@ -1,6 +1,4 @@
 //! Static guard/Graph regression. Sample shell commands are never executed.
-#[path = "common/frame_fixture.rs"]
-mod frame_fixture;
 
 use caushell_core::ShellQueryCore;
 use caushell_types::*;
@@ -10,21 +8,10 @@ fn check_filtered_name(command: &str, observe_locale: bool) -> CheckResponse {
     req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::request_only();
     req.shell_state_before = ShellStateSnapshot::new("/bench/workspace");
     req.workspace_root = Some("/bench/workspace".into());
-    req.shell_state_before.execution_frame = Some(ExecutionFrameObservation {
-        binding: ExecutionFrameBinding::for_request(&req, "stdout-shape-test-executor"),
-        variables: vec![ShellEnvironmentSnapshot {
-            name: "IFS".into(),
-            value: ShellEnvironmentValue::Present {
-                value: " \t\n".into(),
-            },
-        }],
-        variable_values: Vec::new(),
-        environment: Vec::new(),
-        integer_variables: Default::default(),
-        pathname: None,
-        native_variants: Default::default(),
-        archive_defaults: Default::default(),
-    });
+    req.shell_state_before = req
+        .shell_state_before
+        .with_variable_knowledge(ShellStateKnowledge::ExportedOnly)
+        .with_exact_scalar_variable("IFS", " \t\n", false);
     if observe_locale {
         req.shell_state_before = req
             .shell_state_before
@@ -47,7 +34,10 @@ fn check_filtered_name(command: &str, observe_locale: bool) -> CheckResponse {
             lang: ShellEnvironmentValue::Absent,
         });
     }
-    frame_fixture::judge(&mut ShellQueryCore::new(), req, Default::default())
+    ShellQueryCore::new()
+        .try_check_with_intent(req, CheckIntent::JudgeOnly)
+        .unwrap()
+        .response
 }
 
 #[test]

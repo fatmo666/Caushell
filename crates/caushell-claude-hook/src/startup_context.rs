@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, ffi::OsString};
 
 use super::*;
 use caushell_types::{
-    ExecutionFrameObservation, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot,
-    ShellValueSnapshot, ShellVariableSnapshot,
+    ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot, ShellValueSnapshot,
+    ShellVariableSnapshot,
 };
 
 const DIRECTORY: &str = "claude-session-start";
@@ -26,8 +26,7 @@ struct SessionStartInput {
     source: String,
 }
 
-/// Observations made by the startup hook. The Bash tool's execution frame has
-/// its own provenance and is never populated from this record.
+/// Initial environment observed by the Claude Code startup hook.
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct StartupContext {
     schema: u8,
@@ -39,7 +38,6 @@ pub(crate) struct StartupContext {
     os: String,
     arch: String,
     pub(crate) os_home: Option<String>,
-    hook_path: ShellEnvironmentValue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_environment: Option<BTreeMap<String, ShellEnvironmentValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,10 +46,6 @@ pub(crate) struct StartupContext {
     bash_startup_exports: Option<BashStartupExports>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git_system_config: Option<String>,
-    /// Contains the known contribution of this plugin. Claude's startup hook
-    /// does not expose the other plugin directories or later shell setup.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bash_path_candidate: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -115,26 +109,6 @@ impl StartupContext {
                 name: name.into(),
                 value: ShellEnvironmentValue::Unknown,
             });
-        }
-    }
-
-    /// Compare with the current executor observation, after the runtime has
-    /// accepted its binding. Never infer a subsequent request's PATH from it.
-    pub(crate) fn path_status(&self, frame: Option<&ExecutionFrameObservation>) -> &'static str {
-        let Some(candidate) = self.bash_path_candidate.as_deref() else {
-            return "unavailable";
-        };
-        match frame
-            .and_then(|frame| frame.environment.iter().find(|entry| entry.name == "PATH"))
-            .map(|entry| &entry.value)
-        {
-            Some(ShellEnvironmentValue::Present { value }) if value == candidate => {
-                "matches_executor"
-            }
-            Some(ShellEnvironmentValue::Present { .. } | ShellEnvironmentValue::Absent) => {
-                "differs_from_executor"
-            }
-            Some(ShellEnvironmentValue::Unknown) | None => "unverified",
         }
     }
 }
@@ -222,27 +196,6 @@ fn read_startup_exports(
     Some(exports)
 }
 
-fn bash_path_candidate(
-    hook_path: &ShellEnvironmentValue,
-    plugin_root: Option<&Path>,
-) -> Option<String> {
-    let ShellEnvironmentValue::Present { value } = hook_path else {
-        return None;
-    };
-    if value.is_empty() {
-        return None;
-    }
-    let plugin_bin = plugin_root.filter(|root| root.is_absolute())?.join("bin");
-    if !plugin_bin.is_dir() {
-        return None;
-    }
-    let path = env::join_paths(env::split_paths(value).chain(std::iter::once(plugin_bin)))
-        .ok()?
-        .into_string()
-        .ok()?;
-    (path.len() <= MAX_FIELD_BYTES).then_some(path)
-}
-
 fn collect_environment(
     entries: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Option<BTreeMap<String, ShellEnvironmentValue>> {
@@ -324,11 +277,7 @@ pub(crate) fn remove(store: &Path, session: &str, workspace: &Path) -> Result<()
     Ok(())
 }
 
-pub(crate) fn capture(
-    config: &HookConfig,
-    payload: &str,
-    plugin_root: Option<&Path>,
-) -> Result<&'static str, HookError> {
+pub(crate) fn capture(config: &HookConfig, payload: &str) -> Result<&'static str, HookError> {
     let Ok(input) = serde_json::from_str::<SessionStartInput>(payload) else {
         return Ok("unavailable");
     };
@@ -365,13 +314,7 @@ pub(crate) fn capture(
     let Some(mut hook_environment) = collect_environment(env::vars_os()) else {
         return Ok("unavailable");
     };
-    let hook_path = match hook_environment.remove("PATH") {
-        Some(ShellEnvironmentValue::Present { value }) if value.len() > MAX_FIELD_BYTES => {
-            ShellEnvironmentValue::Unknown
-        }
-        Some(value) => value,
-        None => ShellEnvironmentValue::Absent,
-    };
+    hook_environment.remove("PATH");
     let record = StartupContext {
         schema: SCHEMA,
         session_id: input.session_id,
@@ -383,9 +326,7 @@ pub(crate) fn capture(
         arch: env::consts::ARCH.to_owned(),
         os_home: resolve_os_home_dir()
             .filter(|home| home.len() <= MAX_FIELD_BYTES && Path::new(home).is_absolute()),
-        bash_path_candidate: bash_path_candidate(&hook_path, plugin_root),
         git_system_config: git_system_config::observe(&config.workspace_root),
-        hook_path,
         hook_environment: Some(hook_environment),
         session_env_dir,
         bash_startup_exports: None,
@@ -419,12 +360,10 @@ mod tests {
             os: env::consts::OS.into(),
             arch: env::consts::ARCH.into(),
             os_home: None,
-            hook_path: ShellEnvironmentValue::Unknown,
             hook_environment: Some(BTreeMap::new()),
             session_env_dir: Some(directory.clone()),
             bash_startup_exports: None,
             git_system_config: None,
-            bash_path_candidate: None,
         };
         let path = record_path(&store, session);
         write_private_file_atomic(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
@@ -447,40 +386,6 @@ mod tests {
         let mut state = ShellStateSnapshot::new(path_string(&workspace));
         record.unwrap().apply_initial_environment(&mut state);
         assert!(state.environment.contains(&expected));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn candidate_preserves_search_order_and_does_not_invent_missing_path() {
-        let root = env::temp_dir().join(format!("caushell-path-candidate-{}", std::process::id()));
-        let bin = root.join("bin");
-        let hook_entries = [
-            PathBuf::from("/local"),
-            PathBuf::new(),
-            PathBuf::from("/local"),
-        ];
-        let value = env::join_paths(&hook_entries)
-            .unwrap()
-            .into_string()
-            .unwrap();
-        let hook_path = ShellEnvironmentValue::Present { value };
-        assert_eq!(bash_path_candidate(&hook_path, Some(&root)), None);
-        fs::create_dir_all(&bin).unwrap();
-        let appended = bash_path_candidate(&hook_path, Some(&root)).unwrap();
-        let expected = hook_entries
-            .into_iter()
-            .chain(std::iter::once(bin))
-            .collect::<Vec<_>>();
-        assert_eq!(env::split_paths(&appended).collect::<Vec<_>>(), expected);
-        assert_eq!(bash_path_candidate(&hook_path, None), None);
-        assert_eq!(
-            bash_path_candidate(&ShellEnvironmentValue::Unknown, Some(&root)),
-            None
-        );
-        assert_eq!(
-            bash_path_candidate(&ShellEnvironmentValue::Absent, Some(&root)),
-            None
-        );
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -205,17 +205,6 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
                 "invalid environment input semantic, name or modifier".into(),
             ));
         }
-        if input.unless_native_variant.as_deref().is_some_and(|variant| {
-            variant.is_empty()
-                || variant.len() > 128
-                || !variant.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-                })
-        }) {
-            return Err(NormalizeError::InvalidStructuredProjection(
-                "environment input native variant requires a bounded identifier".into(),
-            ));
-        }
         if let Some(grammar) = &parameter.structured_projection {
             if grammar.branches.iter().any(|branch| {
                 branch.unless_parameter_matches.is_some()
@@ -259,7 +248,6 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
                 .into_iter()
                 .map(ModifierId::new)
                 .collect(),
-            unless_native_variant: input.unless_native_variant,
         });
     }
     validate_effect_input_contracts(&forms, &modifiers)?;
@@ -1422,7 +1410,6 @@ fn normalize_form(raw: RawForm) -> Result<Form, NormalizeError> {
             .map(normalize_stdout_records)
             .transpose()?,
         stdout_scalar: raw.stdout_scalar,
-        stdout_scalar_native_variant: raw.stdout_scalar_native_variant,
         stdout_scalar_argv_grammar: raw.stdout_scalar_argv_grammar,
         stdout_scalar_inputs: raw
             .stdout_scalar_inputs
@@ -1435,19 +1422,6 @@ fn normalize_form(raw: RawForm) -> Result<Form, NormalizeError> {
 
 fn validate_stdout_scalars(forms: &[Form]) -> Result<(), NormalizeError> {
     for form in forms {
-        if let Some(variant) = &form.stdout_scalar_native_variant {
-            if form.stdout_scalar.is_none()
-                || variant.is_empty()
-                || variant.len() > 128
-                || !variant
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-            {
-                return Err(NormalizeError::InvalidStdoutScalar(
-                    "native variant requires a scalar contract and a bounded identifier".into(),
-                ));
-            }
-        }
         if form.stdout_scalar == Some(crate::StdoutScalarShape::AbsolutePath)
             && !form
                 .stream_contract
@@ -1880,9 +1854,6 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
         )),
         RawSelectorExpr::HasOrdinaryNativeLookup => Ok(SelectorExpr::Predicate(
             SelectorPredicate::HasOrdinaryNativeLookup,
-        )),
-        RawSelectorExpr::HasNativeVariant { variant } => Ok(SelectorExpr::Predicate(
-            SelectorPredicate::HasNativeVariant(variant),
         )),
     }
 }
@@ -4725,7 +4696,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
@@ -4937,7 +4907,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
@@ -5070,7 +5039,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
@@ -5179,7 +5147,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
@@ -5278,7 +5245,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
@@ -5456,7 +5422,6 @@ mod tests {
                 stdout_growth: None,
                 stdout_records: None,
                 stdout_scalar: None,
-                stdout_scalar_native_variant: None,
                 stdout_scalar_argv_grammar: None,
                 stdout_scalar_inputs: Vec::new(),
                 extensions: BTreeMap::new(),
