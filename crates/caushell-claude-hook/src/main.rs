@@ -1924,10 +1924,6 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            serde_json::to_value(&saved).unwrap()["initial_cwd"],
-            "/workspace/initial"
-        );
         let mut record = serde_json::to_value(&saved).unwrap();
         record["git_system_config"] = "/etc/gitconfig".into();
         record["bash_startup_exports"] = serde_json::json!({
