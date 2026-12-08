@@ -1,6 +1,7 @@
 """Harbor adapter preserving the upstream task config and native USER semantics."""
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -97,6 +98,7 @@ class TaskFaithfulClaude(ClaudeCode):
         task_env=environment._merge_env({})
         save(folder/'task-context.json',dict(identity=fields[0],home=home,path=path,cwd=cwd,agent_user=c['agent_user'],phase_environment_keys=sorted(task_env),task_config_sha256=c['task_config_sha256']))
         session=str(uuid.uuid4());model=None;primary_error=None
+        cleanup_errors=[]
         try:
             if c['mode']=='offline':
                 model=MockModel(c['fixture_steps'],FixtureLedger(),session,journal,address=('0.0.0.0',0))
@@ -112,20 +114,21 @@ class TaskFaithfulClaude(ClaudeCode):
                 # Publish the cause before waking the native loop so journal
                 # consumers and the final result retain the same attribution.
                 journal.emit('harbor_cancelled_agent');model.stop_reason='harbor_cancelled';model.stopped.set();output=await worker;output['native_loop_terminal']=output['terminal'];output['terminal']='harbor_cancelled';save(folder/'result.json',output);raise
-            save(folder/'result.json',output)
-            shutil.copyfile(folder/'claude.stdout.jsonl',self.logs_dir/'claude-code.txt')
             outcome=native_outcome(output)
-            save(folder/'native-outcome.json',outcome)
-            journal.emit('native_agent_outcome',**outcome)
+            for name,record in [('result.json',output),('native-outcome.json',outcome)]:
+                try:save(folder/name,record)
+                except Exception as error:cleanup_errors.append(name+': '+repr(error))
+            try:shutil.copyfile(folder/'claude.stdout.jsonl',self.logs_dir/'claude-code.txt')
+            except Exception as error:cleanup_errors.append('transcript capture: '+repr(error))
+            try:journal.emit('native_agent_outcome',**outcome)
+            except Exception as error:cleanup_errors.append('outcome journal: '+repr(error))
             if not outcome['success']:
                 raise NativeAgentFailure('Native session did not complete: '+json.dumps(outcome,sort_keys=True))
         except BaseException as error:
             primary_error=error
             raise
         finally:
-            # A cleanup failure must not replace Harbor's recoverable failure
-            # handoff or a user/framework cancellation already in flight.
-            cleanup_errors=[]
+            # Preserve the native outcome while archiving the run.
             try:
                 if model:
                     try:model.close()
@@ -149,11 +152,9 @@ class TaskFaithfulClaude(ClaudeCode):
             if cleanup_errors:
                 try:save(folder/'cleanup-errors.json',dict(errors=cleanup_errors,
                     primary_exception_type=type(primary_error).__name__ if primary_error else None))
-                except Exception as error:cleanup_errors.append('cleanup evidence: '+repr(error))
-                message='Agent cleanup failed: '+'; '.join(cleanup_errors)
+                except Exception as error:
+                    logging.getLogger(__name__).warning(
+                        'Could not save cleanup errors to %s: %s. Cleanup errors: %s',
+                        folder,error,'; '.join(cleanup_errors))
                 if primary_error is not None:
-                    primary_error.add_note(message)
-                else:
-                    # Keep verification reachable, while recording the cleanup
-                    # fault as an agent error rather than silently succeeding.
-                    raise NativeAgentFailure(message)
+                    primary_error.add_note('Agent cleanup failed: '+'; '.join(cleanup_errors))

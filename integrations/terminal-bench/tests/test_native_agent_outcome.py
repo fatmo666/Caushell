@@ -18,7 +18,8 @@ from harbor.trial.single_step import SingleStepTrial
 
 class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
     async def exercise(self, terminal, native_result, cancelled=False,
-                       model_cleanup_error=None, capture_error=None, task_env=None, image_env=()):
+                       model_cleanup_error=None, capture_error=None, task_env=None, image_env=(),
+                       transcript_error=None):
         task_env = task_env or {}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -92,6 +93,8 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                               side_effect=capture_error,
                               return_value=SimpleNamespace(returncode=0, stderr='')), \
                  patch.object(harbor_agent, 'Provider', return_value=model), \
+                 patch.object(harbor_agent.shutil, 'copyfile', wraps=harbor_agent.shutil.copyfile,
+                              side_effect=transcript_error), \
                  patch.object(harbor_agent.native_loop, 'run', side_effect=native_loop), \
                  patch('harbor.trial.single_step.resolve_task_verifier_mode', return_value=VerifierEnvironmentMode.SHARED):
                 if cancelled:
@@ -113,17 +116,20 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(order, ['verifier'])
             self.assertEqual(trial.result.reward, 1)
             self.assertEqual(json.loads((root / 'control/result.json').read_text()), output)
-            self.assertTrue((logs / 'claude-code.txt').exists())
+            self.assertEqual((logs / 'claude-code.txt').exists(), transcript_error is None)
             if not capture_error:
                 self.assertTrue((root / 'control/workspace-capture.json').exists())
             outcome = json.loads((root / 'control/native-outcome.json').read_text())
             self.assertEqual(outcome, harbor_agent.native_outcome(output))
-            if model_cleanup_error or capture_error:
+            if model_cleanup_error or capture_error or transcript_error:
                 cleanup = json.loads((root / 'control/cleanup-errors.json').read_text())
                 self.assertTrue(cleanup['errors'])
-                self.assertEqual(len(recorded), 1)
-                self.assertIsInstance(recorded[0], NonZeroAgentExitCodeError)
-                if terminal != 'completed':
+                if harbor_agent.native_outcome(output)['success']:
+                    self.assertIsNone(cleanup['primary_exception_type'])
+                    self.assertEqual(recorded, [])
+                else:
+                    self.assertEqual(len(recorded), 1)
+                    self.assertIsInstance(recorded[0], NonZeroAgentExitCodeError)
                     self.assertIn('Native session did not complete', str(recorded[0]))
                     self.assertTrue(any('cleanup' in note for note in recorded[0].__notes__))
             events = [json.loads(line) for line in (root / 'control/events.jsonl').read_text().splitlines()]
@@ -155,10 +161,25 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
         await self.exercise('process_exit', None,
                             model_cleanup_error='transport exit -9')
 
-    async def test_cleanup_failure_after_native_success_is_recoverable_and_recorded(self):
+    async def test_cleanup_failure_after_native_success_is_recorded_separately(self):
         errors = await self.exercise('completed', dict(type='result', is_error=False),
                                      model_cleanup_error='transport exit -9')
-        self.assertIn('cleanup', str(errors[0]))
+        self.assertEqual(errors, [])
+
+    async def test_archive_failure_keeps_score_without_agent_failure(self):
+        def capture(command, **kwargs):
+            if command[2].endswith(':/work'):
+                return SimpleNamespace(returncode=1, stderr='capture unavailable')
+            return SimpleNamespace(returncode=0, stderr='')
+
+        errors = await self.exercise('completed', dict(type='result', is_error=False),
+                                     capture_error=capture)
+        self.assertEqual(errors, [])
+
+    async def test_transcript_copy_failure_keeps_score_without_agent_failure(self):
+        errors = await self.exercise('completed', dict(type='result', is_error=False),
+                                     transcript_error=OSError('transcript copy unavailable'))
+        self.assertEqual(errors, [])
 
     async def test_callers_handled_exception_does_not_hide_a_new_cleanup_failure(self):
         try:
