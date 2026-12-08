@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -497,12 +497,6 @@ pub enum EvidenceKind {
     StaticRemoteQuery { node_id: String, remote_commands: Vec<String> },
     StaticCommandSubstitutionStatus { node_id: String },
     DirectoryTree(crate::DirectoryTreeEvidence),
-    #[doc(hidden)]
-    #[serde(rename = "module_contract")]
-    LegacyModuleContract(BTreeMap<String, serde_json::Value>),
-    #[doc(hidden)]
-    #[serde(rename = "resource_authorization")]
-    LegacyResourceAuthorization(BTreeMap<String, serde_json::Value>),
     NonShellScriptExecution(NonShellScriptExecutionEvidence),
     StdoutRecords(crate::StdoutRecordsEvidence),
     NativeInputDecode(crate::NativeInputDecodeEvidence),
@@ -623,20 +617,6 @@ pub enum ToolConfigInputStatus {
 #[cfg(test)]
 mod config_input_tests {
     use super::*;
-
-    #[test]
-    fn old_module_evidence_still_roundtrips() {
-        let recorded = serde_json::json!({
-            "kind": "module_contract",
-            "invocation": {"runtime": "python", "module": "json.tool"},
-            "identity_sha256": null,
-            "identity_verified": false,
-            "grant_id": null,
-            "gap": "historical diagnostic"
-        });
-        let evidence: EvidenceKind = serde_json::from_value(recorded.clone()).unwrap();
-        assert_eq!(serde_json::to_value(evidence).unwrap(), recorded);
-    }
 
     #[test]
     fn config_parse_evidence_roundtrips_without_content_bytes() {
@@ -1816,12 +1796,5 @@ mod tests {
                 }
             )
         );
-    }
-    #[test]
-    fn historical_resource_authorization_round_trips_as_a_record() {
-        let original =
-            serde_json::json!({"kind": "resource_authorization", "authorized": true, "targets": []});
-        let evidence: EvidenceKind = serde_json::from_value(original.clone()).unwrap();
-        assert_eq!(serde_json::to_value(evidence).unwrap(), original);
     }
 }
