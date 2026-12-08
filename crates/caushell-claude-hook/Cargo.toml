@@ -11,5 +11,6 @@ serde_json = "1"
 sha2 = "0.10"
 caushell = { path = "../caushell" }
 caushell-config = { path = "../caushell-config" }
+caushell-parse = { path = "../caushell-parse" }
 caushell-runtime-security = { path = "../caushell-runtime-security" }
 caushell-types = { path = "../caushell-types" }

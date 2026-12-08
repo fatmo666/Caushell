@@ -220,6 +220,54 @@ fn decode_static_word_node(node: Node<'_>, source: &[u8]) -> Option<String> {
     }
 }
 
+/// Decode direct, foreground Bash export assignments with literal values.
+pub fn parse_literal_exports(source: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    if source.contains(['\0', '\r']) {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&language_for(ShellKind::Bash).ok()?).ok()?;
+    let source = source.as_bytes();
+    let tree = crate::word_boundary::parse(&mut parser, source).ok()?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut exports = std::collections::BTreeMap::new();
+    let mut cursor = root.walk();
+    for declaration in root.children(&mut cursor) {
+        if matches!(declaration.kind(), "comment" | ";" | "\n") {
+            continue;
+        }
+        if declaration.kind() != "declaration_command"
+            || declaration.child(0)?.kind() != "export"
+            || declaration.child_count() == 1
+        {
+            return None;
+        }
+        let mut children = declaration.walk();
+        for assignment in declaration.children(&mut children).skip(1) {
+            let name = assignment.child(0)?;
+            if assignment.kind() != "variable_assignment"
+                || name.kind() != "variable_name"
+                || assignment.child(1)?.kind() != "="
+                || assignment.child_count() > 3
+            {
+                return None;
+            }
+            let value = match assignment.child(2) {
+                Some(word) => decode_static_word_node(word, source)?,
+                None => String::new(),
+            };
+            if value.contains('\0') {
+                return None;
+            }
+            exports.insert(name.utf8_text(source).ok()?.to_owned(), value);
+        }
+    }
+    Some(exports)
+}
+
 // Brace expansion precedes quote removal. Commas and dots inside quoted
 // program text cannot turn surrounding literal braces into a shell vector.
 // Keep real list/range syntax unresolved here; the Profile materializer owns
@@ -5327,6 +5375,30 @@ mod tests {
 
         assert_eq!(artifact.commands.len(), 1);
         assert_eq!(artifact.commands[0].command_name.as_deref(), Some("bash"));
+    }
+
+    #[test]
+    fn static_exports_prove_only_direct_literal_assignments() {
+        let script = "# startup\nexport A=plain B='path with spaces'\nexport A=\"replacement\" C=\n";
+        assert_eq!(
+            super::parse_literal_exports(script).unwrap(),
+            [
+                ("A".to_owned(), "replacement".to_owned()),
+                ("B".to_owned(), "path with spaces".to_owned()),
+                ("C".to_owned(), String::new()),
+            ].into_iter().collect()
+        );
+        for script in [
+            "export A=\"$HOME/test\"",
+            "export A=$(printf value)",
+            "export A+=suffix",
+            "export A[0]=value",
+            "if true; then export A=value; fi",
+            "export A=value &",
+            "export A=value > out",
+        ] {
+            assert!(super::parse_literal_exports(script).is_none(), "{script}");
+        }
     }
 
     #[test]

@@ -560,13 +560,24 @@ fn run_pretooluse<W: Write>(
         );
     }
 
-    let startup = startup_context::read(
-        &context.config.store_root,
-        &context.session_id,
-        &context.config.workspace_root,
-    )
-    .ok()
-    .flatten();
+    let (startup, startup_exports) = if hook_request.hook_event_name == "PreToolUse"
+        && hook_request.tool_name == "Bash"
+        && hook_request.tool_input.command.is_some()
+        && hook_request.execution_frame.is_none()
+    {
+        startup_context::read_for_bash(
+            &context.config.store_root,
+            &context.session_id,
+            &context.config.workspace_root,
+        ).unwrap_or((None, "unavailable"))
+    } else {
+        let startup = startup_context::read(
+            &context.config.store_root,
+            &context.session_id,
+            &context.config.workspace_root,
+        ).ok().flatten();
+        (startup, "unavailable")
+    };
     let runtime_request = match build_runtime_request(
         &hook_request,
         &context.config.workspace_root,
@@ -632,6 +643,7 @@ fn run_pretooluse<W: Write>(
         &[
             ("decision_class", decision_class),
             ("startup_path", startup_path.to_string()),
+            ("startup_exports", startup_exports.to_string()),
             (
                 "startup_context",
                 if startup.is_some() {
@@ -2016,6 +2028,10 @@ mod tests {
         );
         let mut record = serde_json::to_value(&saved).unwrap();
         record["git_system_config"] = "/etc/gitconfig".into();
+        record["bash_startup_exports"] = serde_json::json!({
+            "status": "literal",
+            "values": {"PIP_LOG": {"status": "present", "value": "/workspace/pip.log"}}
+        });
         record["hook_environment"] = serde_json::json!({
             "GIT_CONFIG_GLOBAL": {"status": "present", "value": ""},
             "GIT_CONFIG_SYSTEM": {"status": "present", "value": "/tmp/custom.gitconfig"},
@@ -2049,7 +2065,7 @@ mod tests {
             ("GIT_CONFIG_SYSTEM", "/tmp/custom.gitconfig"),
             ("GIT_CONFIG_GLOBAL", ""),
             ("PIP_CONFIG_FILE", "/dev/null"),
-            ("PIP_LOG", ""),
+            ("PIP_LOG", "/workspace/pip.log"),
         ] {
             assert_eq!(
                 exports.get(name).copied(),
@@ -2069,7 +2085,7 @@ mod tests {
         assert!(check.shell_state_before.exported_variable("TMPDIR").is_none());
         assert_eq!(
             check.shell_state_before.observability.variables,
-            caushell_types::ShellStateKnowledge::ExportedOnly,
+            caushell_types::ShellStateKnowledge::Unknown,
         );
         assert!(check.shell_state_before.execution_frame.is_none());
         record.as_object_mut().unwrap().remove("hook_environment");

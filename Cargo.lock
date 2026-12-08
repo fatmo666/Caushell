@@ -98,6 +98,7 @@ version = "0.0.9"
 dependencies = [
  "caushell",
  "caushell-config",
+ "caushell-parse",
  "caushell-runtime-security",
  "caushell-types",
  "libc",
