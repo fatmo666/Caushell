@@ -64,7 +64,7 @@ def run_instance(args, row, provider, system_prompt, folder):
         container = subprocess.check_output(
             [args.docker, "run", "--detach", "--init", "--pull", "never", "--platform", args.platform,
              *gateway, "--mount", f"type=bind,source={args.assets},target={asset_mount},readonly",
-             "--entrypoint", "/bin/bash", row["image"], "-c", "exec tail -f /dev/null"], text=True
+             row["image"], "tail", "-f", "/dev/null"], text=True
         ).strip()
         info = json.loads(subprocess.check_output([args.docker, "inspect", container]))[0]
         validate_container(info, image["Id"], args.assets, asset_mount, args.output, expected_manifest=manifest)
