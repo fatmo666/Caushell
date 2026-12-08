@@ -19,10 +19,10 @@ def main():
     p.add_argument('--image-id',help='Trusted controller-pinned platform manifest SHA; original task reference stays recorded')
     p.add_argument('--steps',type=Path);p.add_argument('--provider',type=Path);p.add_argument('--system-prompt',type=Path,required=True);p.add_argument('--authorize-local',action='store_true')
     a=p.parse_args();source=a.source.resolve();output=a.output.resolve();assets=a.assets.resolve();runtime=a.runtime_root.resolve()
-    config=tomllib.loads((source/'task.toml').read_text());reference=config['environment'].get('docker_image')
-    if not reference:raise ValueError('Resolve an immutable upstream Dockerfile build before preparing model execution; task source must remain unchanged')
+    config=tomllib.loads((source/'task.toml').read_text());reference=config.get('environment',{}).get('docker_image')
     # An unavailable image fails before inference; no pull/retry is hidden here.
     selected=a.image_id or reference
+    if not selected:raise ValueError('Supply the immutable image ID built from the task Dockerfile')
     if a.image_id and (not a.image_id.startswith('sha256:') or len(a.image_id)!=71):raise ValueError('Immutable image identity required')
     image=inspect_image_configuration(a.docker,selected,a.image_platform)
     if a.image_id and image['Id']!=a.image_id:raise ValueError('Pinned platform image identity changed')

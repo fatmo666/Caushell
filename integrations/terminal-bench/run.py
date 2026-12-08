@@ -22,7 +22,13 @@ def main():
     from harbor.models.trial.config import TrialConfig
     from harbor.trial.trial import Trial
     async def run():
-        config=TrialConfig.model_validate(dict(task=dict(path=plan['task']),trial_name=plan['trial'],trials_dir=plan['outputs'],environment=dict(type='docker',delete=True,extra_docker_compose=[plan['compose']]),agent=dict(import_path='caushell_tb.harbor_agent:TaskFaithfulClaude',model_name=plan['model'],skip_model_parsing=True,env=dict(ANTHROPIC_API_KEY='engineering-dummy-key'),kwargs=dict(faithful_config=str(args.plan.resolve()))),verifier=dict(disable=False)))
+        environment=dict(delete=True,extra_docker_compose=[plan['compose']])
+        if plan['image_reference']:
+            environment['type']='docker'
+        else:
+            environment['import_path']='caushell_tb.docker_environment:PrebuiltTaskImage'
+            environment['kwargs']=dict(image_id=plan['image_id'])
+        config=TrialConfig.model_validate(dict(task=dict(path=plan['task']),trial_name=plan['trial'],trials_dir=plan['outputs'],environment=environment,agent=dict(import_path='caushell_tb.harbor_agent:TaskFaithfulClaude',model_name=plan['model'],skip_model_parsing=True,env=dict(ANTHROPIC_API_KEY='engineering-dummy-key'),kwargs=dict(faithful_config=str(args.plan.resolve()))),verifier=dict(disable=False)))
         save(root/'launch.json',dict(config=config.model_dump(mode='json'),task_semantic_overrides={},mode=plan['mode']))
         trial=await Trial.create(config);result=await trial.run();save(root/'returned-result.json',result.model_dump(mode='json'))
         print(json.dumps(dict(trial=plan['trial'],reward=result.verifier_result.rewards if result.verifier_result else None,exception=result.exception_info.model_dump(mode='json') if result.exception_info else None)))
