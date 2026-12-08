@@ -22,6 +22,5 @@ class CommandTests(unittest.TestCase):
         self.assertIn('CAUSHELL_CONFIG_PATH=/tmp/.caushell-harness-x/caushell-config.yaml', command)
         self.assertEqual(command[command.index('--permission-mode')+1], 'default')
         self.assertNotIn('/usr/local/bin/claude',command)
-        self.assertNotIn('LD_PRELOAD=',command)
 
 if __name__=='__main__':unittest.main()

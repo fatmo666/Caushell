@@ -95,8 +95,6 @@ class TaskFaithfulClaude(ClaudeCode):
         home,path,cwd,tail=fields[1].split('\x00')
         if tail or not cwd.startswith('/') or not home.startswith('/'):raise ValueError('Invalid task context')
         task_env=environment._merge_env({})
-        image_env=dict(x.split('=',1) for x in info['Config'].get('Env',[]) if '=' in x)
-        if any(task_env.get(k,image_env.get(k)) for k in ['LD_PRELOAD','LD_AUDIT']):raise ValueError('This native client asset cannot preserve custom loader instrumentation; do not silently remove it')
         save(folder/'task-context.json',dict(identity=fields[0],home=home,path=path,cwd=cwd,agent_user=c['agent_user'],phase_environment_keys=sorted(task_env),task_config_sha256=c['task_config_sha256']))
         session=str(uuid.uuid4());model=None;primary_error=None
         try:

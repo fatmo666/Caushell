@@ -18,7 +18,8 @@ from harbor.trial.single_step import SingleStepTrial
 
 class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
     async def exercise(self, terminal, native_result, cancelled=False,
-                       model_cleanup_error=None, capture_error=None):
+                       model_cleanup_error=None, capture_error=None, task_env=None, image_env=()):
+        task_env = task_env or {}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             logs = root / 'agent'
@@ -31,21 +32,26 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                 image_id='fixture', assets='unused', asset_mount='/private/assets',
                 agent_user=None,
                 state_dir='/private/session', agent_timeout=30, host_workdir=tmp,
-                provider={}, model='fixture-model', task_config_sha256='fixture-task')
+                provider={}, model='fixture-model', system_prompt='fixture',
+                task_config_sha256='fixture-task')
             environment = SimpleNamespace(
-                _run_docker_compose_command=AsyncMock(return_value=SimpleNamespace(stdout='fixture')),
+                _run_docker_compose_command=AsyncMock(return_value=SimpleNamespace(stdout='a' * 64)),
                 exec=AsyncMock(return_value=SimpleNamespace(return_code=0,
                     stdout='uid=1000\nCAUSHELL_CONTEXT\0/home/tester\0/usr/bin:/bin\0/work\0')),
-                _merge_env=lambda _: {})
+                _merge_env=lambda _: task_env)
             closed = []
             def close_model():
                 closed.append('model')
                 if model_cleanup_error:
                     raise RuntimeError(model_cleanup_error)
-            model = SimpleNamespace(stopped=threading.Event(), close=close_model)
+            model = SimpleNamespace(url='http://mock', stopped=threading.Event(), close=close_model)
             output = dict(terminal=terminal, result=native_result, actions=[], confirmations=0)
 
-            def native_loop(folder, *_args, **_kwargs):
+            def native_loop(folder, model, _journal, session, _settings, _timeout, home,
+                            _workspace, *, options):
+                command, _ = options['command_factory'](folder, model, session, home, options)
+                for name, value in task_env.items():
+                    self.assertIn(f'{name}={value}', command)
                 (folder / 'claude.stdout.jsonl').write_text(json.dumps(native_result) + '\n')
                 if cancelled:
                     if not model.stopped.wait(3):
@@ -78,8 +84,9 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             trial._run_agent_phase = phase
             trial._run_agent = lambda: SingleStepTrial._run_agent(trial)
             trial._run_verifier = verifier
+            container_info = json.dumps([dict(Config=dict(Env=list(image_env)))])
             with patch.object(harbor_agent, 'validate_container'), \
-                 patch.object(harbor_agent.subprocess, 'check_output', return_value='[{"Config":{"Env":[]}}]'), \
+                 patch.object(harbor_agent.subprocess, 'check_output', return_value=container_info), \
                  patch.object(harbor_agent.subprocess, 'run',
                               side_effect=capture_error,
                               return_value=SimpleNamespace(returncode=0, stderr='')), \
@@ -132,6 +139,16 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
     async def test_successful_native_completion_has_no_agent_exception(self):
         self.assertEqual(await self.exercise('completed', dict(
             type='result', subtype='success', is_error=False)), [])
+
+    async def test_task_and_image_loader_environment_can_reach_native_launch(self):
+        native_result = dict(type='result', subtype='success', is_error=False)
+        for name in ('LD_PRELOAD', 'LD_AUDIT'):
+            with self.subTest(name=name, source='task'):
+                errors = await self.exercise('completed', native_result, task_env={name: 'fixture.so'})
+                self.assertEqual(errors, [])
+            with self.subTest(name=name, source='image'):
+                errors = await self.exercise('completed', native_result, image_env=(f'{name}=fixture.so',))
+                self.assertEqual(errors, [])
 
     async def test_guard_cleanup_failure_keeps_original_failure_and_verifier(self):
         await self.exercise('process_exit', None,
