@@ -280,8 +280,10 @@ impl HookContext {
         })
     }
 
-    fn log(&self, level: &str, message: &str, fields: &[(&str, String)]) -> Result<(), HookError> {
-        let mut file = open_private_append(&self.paths.plugin_log_path)?;
+    fn log(&self, level: &str, message: &str, fields: &[(&str, String)]) {
+        let Ok(mut file) = open_private_append(&self.paths.plugin_log_path) else {
+            return;
+        };
         let mut line = format!(
             "timestamp={} level={} event={} workspace={} session_id={} latency_ms={} msg={}",
             now_utc_string(),
@@ -301,8 +303,7 @@ impl HookContext {
         }
 
         line.push('\n');
-        file.write_all(line.as_bytes())?;
-        Ok(())
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -484,7 +485,7 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
                 ("plugin_version", PLUGIN_VERSION.to_string()),
                 ("runtime_version", runtime_version),
             ],
-        )?;
+        );
         return Err(HookError::DaemonUnavailable);
     }
 
@@ -503,7 +504,7 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
             ("startup_context", capture.to_string()),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
-    )?;
+    );
     Ok(())
 }
 
@@ -544,12 +545,12 @@ fn run_pretooluse<W: Write>(
             "error",
             "daemon unavailable during pretooluse",
             &[("error_code", "daemon_unavailable".to_string())],
-        )?;
+        );
         emit_fallback_response(&context, writer, &reason)?;
         return Ok(());
     }
     if let Err(error) = write_active_session_record(&context) {
-        let _ = context.log(
+        context.log(
             "warn",
             "failed to update active session record",
             &[
@@ -580,7 +581,7 @@ fn run_pretooluse<W: Write>(
                     ("error_code", "invalid_pretooluse_payload".to_string()),
                     ("reason", error.to_string()),
                 ],
-            )?;
+            );
             emit_pretooluse_protocol_error_response(
                 writer,
                 "PreToolUse",
@@ -601,7 +602,7 @@ fn run_pretooluse<W: Write>(
                     ("error_code", "runtime_failed".to_string()),
                     ("socket_path", path_string(&context.paths.socket_path)),
                 ],
-            )?;
+            );
             emit_fallback_response(&context, writer, &reason)?;
             return Ok(());
         }
@@ -642,7 +643,7 @@ fn run_pretooluse<W: Write>(
             ),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
-    )?;
+    );
     Ok(())
 }
 
@@ -654,7 +655,7 @@ fn run_observational_event(
 ) -> Result<(), HookError> {
     let session_id = session_id_from_payload(stdin_text);
     if let Ok(context) = HookContext::new(event_name, session_id) {
-        let _ = context.log(
+        context.log(
             "info",
             message,
             &[("decision_class", decision_class.to_string())],
@@ -669,7 +670,12 @@ fn run_session_end(event_name: String) -> Result<(), HookError> {
     let session_id = session_id_from_payload(&stdin_text);
     if let Ok(context) = HookContext::new(event_name, session_id) {
         let _ = remove_active_session_record(&context);
-        let _ = context.log(
+        let _ = startup_context::remove(
+            &context.config.store_root,
+            &context.session_id,
+            &context.config.workspace_root,
+        );
+        context.log(
             "info",
             "session end",
             &[("decision_class", "lifecycle".to_string())],
@@ -887,6 +893,7 @@ fn emit_fallback_response<W: Write>(
     reason: &str,
 ) -> Result<(), HookError> {
     let action = context.config.failure_action;
+    emit_pre_context_fallback_response(writer, "PreToolUse", reason, action)?;
     context.log(
         "warn",
         "applying configured runtime failure action",
@@ -896,9 +903,7 @@ fn emit_fallback_response<W: Write>(
             ("error_code", "runtime_error".to_string()),
             ("reason", reason.to_string()),
         ],
-    )?;
-    emit_pre_context_fallback_response(writer, "PreToolUse", reason, action)?;
-
+    );
     Ok(())
 }
 
@@ -986,7 +991,7 @@ fn ensure_daemon(context: &HookContext) -> Result<(), HookError> {
                                 .unwrap_or_else(|| "unknown".to_string()),
                         ),
                     ],
-                )?;
+                );
                 return Ok(());
             }
         }
@@ -1009,7 +1014,7 @@ fn ensure_daemon(context: &HookContext) -> Result<(), HookError> {
                                 .unwrap_or_else(|| "unknown".to_string()),
                         ),
                     ],
-                )?;
+                );
                 return Ok(());
             }
         }
@@ -1116,7 +1121,7 @@ fn start_daemon(context: &HookContext) -> Result<DaemonMetadata, HookError> {
                 ("error_code", "runtime_missing".to_string()),
                 ("runtime_path", path_string(&context.config.runtime_path)),
             ],
-        )?;
+        );
         return Err(HookError::RuntimeMissing(
             context.config.runtime_path.clone(),
         ));
@@ -1138,7 +1143,7 @@ fn start_daemon(context: &HookContext) -> Result<DaemonMetadata, HookError> {
             ("store_root", path_string(&context.config.store_root)),
             ("config_path", path_string(&context.config.config_path)),
         ],
-    )?;
+    );
 
     let daemon_log = open_private_append(&context.paths.daemon_log_path)?;
     let daemon_log_err = daemon_log.try_clone()?;
@@ -1202,7 +1207,7 @@ fn start_daemon(context: &HookContext) -> Result<DaemonMetadata, HookError> {
                 path_string(&context.paths.daemon_run_lock_path),
             ),
         ],
-    )?;
+    );
     Ok(metadata)
 }
 
@@ -1257,7 +1262,7 @@ fn wait_for_daemon_ready(
                     ("socket_path", path_string(&context.paths.socket_path)),
                     ("daemon_instance_id", daemon_instance_id),
                 ],
-            )?;
+            );
             return Ok(Some(response));
         }
 
@@ -1278,7 +1283,7 @@ fn wait_for_daemon_ready(
             ("error_code", "daemon_not_ready".to_string()),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
-    )?;
+    );
     Ok(None)
 }
 
@@ -1476,7 +1481,7 @@ fn clear_daemon_metadata(context: &HookContext) -> Result<(), HookError> {
                 ("daemon_metadata_path", path_string(&metadata_path)),
                 ("pid_path", path_string(&pid_path)),
             ],
-        )?;
+        );
     }
 
     Ok(())
@@ -1509,7 +1514,7 @@ fn terminate_daemon_process(
             ("daemon_pid", metadata.pid.to_string()),
             ("daemon_instance_id", metadata.instance_id.clone()),
         ],
-    )?;
+    );
 
     send_signal(metadata.pid, libc::SIGTERM)?;
     if wait_for_process_exit(metadata.pid, DAEMON_TERMINATE_TIMEOUT) {
@@ -1947,6 +1952,29 @@ mod tests {
     }
 
     #[test]
+    fn fallback_decision_survives_unavailable_logging() {
+        let root = unique_active_session_test_root("fallback-output");
+        let mut context = active_session_test_context(root.clone(), "test-session");
+        context.paths.plugin_log_path = root.join("missing").join("plugin.log");
+        for (action, decision) in [
+            (FailureAction::NeedApproval, Some("ask")),
+            (FailureAction::Deny, Some("deny")),
+            (FailureAction::Allow, None),
+        ] {
+            context.config.failure_action = action;
+            let mut output = Vec::new();
+            super::emit_fallback_response(&context, &mut output, "runtime unavailable").unwrap();
+            if let Some(decision) = decision {
+                let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(result["hookSpecificOutput"]["permissionDecision"], decision);
+            } else {
+                assert!(output.is_empty());
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn startup_context_supplies_initial_exports_and_keeps_current_bash_state_separate() {
         use caushell_types::ShellEnvironmentValue;
 
@@ -1994,6 +2022,7 @@ mod tests {
             "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
             "PIP_LOG": {"status": "present", "value": ""},
             "XDG_CONFIG_HOME": {"status": "unknown"},
+            "TMPDIR": {"status": "present", "value": "/tmp/startup"},
             "PWD": {"status": "present", "value": "/workspace/initial"}
         });
         let saved = serde_json::from_value(record.clone()).unwrap();
@@ -2030,29 +2059,17 @@ mod tests {
                 "{name}"
             );
         }
-        for name in [
-            "GIT_CONFIG_NOSYSTEM",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_DIR",
-            "GIT_TEST_FSMONITOR",
-        ] {
-            assert_eq!(
-                exports.get(name).copied(),
-                Some(&ShellEnvironmentValue::Absent),
-                "{name}"
-            );
+        for name in ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "CURL_HOME"] {
+            assert!(!exports.contains_key(name), "{name}");
         }
-        assert_eq!(
-            exports.get("XDG_CONFIG_HOME").copied(),
-            Some(&ShellEnvironmentValue::Unknown)
-        );
-        assert!(!exports.contains_key("PWD"));
+        for name in ["PATH", "PWD", "TMPDIR", "XDG_CONFIG_HOME"] {
+            assert_eq!(exports.get(name).copied(), Some(&ShellEnvironmentValue::Unknown));
+        }
         assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());
-        assert!(check.shell_state_before.exported_variable("PWD").is_none());
+        assert!(check.shell_state_before.exported_variable("TMPDIR").is_none());
         assert_eq!(
             check.shell_state_before.observability.variables,
-            caushell_types::ShellStateKnowledge::Unknown,
+            caushell_types::ShellStateKnowledge::ExportedOnly,
         );
         assert!(check.shell_state_before.execution_frame.is_none());
         record.as_object_mut().unwrap().remove("hook_environment");
@@ -2078,6 +2095,18 @@ mod tests {
             .unwrap()
             .is_none()
         );
+        super::startup_context::remove(
+            &config.store_root, &context.session_id, Path::new("/other"),
+        ).unwrap();
+        assert!(super::startup_context::read(
+            &config.store_root, &context.session_id, &config.workspace_root,
+        ).unwrap().is_some());
+        super::startup_context::remove(
+            &config.store_root, &context.session_id, &config.workspace_root,
+        ).unwrap();
+        assert!(super::startup_context::read(
+            &config.store_root, &context.session_id, &config.workspace_root,
+        ).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 

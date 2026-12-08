@@ -30,11 +30,11 @@ fn check(command: &str, decision: Decision) -> CheckResponse {
 }
 
 #[test]
-fn observed_procps_lookup_enables_only_proven_single_frame_queries() {
-    use Decision::{Allow, NeedApproval};
+fn a_native_variant_does_not_change_interactive_mode() {
+    use Decision::NeedApproval;
 
     for (command, variant, expected) in [
-        ("top -n 1", Some("procps_ng"), Allow),
+        ("top -n 1", Some("procps_ng"), NeedApproval),
         // A parent observation does not attest lookup inside watch's child shell.
         ("watch -d 'top -n1 | grep fixture'", Some("procps_ng"), NeedApproval),
         ("top -n 2", Some("procps_ng"), NeedApproval),

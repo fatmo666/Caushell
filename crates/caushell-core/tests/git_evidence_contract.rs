@@ -377,6 +377,35 @@ fn session_git_system_config_respects_command_environment() {
 }
 
 #[test]
+fn changed_command_lookup_does_not_reuse_session_git_config() {
+    for command in [
+        "PATH=/opt/tools:/usr/bin:/bin git ls-files",
+        "export PATH=/opt/tools:/usr/bin:/bin; git ls-files",
+        "unset PATH; git ls-files",
+        "env PATH=/opt/tools:/usr/bin:/bin git ls-files",
+    ] {
+        let mut request = request_with_current_git_files(command);
+        request.shell_state_before.git_system_config = Some("/etc/gitconfig".into());
+        let response = check_current_git_files(request);
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}: {:?}", response.reasons);
+        assert!(response.decision_trace.evidence.iter().all(|e| {
+            !matches!(&e.kind, EvidenceKind::ToolConfigParse(config)
+                if config.files.iter().any(|file| file.path == "/etc/gitconfig"))
+        }), "{command}");
+    }
+
+    for command in [
+        "PATH=/opt/tools:/usr/bin:/bin GIT_CONFIG_SYSTEM=/trusted/gitconfig git ls-files",
+        "env PATH=/opt/tools:/usr/bin:/bin GIT_CONFIG_SYSTEM=/trusted/gitconfig git ls-files",
+    ] {
+        let mut request = request_with_current_git_files(command);
+        request.shell_state_before.git_system_config = Some("/etc/gitconfig".into());
+        let response = check_current_git_files(request);
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn git_config_observation_does_not_override_a_write_in_the_current_action() {
     let r = check_current_git_files(request_with_current_git_files(
         "cp a .git/config; GIT_CONFIG_SYSTEM=/trusted/gitconfig git diff -- a",

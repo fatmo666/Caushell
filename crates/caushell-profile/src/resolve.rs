@@ -792,6 +792,7 @@ fn resolve_invocation_with_proofs<'a>(
                     && bindings.function_binding(command_name).is_none())
             && other_prefixes().all(|assignment| {
                 matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
+                    || crate::execution_environment::is_locale_setting(&assignment.name)
             }))
     {
         return ResolveInvocationResult::SelectionError {

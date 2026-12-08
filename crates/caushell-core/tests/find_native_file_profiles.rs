@@ -292,6 +292,8 @@ fn prior_redirections_keep_standard_tool_rules() {
 fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip",
+        "LC_ALL=C zipinfo ./report.zip",
+        "LANG=C LC_CTYPE=C zipinfo ./report.zip",
         "ZIPINFO=other.zip zipinfo ./report.zip",
         "zipinfo 'reports/*.zip'",
         "zipinfo -M ./report.zip",
@@ -309,6 +311,7 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     }
     for command in [
         "zipinfo ./report.zip > /opt/shared/listing.txt",
+        "LC_ALL=C zipinfo ./report.zip > /opt/shared/listing.txt",
         "find . -name '*.jar' -exec zipinfo {} \\; > /opt/shared/listing",
         "PATH=./bin; zipinfo ./report.zip > /opt/shared/listing.txt",
         "PATH=./bin; torsocks zipinfo ./report.zip",
@@ -321,6 +324,18 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     assert!(local_program.decision_trace.execution_semantics.iter().all(
         |entry| !matches!(entry.form_id.as_str(), "list_members" | "listing_usage" | "__info_zip_listing_effect_envelope__")
     ));
+}
+
+#[test]
+fn bash_startup_defaults_preserve_standard_tool_lookup() {
+    let mut request = request("LC_ALL=C zipinfo -1 ./report.zip", false);
+    request.shell_state_before.bash_startup_defaults = Some(BashStartupDefaults {
+        ifs: " \t\n".into(),
+        globignore: None,
+        noglob: false,
+    });
+    let result = ShellQueryCore::new().check(request);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
 }
 
 #[test]

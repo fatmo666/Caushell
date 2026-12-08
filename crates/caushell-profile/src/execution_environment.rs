@@ -14,6 +14,14 @@ pub fn non_path_prefix_assignments(
     command.prefix_assignments.iter().filter(|assignment| assignment.name != "PATH")
 }
 
+pub(crate) fn is_locale_setting(name: &str) -> bool {
+    matches!(
+        name,
+        "LANG" | "LC_ALL" | "LC_COLLATE" | "LC_CTYPE" | "LC_MESSAGES" | "LC_MONETARY"
+            | "LC_NUMERIC" | "LC_TIME"
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Scope<'a> {
     Command(&'a CommandFact),

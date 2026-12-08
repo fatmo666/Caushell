@@ -3,26 +3,17 @@ use std::{collections::BTreeMap, ffi::OsString};
 use super::*;
 use caushell_types::{
     ExecutionFrameObservation, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot,
-    ShellValueSnapshot, ShellVariableSnapshot,
+    ShellStateKnowledge, ShellValueSnapshot, ShellVariableSnapshot,
 };
 
 const DIRECTORY: &str = "claude-session-start";
 const SCHEMA: u8 = 2;
 const MAX_FIELD_BYTES: usize = 4096;
-const GIT_ENVIRONMENT_INPUTS: &[&str] = &[
-    "GIT_CONFIG_SYSTEM",
-    "GIT_CONFIG_NOSYSTEM",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_DIR",
-    "GIT_COMMON_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_TEST_FSMONITOR",
-    "GIT_EXTERNAL_DIFF",
-    "HOME",
-    "XDG_CONFIG_HOME",
+const BASH_TOOL_ENVIRONMENT: &[&str] = &[
+    "PATH", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "SHELL", "_", "BASHOPTS", "SHELLOPTS",
+    "IFS", "GLOBIGNORE", "COLUMNS", "LINES", "AI_AGENT", "GIT_EDITOR", "CLAUDE_ENV_FILE",
+    "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_EFFORT",
 ];
 
 #[derive(Deserialize)]
@@ -70,17 +61,9 @@ impl StartupContext {
         let Some(environment) = &self.hook_environment else {
             return;
         };
-        // SessionStart supplies initial exports; the Bash frame can supply later exports.
+        state.observability.variables = ShellStateKnowledge::ExportedOnly;
         for (name, value) in environment {
-            // Bash and Claude Code supply these values when starting a tool.
-            if matches!(
-                name.as_str(),
-                "PWD" | "OLDPWD" | "SHLVL" | "SHELL" | "_" | "BASHOPTS" | "SHELLOPTS"
-                    | "IFS" | "GLOBIGNORE"
-                    | "COLUMNS" | "LINES" | "AI_AGENT" | "GIT_EDITOR" | "CLAUDE_ENV_FILE"
-                    | "CLAUDE_PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PROJECT_DIR"
-                    | "CLAUDE_CODE_EXECPATH" | "CLAUDE_EFFORT"
-            ) {
+            if BASH_TOOL_ENVIRONMENT.contains(&name.as_str()) {
                 continue;
             }
             state.environment.push(ShellEnvironmentSnapshot {
@@ -95,13 +78,11 @@ impl StartupContext {
                 });
             }
         }
-        for &name in GIT_ENVIRONMENT_INPUTS {
-            if !environment.contains_key(name) {
-                state.environment.push(ShellEnvironmentSnapshot {
-                    name: name.into(),
-                    value: ShellEnvironmentValue::Absent,
-                });
-            }
+        for &name in BASH_TOOL_ENVIRONMENT {
+            state.environment.push(ShellEnvironmentSnapshot {
+                name: name.into(),
+                value: ShellEnvironmentValue::Unknown,
+            });
         }
     }
 
@@ -178,6 +159,18 @@ pub(crate) fn read(
     };
     let record: StartupContext = serde_json::from_slice(&bytes)?;
     Ok(record.valid_for(session, workspace).then_some(record))
+}
+
+pub(crate) fn remove(store: &Path, session: &str, workspace: &Path) -> Result<(), HookError> {
+    let directory = store.join(DIRECTORY);
+    if !has_real_session_id(session) || !directory.is_dir() {
+        return Ok(());
+    }
+    let _lock = acquire_exclusive_lock(&directory.join("capture.lock"))?;
+    if read(store, session, workspace)?.is_some() {
+        remove_private_file_if_exists(&record_path(store, session))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn capture(

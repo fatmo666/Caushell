@@ -42,6 +42,10 @@ impl<V> BindingMap<V> {
         self.writes.contains_key(name) || self.base.contains_key(name)
     }
 
+    pub fn has_write(&self, name: &str) -> bool {
+        self.writes.contains_key(name)
+    }
+
     pub fn insert(&mut self, name: String, value: V) {
         self.writes.insert(name, Some(value));
     }

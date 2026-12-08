@@ -499,6 +499,10 @@ impl SessionBindings {
         }
     }
 
+    pub fn variable_changed_in_request(&self, name: &str) -> bool {
+        self.variable_presence.has_write(name) || self.child_environment.has_write(name)
+    }
+
     pub fn mark_variable_presence_unknown(&mut self, name: &str) {
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
@@ -730,10 +734,10 @@ impl SessionBindings {
         }
 
         if let Some(defaults) = &shell_state.bash_startup_defaults {
-            bindings.insert_exact_scalar("IFS", &defaults.ifs);
+            bindings.insert_scalar_binding("IFS", &defaults.ifs);
             match &defaults.globignore {
-                Some(value) => bindings.insert_exact_scalar("GLOBIGNORE", value),
-                None => bindings.remove("GLOBIGNORE"),
+                Some(value) => bindings.insert_scalar_binding("GLOBIGNORE", value),
+                None => bindings.remove_variable_binding("GLOBIGNORE"),
             }
             bindings.startup_noglob = Some(defaults.noglob);
         }
@@ -915,12 +919,16 @@ impl SessionBindings {
     }
 
     pub fn insert_exact_scalar(&mut self, name: &str, value: impl Into<String>) {
+        let value = value.into();
+        self.update_exported_value(name, SessionValue::exact_scalar(value.clone()));
+        self.insert_scalar_binding(name, value);
+    }
+
+    fn insert_scalar_binding(&mut self, name: &str, value: impl Into<String>) {
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
             .insert(name.into(), VariablePresence::Present);
-        let value = value.into();
-        self.update_exported_value(name, SessionValue::exact_scalar(value.clone()));
         self.session_variables
             .insert(name.to_string(), SessionValue::exact_scalar(value));
     }
@@ -1163,6 +1171,10 @@ impl SessionBindings {
 
     pub fn remove(&mut self, name: &str) {
         self.invalidate_environment_observations(name);
+        self.remove_variable_binding(name);
+    }
+
+    fn remove_variable_binding(&mut self, name: &str) {
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
