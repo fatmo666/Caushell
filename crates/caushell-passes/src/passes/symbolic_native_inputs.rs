@@ -36,7 +36,6 @@ fn closed_effects(
         && resolved.materialized_projection.invocation.args.first().is_some_and(|flag| {
             caushell_profile::gnu_gzip_read_mode(
                 profile, flag, &caushell_profile::ExecutionEnvironment::inherited(bindings),
-                resolved.has_ordinary_native_lookup(),
             )
                 .is_some_and(caushell_profile::GnuGzipReadMode::is_inspection)
         });

@@ -1047,7 +1047,7 @@ fn resolve_invocation_with_proofs<'a>(
             let gzip_read_mode = (ordinary_native_lookup || native_variant.is_some())
                 .then(|| materialized_projection.invocation.args.first())
                 .flatten()
-                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, &environment, ordinary_native_lookup));
+                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, &environment));
             crate::native_effect_envelope::close_symbolic_shell_argv(
                 profile, &materialized_projection, gzip_read_mode, &mut bound,
             );

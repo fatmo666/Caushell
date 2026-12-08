@@ -32,9 +32,6 @@ pub(super) fn refine(
     let Some(profile) = registry.lookup(&name).profile else {
         return;
     };
-    let ordinary_native_lookup = matches!(result,
-        ResolveInvocationArtifactResult::Resolved(invocation)
-            if invocation.has_ordinary_native_lookup());
     let contract = profile
         .native_argv_effect_envelope
         .unwrap_or(NativeArgvEffectEnvelope::ContentRead);
@@ -72,7 +69,7 @@ pub(super) fn refine(
         && matches!(bindings.command_lookup_domain(), CommandLookupDomain::External)
         && matches!(result, ResolveInvocationArtifactResult::Resolved(r)
             if gnu_gzip_read_mode(
-                profile, &argv.args[0], &ExecutionEnvironment::for_command(bindings, command), ordinary_native_lookup,
+                profile, &argv.args[0], &ExecutionEnvironment::for_command(bindings, command),
             )
                 .is_some_and(|mode| mode.is_inspection() && mode.owns_argv_gap(&r.bound))
                 && r.bound.effects.iter().all(super::symbolic_native_inputs::read_effect));
