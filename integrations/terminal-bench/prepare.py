@@ -53,7 +53,7 @@ def main():
       state_dir='/tmp/.caushell-session-'+uuid.uuid4().hex,
       docker=a.docker,owner=owner,compose=str(output/'compose.json'),outputs=str(output/'outputs'),trial=owner,host_workdir=str(output),
       system_prompt=a.system_prompt.read_text(),agent_timeout=config.get('agent',{}).get('timeout_sec'),local_model_launch_authorized=a.authorize_local,
-      fixture_steps=json.loads(a.steps.read_text()) if a.steps else [],model='fixture-model',native_max_tokens=32000)
+      fixture_steps=json.loads(a.steps.read_text()) if a.steps else [],model='fixture-model')
     if a.mode=='local':
         plan['provider']=json.loads(a.provider.read_text());plan['model']=plan['provider']['model']
     save(output/'plan.json',plan)

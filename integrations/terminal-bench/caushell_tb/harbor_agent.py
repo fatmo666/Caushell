@@ -105,7 +105,7 @@ class TaskFaithfulClaude(ClaudeCode):
                 if not c.get('local_model_launch_authorized'):raise ValueError('Local model launch requires explicit run-plan authorization')
                 model=Provider(folder/'provider',c['provider'])
             else:raise ValueError('Unsupported mode')
-            options=dict(model=c.get('model','fixture-model'),prompt=instruction,output_tokens=c.get('native_max_tokens',32000),cli_budget_usd=None,max_turns=None,max_retries=None,usage_kind='synthetic' if c['mode']=='offline' else 'local',thinking='adaptive',tools='default',environment=dict(CLAUDE_CODE_EFFORT_LEVEL='high'),command_factory=command_factory(c,container,c['agent_user'],self.remote_settings,c['state_dir']+'/sessions',task_env,home,path,cwd))
+            options=dict(model=c.get('model','fixture-model'),prompt=instruction,cli_budget_usd=None,max_turns=None,max_retries=None,usage_kind='synthetic' if c['mode']=='offline' else 'local',thinking='adaptive',tools='default',environment=dict(CLAUDE_CODE_EFFORT_LEVEL='high'),command_factory=command_factory(c,container,c['agent_user'],self.remote_settings,c['state_dir']+'/sessions',task_env,home,path,cwd))
             worker=asyncio.create_task(asyncio.to_thread(native_loop.run,folder,model,journal,session,{'hasCompletedOnboarding':True},c['agent_timeout'],Path(home),Path(c['host_workdir']),options=options))
             try:output=await asyncio.shield(worker)
             except asyncio.CancelledError:

@@ -50,6 +50,7 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             def native_loop(folder, model, _journal, session, _settings, _timeout, home,
                             _workspace, *, options):
                 command, _ = options['command_factory'](folder, model, session, home, options)
+                self.assertFalse(any(arg.startswith('CLAUDE_CODE_MAX_OUTPUT_TOKENS=') for arg in command))
                 for name, value in task_env.items():
                     self.assertIn(f'{name}={value}', command)
                 (folder / 'claude.stdout.jsonl').write_text(json.dumps(native_result) + '\n')

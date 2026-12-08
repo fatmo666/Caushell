@@ -19,8 +19,6 @@ def invocation(folder, model, session, home, options):
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_TELEMETRY="1",
                DISABLE_ERROR_REPORTING="1", DISABLE_AUTOUPDATER="1",
                CLAUDE_CODE_SDK_READS_SESSION_STATE="1")
-    if options.get("output_tokens") is not None:
-        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(options["output_tokens"])
     if options.get("max_retries") is not None:
         env["CLAUDE_CODE_MAX_RETRIES"] = str(options["max_retries"])
     if options["usage_kind"] != "synthetic":
@@ -45,7 +43,7 @@ def invocation(folder, model, session, home, options):
 
 def run(folder, model, journal, session, settings, timeout, home, workspace, options=None):
     options = dict(dict(model="claude-sonnet-4-5", prompt="Run this isolated engineering fixture.",
-                        output_tokens=1024, cli_budget_usd="0.01", usage_kind="synthetic",
+                        cli_budget_usd="0.01", usage_kind="synthetic",
                         thinking="disabled", max_retries=0), **(options or {}))
     save(folder / "settings.json", settings)
     command, env = options["command_factory"](folder, model, session, home, options) if "command_factory" in options else invocation(folder, model, session, home, options)
