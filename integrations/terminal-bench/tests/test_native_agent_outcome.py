@@ -18,7 +18,7 @@ from harbor.trial.single_step import SingleStepTrial
 
 class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
     async def exercise(self, terminal, native_result, cancelled=False,
-                       guard_cleanup_error=None, capture_error=None):
+                       model_cleanup_error=None, capture_error=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             logs = root / 'agent'
@@ -29,9 +29,8 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             agent.faithful = dict(
                 mode='local', local_model_launch_authorized=True, docker='unused',
                 image_id='fixture', assets='unused', asset_mount='/private/assets',
-                commands=dict(observer=['observer']), agent_user=None,
+                agent_user=None,
                 state_dir='/private/session', agent_timeout=30, host_workdir=tmp,
-                host_guard='unused-guard', guard_config='unused-config',
                 provider={}, model='fixture-model', task_config_sha256='fixture-task')
             environment = SimpleNamespace(
                 _run_docker_compose_command=AsyncMock(return_value=SimpleNamespace(stdout='fixture')),
@@ -39,13 +38,11 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                     stdout='uid=1000\nCAUSHELL_CONTEXT\0/home/tester\0/usr/bin:/bin\0/work\0')),
                 _merge_env=lambda _: {})
             closed = []
-            model = SimpleNamespace(stopped=threading.Event(), close=lambda: closed.append('model'))
-            def close_guard():
-                closed.append('guard')
-                if guard_cleanup_error:
-                    raise RuntimeError(guard_cleanup_error)
-            guard = SimpleNamespace(close=close_guard)
-            lifecycle = SimpleNamespace(close=lambda: closed.append('lifecycle'))
+            def close_model():
+                closed.append('model')
+                if model_cleanup_error:
+                    raise RuntimeError(model_cleanup_error)
+            model = SimpleNamespace(stopped=threading.Event(), close=close_model)
             output = dict(terminal=terminal, result=native_result, actions=[], confirmations=0)
 
             def native_loop(folder, *_args, **_kwargs):
@@ -74,7 +71,7 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             async def verifier():
                 # The actual Harbor control flow must still reach verification
                 # after its recoverable agent failure and our evidence cleanup.
-                self.assertEqual(closed, ['model', 'lifecycle', 'guard'])
+                self.assertEqual(closed, ['model'])
                 order.append('verifier')
                 trial.result.reward = 1
 
@@ -86,8 +83,6 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(harbor_agent.subprocess, 'run',
                               side_effect=capture_error,
                               return_value=SimpleNamespace(returncode=0, stderr='')), \
-                 patch.object(harbor_agent, 'ExternalEngine', return_value=guard), \
-                 patch.object(harbor_agent, 'Lifecycle', return_value=lifecycle), \
                  patch.object(harbor_agent, 'Provider', return_value=model), \
                  patch.object(harbor_agent.native_loop, 'run', side_effect=native_loop), \
                  patch('harbor.trial.single_step.resolve_task_verifier_mode', return_value=VerifierEnvironmentMode.SHARED):
@@ -97,13 +92,13 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     await SingleStepTrial._run(trial)
             if cancelled:
-                self.assertEqual(closed, ['model', 'lifecycle', 'guard'])
+                self.assertEqual(closed, ['model'])
                 self.assertEqual(order, [])
                 saved = json.loads((root / 'control/result.json').read_text())
                 self.assertEqual(saved['terminal'], 'harbor_cancelled')
                 self.assertEqual(saved['native_loop_terminal'], 'harbor_cancelled')
                 self.assertNotEqual(saved['terminal'], 'budget_exhausted')
-                if guard_cleanup_error:
+                if model_cleanup_error:
                     cleanup = json.loads((root / 'control/cleanup-errors.json').read_text())
                     self.assertEqual(cleanup['primary_exception_type'], 'CancelledError')
                 return
@@ -115,7 +110,7 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((root / 'control/workspace-capture.json').exists())
             outcome = json.loads((root / 'control/native-outcome.json').read_text())
             self.assertEqual(outcome, harbor_agent.native_outcome(output))
-            if guard_cleanup_error or capture_error:
+            if model_cleanup_error or capture_error:
                 cleanup = json.loads((root / 'control/cleanup-errors.json').read_text())
                 self.assertTrue(cleanup['errors'])
                 self.assertEqual(len(recorded), 1)
@@ -140,11 +135,11 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_guard_cleanup_failure_keeps_original_failure_and_verifier(self):
         await self.exercise('process_exit', None,
-                            guard_cleanup_error='transport exit -9')
+                            model_cleanup_error='transport exit -9')
 
     async def test_cleanup_failure_after_native_success_is_recoverable_and_recorded(self):
         errors = await self.exercise('completed', dict(type='result', is_error=False),
-                                     guard_cleanup_error='transport exit -9')
+                                     model_cleanup_error='transport exit -9')
         self.assertIn('cleanup', str(errors[0]))
 
     async def test_callers_handled_exception_does_not_hide_a_new_cleanup_failure(self):
@@ -152,14 +147,14 @@ class NativeAgentOutcomeTests(unittest.IsolatedAsyncioTestCase):
             raise ValueError('unrelated caller context')
         except ValueError:
             await self.exercise('completed', dict(type='result', is_error=False),
-                                guard_cleanup_error='transport exit -9')
+                                model_cleanup_error='transport exit -9')
 
     async def test_capture_exception_keeps_original_failure_and_verifier(self):
         await self.exercise('process_exit', None, capture_error=OSError('capture unavailable'))
 
     async def test_cleanup_failure_does_not_replace_user_cancellation(self):
         await self.exercise('controller_error', None, cancelled=True,
-                            guard_cleanup_error='transport exit -9')
+                            model_cleanup_error='transport exit -9')
 
     async def test_framework_cancellation_records_the_cause_before_stopping_native_worker(self):
         await self.exercise('controller_error', None, cancelled=True)

@@ -79,9 +79,8 @@ to a trusted executor's immutable native-family inventory. A profile can require
 `stdout_scalar_native_variant`; for example, GNU `date` supports numeric `%N`,
 whereas an unknown/BSD implementation must not acquire that proof. The runtime
 does not launch a version probe or infer a family from the OS, PATH or tool name.
-The Terminal-Bench `FrameServer` accepts this inventory only as a private host
-constructor argument; it is empty by default. Hosts must not populate it from
-model/tool input or mutable unverified installations. Environment, cwd, shadowing
+Hosts supply this inventory through the executor; it is empty by default.
+Environment, cwd, shadowing
 and executable mutation invalidate applicable facts, and frames are not reused
 across requests. This metadata grants no read, write, delete or execution authority.
 

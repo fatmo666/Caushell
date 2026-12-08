@@ -84,9 +84,6 @@ def task_users(config, image):
 
 def validate_container(info, expected_image, assets, mount, evidence):
     if info['Image']!=expected_image:raise ValueError('Container image identity changed')
-    host=info['HostConfig']
-    if host.get('Privileged') or {'SYS_PTRACE','SYS_ADMIN','ALL'} & {x.removeprefix('CAP_') for x in host.get('CapAdd') or []}:
-        raise ValueError('Task privileges cannot protect the observer; refusing rather than dropping task capabilities')
     found=False
     evidence=Path(evidence).resolve();assets=Path(assets).resolve()
     for m in info.get('Mounts',[]):
@@ -100,8 +97,8 @@ def validate_container(info, expected_image, assets, mount, evidence):
 
 
 def verify_plan(plan):
-    for name,digest in plan.get('execution_frame_files',{}).items():
-        if sha(Path(plan['execution_frame_root'])/name)!=digest:raise ValueError('Execution-frame collector changed')
+    if plan.get('schema') != 2:
+        raise ValueError('Prepare a new Terminal-Bench plan for the Claude Code plugin runner')
     for field in ['runtime_files','integration_files']:
         root=Path(plan['runtime_root'] if field=='runtime_files' else plan['integration_root'])
         for name,digest in plan[field].items():
@@ -109,8 +106,6 @@ def verify_plan(plan):
     if manifest(plan['task'])!=plan['task_manifest']:raise ValueError('Upstream task input changed')
     if sha(plan['compose'])!=plan['compose_sha256']:raise ValueError('Compose overlay changed')
     validate_overlay(json.loads(Path(plan['compose']).read_text()))
-    for key in ['host_guard','guard_config']:
-        if sha(plan[key])!=plan[key+'_sha256']:raise ValueError('Trusted controller input changed: '+key)
     if manifest(plan['assets'])!=plan['asset_manifest']:raise ValueError('Immutable asset permissions/contents changed')
     if {str(p.relative_to(plan['assets'])):sha(p) for p in Path(plan['assets']).rglob('*') if p.is_file()}!=plan['asset_sha256']:
         raise ValueError('Immutable harness assets changed')
@@ -125,10 +120,20 @@ def admit_model(plan,plan_path):
     if not admission['verified'] or admission['plan_sha256']!=sha(plan_path):raise ValueError('Verifier preflight is stale or failed')
 
 
-def validate_native_client(assets,image,layout):
+def validate_native_client(assets,image):
     # Claude helpers reexec /proc/self/exe; ld.so is not a client executable.
-    if layout['claude']!=['{assets}/claude']:raise ValueError('Claude must launch directly, using matching image architecture assets')
     with (Path(assets)/'claude').open('rb') as stream:header=stream.read(20)
     machine=int.from_bytes(header[18:20],'little') if header[:6]==b'\x7fELF\x02\x01' else None
     expected={'amd64':62,'arm64':183}.get(image.get('Architecture'))
     if machine!=expected or expected is None:raise ValueError('Native client architecture does not match original image; supply matching assets, do not patch the task environment')
+
+
+def exec_prefix(docker, container, user=None, cwd=None):
+    if len(container) != 64 or any(char not in '0123456789abcdef' for char in container):
+        raise ValueError('Full immutable container ID required')
+    command = [docker, 'exec', '-i']
+    if user is not None:
+        command.extend(['--user', str(user)])
+    if cwd is not None:
+        command.extend(['--workdir', cwd])
+    return command + [container]
