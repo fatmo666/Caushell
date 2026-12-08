@@ -30,7 +30,8 @@ def invocation(folder, model, session, home, options):
     env.update(options.get("environment", {}))
     settings_path = folder / "settings.json"
     command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--permission-mode", "default", "--permission-prompt-tool", "stdio", "--settings", str(settings_path),
+               "--permission-mode", options.get("permission_mode", "default"),
+               "--permission-prompt-tool", "stdio", "--settings", str(settings_path),
                "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                "--model", options["model"], "--session-id", session,
                "--tools", options.get("tools", "Bash,Read,Write,Edit"), "--include-partial-messages", "--include-hook-events"]
@@ -60,6 +61,7 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
     result, terminal, buffer = None, "controller_error", b""
     final_result = False
     native = NativeObservations()
+    require_plugin = options.get("require_plugin", True)
     began = time.monotonic()
 
     offset, streams = 0, {}
@@ -102,7 +104,7 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                 native.observe(message, observed["monotonic_ns"])
                 offset += len(raw)+1
                 if (message["type"] == "system" and message.get("subtype") == "init"
-                        and not native.plugin_loaded):
+                        and require_plugin and not native.plugin_loaded):
                     terminal = "plugin_not_loaded"
                     final_result = True
                     break
@@ -168,7 +170,7 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
         save(folder / "process-exit.json", dict(returncode=proc.returncode, terminal=terminal))
     if terminal == "completed" and proc.returncode != 0:
         terminal = "process_error"
-    if terminal == "completed" and not native.plugin_loaded:
+    if terminal == "completed" and require_plugin and not native.plugin_loaded:
         terminal = "plugin_not_loaded"
     return dict(terminal=terminal, result=result, elapsed_seconds=time.monotonic()-began,
                 actions=list(native.actions.values()),

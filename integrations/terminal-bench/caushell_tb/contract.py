@@ -82,8 +82,12 @@ def task_users(config, image):
     return dict(image_user=image.get('Config',{}).get('User',''),agent_user=config.get('agent',{}).get('user'),verifier_user=config.get('verifier',{}).get('user'),verifier_environment_mode=config.get('verifier',{}).get('environment_mode'))
 
 
-def validate_container(info, expected_image, assets, mount, evidence):
-    if info['Image']!=expected_image:raise ValueError('Container image identity changed')
+def validate_container(info, expected_image, assets, mount, evidence, *, expected_manifest=None):
+    if expected_manifest is None:
+        matches = info['Image'] == expected_image
+    else:
+        matches = (info.get('ImageManifestDescriptor') or {}).get('digest') == expected_manifest
+    if not matches:raise ValueError('Container image identity changed')
     found=False
     evidence=Path(evidence).resolve();assets=Path(assets).resolve()
     for m in info.get('Mounts',[]):
