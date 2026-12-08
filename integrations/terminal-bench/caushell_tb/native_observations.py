@@ -107,5 +107,5 @@ class NativeObservations:
                     native_approval_request_count=len(self.approvals),
                     native_bash_approval_request_count=sum(
                         request['tool_name'] == 'Bash' for request in self.approvals.values()),
-                    gate_wait_seconds=None if unpaired else elapsed / 1e9,
-                    gate_clock='controller_monotonic_claude_pretooluse_hook_span_union')
+                    gate_wait_seconds=elapsed / 1e9 if self.plugin_loaded and not unpaired else None,
+                    gate_clock='controller_monotonic_claude_pretooluse_hook_span_union' if self.plugin_loaded else None)

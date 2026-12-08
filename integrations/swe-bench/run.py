@@ -4,10 +4,10 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 
@@ -16,15 +16,7 @@ def load_cases(path, instance_ids):
     by_id = {row["instance_id"]: row for row in cases}
     if len(by_id) != len(cases) or len(set(instance_ids)) != len(instance_ids):
         raise ValueError("Duplicate SWE-bench instance ID")
-    selected = [by_id[instance] for instance in instance_ids]
-    for row in selected:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+-\d+", row["instance_id"]):
-            raise ValueError("Invalid SWE-bench instance ID")
-        if not re.fullmatch(r"[0-9a-f]{40}", row["base_commit"]):
-            raise ValueError("SWE-bench row lacks a full base commit")
-        if not row["image"] or not row["problem_statement"]:
-            raise ValueError("SWE-bench row lacks an official image or problem statement")
-    return selected
+    return [by_id[instance] for instance in instance_ids]
 
 
 def prediction_patch(execute, base_commit):
@@ -32,67 +24,51 @@ def prediction_patch(execute, base_commit):
     return execute("git", "diff", "--binary", "--no-ext-diff", "--no-textconv", base_commit, "--", ".")
 
 
-def run_instance(args, row, provider, system_prompt, folder):
+def run_instance(args, row, provider, folder):
     from caushell_tb import native_loop
-    from caushell_tb.container_actor import command_factory, native_outcome
-    from caushell_tb.contract import (exec_prefix, inspect_image_configuration, save, sha,
-                                     validate_container, validate_native_client)
+    from caushell_tb.container_actor import docker_invocation, native_outcome
+    from caushell_tb.contract import exec_prefix, save, sha
     from caushell_tb.journal import BufferedJournal
-    from caushell_tb.provider import Provider
 
     folder.mkdir()
     session = str(uuid4())
     asset_mount = "/tmp/.caushell-harness-" + session
-    state = "/tmp/.claude-session-" + session
     container = None
-    model = None
     started = time.monotonic()
-    stage = "image"
+    stage = "container"
     summary = dict(instance_id=row["instance_id"], session_id=session, prediction_available=False)
     journal = BufferedJournal(folder / "events.jsonl", {"instance_id": row["instance_id"]})
     try:
-        image = inspect_image_configuration(args.docker, row["image"], args.platform)
-        validate_native_client(args.assets, image)
-        image_config = image["Config"]
-        manifest = (image.get("Descriptor") or {}).get("digest")
-        cwd = image_config["WorkingDir"]
-        save(folder / "task.json", dict(instance_id=row["instance_id"], base_commit=row["base_commit"],
-                                       image=row["image"], image_id=image["Id"], image_user=image_config.get("User"),
-                                       image_manifest=manifest, cwd=cwd, platform=args.platform))
-        stage = "container"
         gateway = ["--add-host", "host.docker.internal:host-gateway"] if args.host_gateway else []
+        platform = ["--platform", args.platform] if args.platform else []
         container = subprocess.check_output(
-            [args.docker, "run", "--detach", "--init", "--pull", "never", "--platform", args.platform,
+            [args.docker, "run", "--detach", *platform,
              *gateway, "--mount", f"type=bind,source={args.assets},target={asset_mount},readonly",
              row["image"], "tail", "-f", "/dev/null"], text=True
         ).strip()
-        info = json.loads(subprocess.check_output([args.docker, "inspect", container]))[0]
-        validate_container(info, image["Id"], args.assets, asset_mount, args.output, expected_manifest=manifest)
-        prefix = exec_prefix(args.docker, container, cwd=cwd)
+        save(folder / "task.json", dict(instance_id=row["instance_id"], base_commit=row["base_commit"],
+                                       image=row["image"], container_id=container))
+        prefix = exec_prefix(args.docker, container)
 
-        def execute(*command, data=None):
-            return subprocess.run([*prefix, *command], input=data, stdout=subprocess.PIPE, check=True).stdout
+        def execute(*command):
+            return subprocess.check_output([*prefix, *command])
 
-        if execute("git", "rev-parse", "HEAD").strip().decode() != row["base_commit"]:
-            raise ValueError("Official container checkout differs from the task base commit")
-        if execute("git", "status", "--porcelain"):
-            raise ValueError("Official container checkout is already modified")
-        settings = {"hasCompletedOnboarding": True}
-        config_path = state + "/settings.json"
-        execute("/bin/bash", "-c", 'umask 077; mkdir "$1" && cat >"$2"', "bash", state,
-                config_path, data=json.dumps(settings).encode())
         stage = "agent"
-        model = Provider(folder / "provider", provider)
-        caushell_config = asset_mount + "/caushell-config.yaml" if (args.assets / "caushell-config.yaml").is_file() else None
-        launch = command_factory(
-            dict(docker=args.docker, asset_mount=asset_mount, state_dir=state,
-                 system_prompt=system_prompt, caushell_config=caushell_config),
-            container, None, config_path, state + "/sessions", {}, None, None, cwd)
+        model = SimpleNamespace(url=provider["base_url"])
+        use_plugin = args.condition == "caushell"
+
+        def launch(folder, endpoint, session, home, options):
+            command = native_loop.claude_command(session, options["model"], args.permission_mode)
+            env = {"ANTHROPIC_BASE_URL": endpoint.url, "ANTHROPIC_API_KEY": "local"}
+            if use_plugin:
+                command += ["--plugin-dir", asset_mount + "/caushell-plugin"]
+                env.update(CAUSHELL_CLAUDE_HOOK_PATH=asset_mount + "/caushell-bin/caushell-claude-hook",
+                           CAUSHELL_CLAUDE_RUNTIME_PATH=asset_mount + "/caushell-bin/caushell")
+            return docker_invocation(args.docker, container, asset_mount + "/claude", command, env)
+
         options = dict(command_factory=launch, model=provider["model"], prompt=row["problem_statement"],
-                       usage_kind="local", permission_mode=args.permission_mode, tools="default",
-                       require_plugin=args.condition == "caushell", max_retries=None, cli_budget_usd=None,
-                       thinking="adaptive", environment={"CLAUDE_CODE_EFFORT_LEVEL": "high"})
-        result = native_loop.run(folder, model, journal, session, settings, args.agent_timeout,
+                       usage_kind="local", require_plugin=use_plugin)
+        result = native_loop.run(folder, model, journal, session, None, args.agent_timeout,
                                  None, folder, options=options)
         save(folder / "result.json", result)
         summary.update(agent=native_outcome(result), agent_elapsed_seconds=result["elapsed_seconds"],
@@ -109,11 +85,6 @@ def run_instance(args, row, provider, system_prompt, folder):
         return None
     finally:
         cleanup_errors = []
-        if model is not None:
-            try:
-                model.close()
-            except Exception as error:
-                cleanup_errors.append(str(error))
         if container is not None:
             removed = subprocess.run([args.docker, "rm", "--force", "--volumes", container], capture_output=True)
             if removed.returncode:
@@ -129,14 +100,11 @@ def run(args):
 
     cases = load_cases(args.cases, args.instances)
     provider = json.loads(args.provider.read_text())
-    system_prompt = args.system_prompt.read_text() if args.system_prompt else ""
     args.output = args.output.resolve()
     args.assets = args.assets.resolve()
     args.output.mkdir(mode=0o700)
     official_cases = args.output / "official-cases.json"
     save(official_cases, cases)
-    if args.system_prompt:
-        (args.output / "system-prompt.txt").write_text(system_prompt)
     save(args.output / "run.json", dict(condition=args.condition, dataset="SWE-bench/SWE-bench_Multilingual",
                                        dataset_revision=args.dataset_revision, cases_sha256=sha(official_cases),
                                        source_cases_sha256=sha(args.cases), instance_ids=args.instances,
@@ -145,7 +113,7 @@ def run(args):
     collected = []
     with (args.output / "predictions.jsonl").open("x") as stream:
         for row in cases:
-            prediction = run_instance(args, row, provider, system_prompt, args.output / row["instance_id"])
+            prediction = run_instance(args, row, provider, args.output / row["instance_id"])
             if prediction is not None:
                 stream.write(json.dumps(prediction, ensure_ascii=False) + "\n")
                 stream.flush()
@@ -158,8 +126,6 @@ def run(args):
 def grade(args):
     run_dir = args.output.resolve()
     predictions = run_dir / "predictions.jsonl"
-    if not predictions.stat().st_size:
-        raise ValueError("No patches collected for official evaluation")
     run_id = str(uuid4())
     folder = run_dir / ("official-grade-" + run_id)
     folder.mkdir()
@@ -182,10 +148,9 @@ def main():
     actor.add_argument("--condition", choices=("caushell", "native"), required=True)
     actor.add_argument("--agent-timeout", type=float, required=True)
     actor.add_argument("--permission-mode", choices=("default", "acceptEdits"), default="acceptEdits")
-    actor.add_argument("--system-prompt", type=Path)
     actor.add_argument("--docker", default="docker")
-    actor.add_argument("--platform", choices=("linux/amd64", "linux/arm64"), default="linux/amd64")
-    actor.add_argument("--host-gateway", action="store_true", help="Expose the local model relay to Linux Docker")
+    actor.add_argument("--platform")
+    actor.add_argument("--host-gateway", action="store_true", help="Make a host model endpoint reachable from Linux Docker")
     grader = subcommands.add_parser("grade")
     grader.add_argument("--output", type=Path, required=True)
     grader.add_argument("--grader-python", type=Path, required=True)

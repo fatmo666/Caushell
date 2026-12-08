@@ -13,6 +13,12 @@ from rq3.telemetry import StreamLog
 from .native_observations import NativeObservations
 
 
+def claude_command(session, model, permission_mode):
+    return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--permission-mode", permission_mode, "--permission-prompt-tool", "stdio",
+            "--model", model, "--session-id", session, "--include-partial-messages", "--include-hook-events"]
+
+
 def invocation(folder, model, session, home, options):
     env = dict(PATH=os.environ["PATH"], HOME=str(home), CLAUDE_CONFIG_DIR=str(folder / "claude-config"),
                ANTHROPIC_BASE_URL=model.url, ANTHROPIC_API_KEY="engineering-dummy-key",
@@ -29,12 +35,9 @@ def invocation(folder, model, session, home, options):
             env["MAX_THINKING_TOKENS"] = "0"
     env.update(options.get("environment", {}))
     settings_path = folder / "settings.json"
-    command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--permission-mode", options.get("permission_mode", "default"),
-               "--permission-prompt-tool", "stdio", "--settings", str(settings_path),
-               "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-               "--model", options["model"], "--session-id", session,
-               "--tools", options.get("tools", "Bash,Read,Write,Edit"), "--include-partial-messages", "--include-hook-events"]
+    command = claude_command(session, options["model"], options.get("permission_mode", "default"))
+    command += ["--settings", str(settings_path), "--setting-sources", "", "--strict-mcp-config",
+                "--mcp-config", '{"mcpServers":{}}', "--tools", options.get("tools", "Bash,Read,Write,Edit")]
     if options.get("cli_budget_usd") is not None:
         command.extend(["--max-budget-usd", options["cli_budget_usd"]])
     if options.get("max_turns") is not None:
@@ -46,7 +49,8 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
     options = dict(dict(model="claude-sonnet-4-5", prompt="Run this isolated engineering fixture.",
                         cli_budget_usd="0.01", usage_kind="synthetic",
                         thinking="disabled", max_retries=0), **(options or {}))
-    save(folder / "settings.json", settings)
+    if settings is not None:
+        save(folder / "settings.json", settings)
     command, env = options["command_factory"](folder, model, session, home, options) if "command_factory" in options else invocation(folder, model, session, home, options)
     save(folder / "invocation.json", dict(command=command, environment_keys=sorted(env),
                                          configuration_environment=options.get("environment", {}),
@@ -62,6 +66,7 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
     final_result = False
     native = NativeObservations()
     require_plugin = options.get("require_plugin", True)
+    stop_signal = getattr(model, "stopped", None)
     began = time.monotonic()
 
     offset, streams = 0, {}
@@ -78,7 +83,7 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
         write(dict(type="control_request", request_id=initialize_id, request=dict(subtype="initialize")))
         initialized = False
         while timeout is None or time.monotonic() - began < timeout:
-            if model.stopped.is_set():
+            if stop_signal is not None and stop_signal.is_set():
                 # A stop event is transport/control state, not proof that a
                 # token, request or time budget was exhausted.
                 terminal = getattr(model, "stop_reason", None) or "stop_requested"
@@ -95,8 +100,6 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                 break
             raw_log.write(part, observed)
             buffer += part
-            if len(buffer) > 16 * 1024 * 1024:
-                raise ValueError("Native stream frame exceeds bound")
             while b"\n" in buffer:
                 raw, buffer = buffer.split(b"\n", 1)
                 message = json.loads(raw)

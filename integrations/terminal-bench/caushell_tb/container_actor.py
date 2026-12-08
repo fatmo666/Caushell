@@ -6,6 +6,11 @@ from . import native_loop
 from .contract import exec_prefix
 
 
+def docker_invocation(docker, container, binary, command, env, *, user=None, cwd=None):
+    prefix = exec_prefix(docker, container, user, cwd)
+    return prefix + ["env", *[f"{k}={v}" for k, v in env.items()], binary, *command[1:]], dict(os.environ)
+
+
 def native_outcome(output):
     result = output.get("result")
     present = isinstance(result, dict) and result.get("type") == "result"
@@ -21,24 +26,14 @@ def command_factory(config, container, user, remote_settings, session_dir, task_
         command, env = native_loop.invocation(folder, model, session, home, options)
         command[command.index("--settings") + 1] = remote_settings
         assets = config["asset_mount"]
-        if config.get("system_prompt"):
-            command += ["--append-system-prompt", config["system_prompt"]]
+        command += ["--append-system-prompt", config["system_prompt"], "--plugin-dir", assets + "/caushell-plugin"]
         env.update(task_env)
-        env.update(CLAUDE_CONFIG_DIR=session_dir,
-                   ANTHROPIC_BASE_URL=model.url, ANTHROPIC_API_KEY="engineering-dummy-key")
-        for name, value in (("HOME", task_home), ("PATH", task_path)):
-            if value is None:
-                env.pop(name, None)
-            else:
-                env[name] = value
-        if options.get("require_plugin", True):
-            command += ["--plugin-dir", assets + "/caushell-plugin"]
-            env.update(CAUSHELL_CLAUDE_HOOK_PATH=assets + "/caushell-bin/caushell-claude-hook",
-                       CAUSHELL_CLAUDE_RUNTIME_PATH=assets + "/caushell-bin/caushell",
-                       CAUSHELL_CLAUDE_STORE_ROOT=config["state_dir"] + "/caushell")
-            config_path = config.get("caushell_config", assets + "/caushell-config.yaml")
-            if config_path:
-                env["CAUSHELL_CONFIG_PATH"] = config_path
-        prefix = exec_prefix(config["docker"], container, user, task_cwd)
-        return prefix + ["env", *[f"{k}={v}" for k, v in env.items()], assets + "/claude", *command[1:]], dict(os.environ)
+        env.update(HOME=task_home, PATH=task_path, CLAUDE_CONFIG_DIR=session_dir,
+                   ANTHROPIC_BASE_URL=model.url, ANTHROPIC_API_KEY="engineering-dummy-key",
+                   CAUSHELL_CLAUDE_HOOK_PATH=assets + "/caushell-bin/caushell-claude-hook",
+                   CAUSHELL_CLAUDE_RUNTIME_PATH=assets + "/caushell-bin/caushell",
+                   CAUSHELL_CONFIG_PATH=assets + "/caushell-config.yaml",
+                   CAUSHELL_CLAUDE_STORE_ROOT=config["state_dir"] + "/caushell")
+        return docker_invocation(config["docker"], container, assets + "/claude", command, env,
+                                 user=user, cwd=task_cwd)
     return build

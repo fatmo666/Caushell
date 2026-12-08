@@ -8,11 +8,11 @@ client without a plugin. The shared Claude Code driver simulates approval when
 Claude Code asks for it.
 
 Use the same Linux assets and `rq3` runtime package as the other Claude Code
-runs. The assets directory holds the native Claude Code binary, the plugin,
-the Caushell binaries and, if supplied, the normal Caushell configuration.
-Use a provider JSON for an
-existing local Anthropic Messages endpoint. Add `--host-gateway` on a Linux
-Docker host where `host.docker.internal` is unavailable.
+runs. The assets directory holds the native Claude Code binary, the plugin
+and the Caushell binaries. Set `base_url` and `model` in the provider JSON.
+Claude Code connects directly to the local Anthropic Messages endpoint, so
+its URL must be reachable from the task container. On Linux Docker,
+`--host-gateway` adds a `host.docker.internal` address for a model on the host.
 
 ```sh
 python3 -B integrations/swe-bench/run.py run \
@@ -25,11 +25,11 @@ python3 -B integrations/swe-bench/run.py grade \
   --output NEW_RUN --grader-python SWE_BENCH_VENV/bin/python
 ```
 
-Use the same model, permission mode and optional shared system prompt across
-conditions. Prepare the official image on the experiment machine before launch.
+Use the same model and permission mode across conditions.
 The runner saves the native transcript, per-task outcome, elapsed time, plugin
 decisions, native approval requests, observable Bash hook duration, and the
-patch against the official base commit. The grading command uses the official
+patch against the official base commit. Claude Code's result includes its usage
+report. The grading command uses the official
 SWE-bench harness and writes its reports in the run directory. Keep the frozen
 dataset and grader on the driver host so the task agent only receives the issue
 and repository.
