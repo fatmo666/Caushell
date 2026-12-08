@@ -86,11 +86,6 @@ pub trait FilesystemView: Send + Sync {
     fn is_regular_file(&self, _path: &str) -> bool {
         false
     }
-    /// A trusted namespace observation that /dev/tty is Linux character
-    /// device 5:0. This does not observe whether the caller has a terminal.
-    fn has_controlling_terminal_device(&self) -> bool {
-        false
-    }
     fn read_directory(
         &self,
         path: &str,

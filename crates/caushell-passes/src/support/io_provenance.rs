@@ -133,8 +133,7 @@ pub(crate) fn stream_provenance_mutations(
         | IoTarget::Path { .. }
         | IoTarget::Pipeline
         | IoTarget::Closed
-        | IoTarget::Discard
-        | IoTarget::ControllingTerminal => {
+        | IoTarget::Discard => {
             return Vec::new();
         }
     };

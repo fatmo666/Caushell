@@ -71,18 +71,6 @@ impl FilesystemView for LocalFilesystem {
     fn source(&self) -> caushell_types::FilesystemObservationSource {
         caushell_types::FilesystemObservationSource::CurrentProcess
     }
-    #[cfg(target_os = "linux")]
-    fn has_controlling_terminal_device(&self) -> bool {
-        use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
-        std::fs::symlink_metadata(caushell_query::IoTargetQuery::CONTROLLING_TERMINAL_PATH)
-            .is_ok_and(|metadata| {
-                let device = metadata.rdev() as libc::dev_t;
-                metadata.file_type().is_char_device()
-                    && libc::major(device) == 5
-                    && libc::minor(device) == 0
-            })
-    }
     fn is_regular_file(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
     }

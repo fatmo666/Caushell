@@ -1193,7 +1193,6 @@ pub(crate) fn static_io_target_evidence(
         IoTarget::Network { .. }
         | IoTarget::Pipeline
         | IoTarget::InheritedDescriptor { .. }
-        | IoTarget::ControllingTerminal
         | IoTarget::UnknownDescriptor { .. } => StaticStreamEvidence::unknown(),
     }
 }
