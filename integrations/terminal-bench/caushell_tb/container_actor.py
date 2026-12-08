@@ -6,8 +6,8 @@ from . import native_loop
 from .contract import exec_prefix
 
 
-def docker_invocation(docker, container, binary, command, env, *, user=None, cwd=None):
-    prefix = exec_prefix(docker, container, user, cwd)
+def docker_invocation(docker, container, binary, command, env, *, user=None, cwd=None, environment_names=()):
+    prefix = exec_prefix(docker, container, user, cwd, environment_names=environment_names)
     return prefix + ["env", *[f"{k}={v}" for k, v in env.items()], binary, *command[1:]], dict(os.environ)
 
 

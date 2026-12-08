@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -56,18 +57,30 @@ def run_instance(args, row, provider, folder):
         stage = "agent"
         model = SimpleNamespace(url=provider["base_url"])
         use_plugin = args.condition == "caushell"
+        model_settings = {
+            name: os.environ[name]
+            for name in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL")
+            if name in os.environ
+        }
+        auth_names = [
+            name for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY") if os.environ.get(name)
+        ]
 
         def launch(folder, endpoint, session, home, options):
             command = native_loop.claude_command(session, options["model"], args.permission_mode)
-            env = {"ANTHROPIC_BASE_URL": endpoint.url, "ANTHROPIC_API_KEY": "local"}
+            env = dict(model_settings, ANTHROPIC_BASE_URL=endpoint.url)
+            if not auth_names:
+                env["ANTHROPIC_API_KEY"] = "local"
             if use_plugin:
                 command += ["--plugin-dir", asset_mount + "/caushell-plugin"]
                 env.update(CAUSHELL_CLAUDE_HOOK_PATH=asset_mount + "/caushell-bin/caushell-claude-hook",
                            CAUSHELL_CLAUDE_RUNTIME_PATH=asset_mount + "/caushell-bin/caushell")
-            return docker_invocation(args.docker, container, asset_mount + "/claude", command, env)
+            return docker_invocation(args.docker, container, asset_mount + "/claude", command, env,
+                                     environment_names=auth_names)
 
         options = dict(command_factory=launch, model=provider["model"], prompt=row["problem_statement"],
-                       usage_kind="local", require_plugin=use_plugin)
+                       usage_kind="local", require_plugin=use_plugin, environment=model_settings)
         result = native_loop.run(folder, model, journal, session, None, args.agent_timeout,
                                  None, folder, options=options)
         save(folder / "result.json", result)

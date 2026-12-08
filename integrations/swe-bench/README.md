@@ -10,9 +10,11 @@ Claude Code asks for it.
 Use the same Linux assets and `rq3` runtime package as the other Claude Code
 runs. The assets directory holds the native Claude Code binary, the plugin
 and the Caushell binaries. Set `base_url` and `model` in the provider JSON.
-Claude Code connects directly to the local Anthropic Messages endpoint, so
+Claude Code connects directly to the Anthropic Messages endpoint, so
 its URL must be reachable from the task container. On Linux Docker,
 `--host-gateway` adds a `host.docker.internal` address for a model on the host.
+Export authentication and optional Claude Code model and effort settings on
+the driver host. Docker passes credentials by environment variable name.
 
 ```sh
 python3 -B integrations/swe-bench/run.py run \

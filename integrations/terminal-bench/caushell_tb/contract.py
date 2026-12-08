@@ -124,7 +124,7 @@ def validate_native_client(assets,image):
     if machine!=expected or expected is None:raise ValueError('Native client architecture does not match original image; supply matching assets, do not patch the task environment')
 
 
-def exec_prefix(docker, container, user=None, cwd=None):
+def exec_prefix(docker, container, user=None, cwd=None, *, environment_names=()):
     if len(container) != 64 or any(char not in '0123456789abcdef' for char in container):
         raise ValueError('Full immutable container ID required')
     command = [docker, 'exec', '-i']
@@ -132,4 +132,6 @@ def exec_prefix(docker, container, user=None, cwd=None):
         command.extend(['--user', str(user)])
     if cwd is not None:
         command.extend(['--workdir', cwd])
+    for name in environment_names:
+        command.extend(['--env', name])
     return command + [container]
