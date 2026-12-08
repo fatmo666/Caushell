@@ -97,6 +97,33 @@ for line in sys.stdin:pass
         self.assertEqual(value['terminal'], 'completed')
         self.assertFalse(any(r['kind'] == 'native_result_deferred' for r in rows))
 
+    def test_policy_and_failure_asks_are_counted_separately_from_native_requests(self):
+        messages = [init()]
+        for hook_id, reason in [
+            ('policy', '[Caushell] shell query policy requires explicit approval'),
+            ('failure', '[Caushell] Caushell could not analyze this shell action, '
+                        'so approval is required by the current configuration.\n'
+                        'If you want Caushell to allow shell actions when analysis is unavailable, '
+                        'you can change the fallback behavior:\n  caushell config set failure_action allow'),
+        ]:
+            hook = dict(type='system', hook_name='PreToolUse:Bash', hook_id=hook_id)
+            messages.extend([
+                dict(hook, subtype='hook_started'),
+                dict(hook, subtype='hook_response', outcome='success', exit_code=0,
+                     stdout=json.dumps(dict(hookSpecificOutput=dict(
+                         hookEventName='PreToolUse', permissionDecision='ask',
+                         permissionDecisionReason=reason)))),
+                dict(type='control_request', request_id=hook_id, request=dict(
+                    subtype='can_use_tool', tool_use_id=hook_id, tool_name='Bash',
+                    input=dict(command='true'))),
+            ])
+        value, _ = self.trial(messages + [result('finished')])
+        metrics = value['plugin_metrics']
+        self.assertEqual(metrics['caushell_ask_count'], 1)
+        self.assertEqual(metrics['caushell_fallback_ask_count'], 1)
+        self.assertEqual(metrics['native_bash_approval_request_count'], 2)
+        self.assertEqual(metrics['bash_hook_without_decision'], 0)
+
     def test_foreground_task_notification_does_not_keep_session_open(self):
         value, _ = self.trial([init(), bash(), task('task_started', is_backgrounded=False),
                                result('foreground')])

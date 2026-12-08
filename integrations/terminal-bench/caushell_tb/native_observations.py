@@ -4,6 +4,12 @@ import json
 
 
 FINAL_TASK_STATES = {'completed', 'failed', 'stopped', 'killed'}
+FAILURE_APPROVAL_REASON = (
+    '[Caushell] Caushell could not analyze this shell action, '
+    'so approval is required by the current configuration.\n'
+    'If you want Caushell to allow shell actions when analysis is unavailable, '
+    'you can change the fallback behavior:\n  caushell config set failure_action allow'
+)
 
 
 class NativeObservations:
@@ -50,8 +56,10 @@ class NativeObservations:
                 decision = None
                 if message.get('outcome') == 'success' and message.get('exit_code') == 0:
                     try:
-                        decision = json.loads(message.get('stdout') or '{}').get(
-                            'hookSpecificOutput', {}).get('permissionDecision')
+                        output = json.loads(message.get('stdout') or '{}').get('hookSpecificOutput', {})
+                        decision = output.get('permissionDecision')
+                        if decision == 'ask' and output.get('permissionDecisionReason') == FAILURE_APPROVAL_REASON:
+                            decision = 'fallback_ask'
                     except (ValueError, AttributeError):
                         pass
                 self.hook_finished[hook] = (time_ns, decision)
@@ -91,8 +99,10 @@ class NativeObservations:
                     bash_hook_unpaired=unpaired,
                     caushell_allow_count=decisions.count('allow'),
                     caushell_ask_count=decisions.count('ask'),
+                    caushell_fallback_ask_count=decisions.count('fallback_ask'),
                     caushell_deny_count=decisions.count('deny'),
-                    bash_hook_without_decision=sum(value not in ('allow', 'ask', 'deny') for value in decisions),
+                    bash_hook_without_decision=sum(
+                        value not in ('allow', 'ask', 'deny', 'fallback_ask') for value in decisions),
                     native_approval_request_count=len(self.approvals),
                     native_bash_approval_request_count=sum(
                         request['tool_name'] == 'Bash' for request in self.approvals.values()),
