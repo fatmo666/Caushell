@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
     ApprovalRequest, ApprovalResponse, CheckIntent, CheckReceipt, CheckRequest, CheckResponse,
-    CommandSequenceNo, RuntimeMetadata, SessionId, ShellKind, ShellStateDelta, ShellStateSnapshot,
+    CommandSequenceNo, RuntimeMetadata, SessionId, ShellEnvironmentValue, ShellKind,
+    ShellStateDelta, ShellStateSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub struct RuntimeCheckResponse {
     pub response: CheckResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_receipt: Option<CheckReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_startup_exports: Option<ClaudeStartupStatus>,
 }
 
 impl std::ops::Deref for RuntimeCheckResponse {
@@ -96,11 +100,62 @@ impl RuntimePingResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeStartupEnvironment {
+    pub environment: BTreeMap<String, ShellEnvironmentValue>,
+    pub session_env_dir: Option<PathBuf>,
+    pub home: Option<String>,
+    pub git_system_config: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ClaudeSessionRequest {
+    Reuse {
+        session_id: SessionId,
+        workspace_root: String,
+        session_env_dir: Option<PathBuf>,
+    },
+    Start {
+        session_id: SessionId,
+        workspace_root: String,
+        startup: Option<ClaudeStartupEnvironment>,
+    },
+    End {
+        session_id: SessionId,
+        workspace_root: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeStartupStatus {
+    CaptureNeeded,
+    Captured,
+    Read,
+    Reused,
+    Unavailable,
+}
+
+impl ClaudeStartupStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CaptureNeeded => "capture_needed",
+            Self::Captured => "captured",
+            Self::Read => "read",
+            Self::Reused => "reused",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum RuntimeTransportRequest {
     Check(RuntimeCheckRequest),
+    ClaudeCheck(RuntimeCheckRequest),
     Authorize(ApprovalRequest),
     ShellStateDelta(RuntimeShellStateDeltaRequest),
+    ClaudeSession(ClaudeSessionRequest),
     Ping,
 }
 
@@ -124,6 +179,7 @@ pub enum RuntimeTransportResponse {
     Check(RuntimeCheckResponse),
     Authorize(ApprovalResponse),
     ShellStateDelta(RuntimeShellStateDeltaResponse),
+    ClaudeSession(ClaudeStartupStatus),
     Ping(RuntimePingResponse),
 }
 
@@ -132,6 +188,7 @@ impl RuntimeTransportResponse {
         Self::Check(RuntimeCheckResponse {
             response,
             check_receipt: None,
+            claude_startup_exports: None,
         })
     }
 

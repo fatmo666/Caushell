@@ -1,22 +1,11 @@
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{collections::BTreeMap, ffi::OsString};
 
 use super::*;
 use caushell_types::{
-    ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot, ShellValueSnapshot,
-    ShellVariableSnapshot,
+    ClaudeSessionRequest, ClaudeStartupEnvironment, ClaudeStartupStatus, ShellEnvironmentValue,
 };
 
-const DIRECTORY: &str = "claude-session-start";
-const SCHEMA: u8 = 2;
 const MAX_FIELD_BYTES: usize = 4096;
-const MAX_ENV_SCRIPT_BYTES: u64 = 65_536;
-const BASH_TOOL_ENVIRONMENT: &[&str] = &[
-    "PATH", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "SHELL", "_", "BASHOPTS", "SHELLOPTS",
-    "IFS", "GLOBIGNORE", "COLUMNS", "LINES", "AI_AGENT", "GIT_EDITOR", "CLAUDE_ENV_FILE",
-    "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_EFFORT",
-];
 
 #[derive(Deserialize)]
 struct SessionStartInput {
@@ -26,170 +15,11 @@ struct SessionStartInput {
     source: String,
 }
 
-/// Initial environment observed by the Claude Code startup hook.
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct StartupContext {
-    schema: u8,
-    session_id: String,
-    workspace_root: String,
-    uid: u32,
-    pub(crate) os_home: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hook_environment: Option<BTreeMap<String, ShellEnvironmentValue>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_env_dir: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bash_startup_exports: Option<BashStartupExports>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    git_system_config: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "status", content = "values", rename_all = "snake_case")]
-enum BashStartupExports {
-    Literal(BTreeMap<String, ShellEnvironmentValue>),
-    Unavailable,
-}
-
-impl StartupContext {
-    fn valid_for(&self, session: &str, workspace: &Path) -> bool {
-        self.schema == SCHEMA
-            && self.session_id == session
-            && Path::new(&self.workspace_root) == workspace
-            && self.uid == effective_uid()
-    }
-
-    fn pending_environment_dir(&self) -> Option<&Path> {
-        if self.bash_startup_exports.is_some() {
-            return None;
-        }
-        self.session_env_dir.as_deref()
-    }
-
-    pub(crate) fn apply_initial_environment(&self, state: &mut ShellStateSnapshot) {
-        let Some(environment) = &self.hook_environment else {
-            return;
-        };
-        let exports = match &self.bash_startup_exports {
-            Some(BashStartupExports::Literal(values)) => Some(values),
-            _ => None,
-        };
-        if exports.is_some_and(|values| !values.contains_key("PATH")) {
-            state.git_system_config.clone_from(&self.git_system_config);
-        }
-        let inherited = environment
-            .iter()
-            .filter(|(name, _)| !exports.is_some_and(|values| values.contains_key(*name)))
-            .map(|(name, value)| {
-                let value = if exports.is_some() { value } else { &ShellEnvironmentValue::Unknown };
-                (name, value)
-            });
-        for (name, value) in inherited.chain(exports.into_iter().flatten()) {
-            if BASH_TOOL_ENVIRONMENT.contains(&name.as_str()) {
-                continue;
-            }
-            state.environment.push(ShellEnvironmentSnapshot {
-                name: name.clone(),
-                value: value.clone(),
-            });
-            if let ShellEnvironmentValue::Present { value } = value {
-                state.variables.push(ShellVariableSnapshot {
-                    name: name.clone(),
-                    value: ShellValueSnapshot::exact_scalar(value.clone()),
-                    exported: true,
-                });
-            }
-        }
-        for &name in BASH_TOOL_ENVIRONMENT {
-            state.environment.push(ShellEnvironmentSnapshot {
-                name: name.into(),
-                value: ShellEnvironmentValue::Unknown,
-            });
-        }
-    }
-}
-
-fn is_session_start_file(name: &str) -> bool {
-    name.strip_prefix("sessionstart-hook-")
-        .and_then(|suffix| suffix.strip_suffix(".sh"))
-        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 fn session_env_directory() -> Option<PathBuf> {
     let hook_file = env_path("CLAUDE_ENV_FILE")?;
     let config_dir = env_path("CLAUDE_CONFIG_DIR")
         .or_else(|| env_path("HOME").map(|home| home.join(".claude")))?;
-    let directory = hook_file.parent()?;
-    (hook_file.is_absolute()
-        && is_session_start_file(hook_file.file_name()?.to_str()?)
-        && directory.parent()? == config_dir.join("session-env"))
-    .then(|| directory.to_owned())
-}
-
-fn read_startup_exports(
-    directory: &Path,
-    workspace: &Path,
-) -> Option<BTreeMap<String, ShellEnvironmentValue>> {
-    let owned = |metadata: &fs::Metadata| metadata.uid() == effective_uid() && metadata.mode() & 0o022 == 0;
-    for path in [directory.parent()?, directory] {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(BTreeMap::new()),
-            Err(_) => return None,
-        };
-        if !metadata.is_dir() || !owned(&metadata) {
-            return None;
-        }
-    }
-    if fs::canonicalize(directory).ok()?.starts_with(fs::canonicalize(workspace).ok()?) {
-        return None;
-    }
-    let mut exports = BTreeMap::new();
-    for entry in fs::read_dir(directory).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let name = name.to_str()?;
-        if !name.ends_with(".sh") {
-            continue;
-        }
-        if !is_session_start_file(name) {
-            return None;
-        }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(entry.path())
-            .ok()?;
-        let metadata = file.metadata().ok()?;
-        if !metadata.is_file() || !owned(&metadata) {
-            return None;
-        }
-        let mut source = String::new();
-        if file
-            .take(MAX_ENV_SCRIPT_BYTES + 1)
-            .read_to_string(&mut source)
-            .ok()? as u64
-            > MAX_ENV_SCRIPT_BYTES
-        {
-            return None;
-        }
-        for (name, value) in caushell_parse::parse_literal_exports(&source)? {
-            let value = if value.len() <= MAX_FIELD_BYTES {
-                ShellEnvironmentValue::Present { value }
-            } else {
-                ShellEnvironmentValue::Unknown
-            };
-            exports
-                .entry(name)
-                .and_modify(|current| {
-                    if *current != value {
-                        *current = ShellEnvironmentValue::Unknown;
-                    }
-                })
-                .or_insert(value);
-        }
-    }
-    Some(exports)
+    caushell::claude_session_env_directory(&hook_file, &config_dir)
 }
 
 fn collect_environment(
@@ -208,75 +38,12 @@ fn collect_environment(
         .collect()
 }
 
-fn record_path(store: &Path, session: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(session.as_bytes()));
-    store.join(DIRECTORY).join(format!("{hash}-v{SCHEMA}.json"))
-}
-
-pub(crate) fn read(
-    store: &Path,
-    session: &str,
-    workspace: &Path,
-) -> Result<Option<StartupContext>, HookError> {
-    let Some(bytes) = read_private_file_optional(&record_path(store, session))? else {
-        return Ok(None);
-    };
-    let record: StartupContext = serde_json::from_slice(&bytes)?;
-    Ok(record.valid_for(session, workspace).then_some(record))
-}
-
-pub(crate) fn read_for_bash(
-    store: &Path,
-    session: &str,
-    workspace: &Path,
-) -> Result<(Option<StartupContext>, &'static str), HookError> {
-    let Some(mut record) = read(store, session, workspace)? else {
-        return Ok((None, "unavailable"));
-    };
-    if record.pending_environment_dir().is_some() {
-        let _lock = acquire_exclusive_lock(&store.join(DIRECTORY).join("capture.lock"))?;
-        let Some(latest) = read(store, session, workspace)? else {
-            return Ok((None, "unavailable"));
-        };
-        record = latest;
-        if let Some(directory) = record.pending_environment_dir() {
-            let exports = match read_startup_exports(directory, workspace) {
-                Some(values) => BashStartupExports::Literal(values),
-                None => BashStartupExports::Unavailable,
-            };
-            let status = if matches!(exports, BashStartupExports::Literal(_)) {
-                "read"
-            } else {
-                "unavailable"
-            };
-            record.bash_startup_exports = Some(exports);
-            write_private_file_atomic(&record_path(store, session), serde_json::to_vec(&record)?)?;
-            return Ok((Some(record), status));
-        }
-    }
-    let status = match &record.bash_startup_exports {
-        Some(BashStartupExports::Literal(_)) => "reused",
-        _ => "unavailable",
-    };
-    Ok((Some(record), status))
-}
-
-pub(crate) fn remove(store: &Path, session: &str, workspace: &Path) -> Result<(), HookError> {
-    let directory = store.join(DIRECTORY);
-    if !has_real_session_id(session) || !directory.is_dir() {
-        return Ok(());
-    }
-    let _lock = acquire_exclusive_lock(&directory.join("capture.lock"))?;
-    if read(store, session, workspace)?.is_some() {
-        remove_private_file_if_exists(&record_path(store, session))?;
-    }
-    Ok(())
-}
-
-pub(crate) fn capture(config: &HookConfig, payload: &str) -> Result<&'static str, HookError> {
-    let Ok(input) = serde_json::from_str::<SessionStartInput>(payload) else {
-        return Ok("unavailable");
-    };
+pub(crate) fn capture(
+    config: &HookConfig,
+    socket_path: &Path,
+    payload: &str,
+) -> Option<ClaudeStartupStatus> {
+    let input = serde_json::from_str::<SessionStartInput>(payload).ok()?;
     if input.hook_event_name != "SessionStart"
         || !has_real_session_id(&input.session_id)
         || input.session_id.len() > MAX_FIELD_BYTES
@@ -287,93 +54,43 @@ pub(crate) fn capture(config: &HookConfig, payload: &str) -> Result<&'static str
             "startup" | "resume" | "clear" | "compact" | "fork"
         )
     {
-        return Ok("unavailable");
+        return None;
     }
-    let store = &config.store_root;
-    let directory = store.join(DIRECTORY);
-    ensure_private_directory_tree(store, &directory)?;
-    let _lock = acquire_exclusive_lock(&directory.join("capture.lock"))?;
-    let path = record_path(store, &input.session_id);
-    let session_env_dir = session_env_directory();
-    if let Some(bytes) = read_private_file_optional(&path)? {
-        let record: StartupContext = serde_json::from_slice(&bytes)?;
-        if !record.valid_for(&input.session_id, &config.workspace_root) {
-            return Ok("unavailable");
+    let session_id = SessionId::new(input.session_id);
+    let workspace_root = path_string(&config.workspace_root);
+    let startup = if input.source == "compact" {
+        None
+    } else {
+        let session_env_dir = session_env_directory();
+        let status = update_claude_session_unix_socket(
+            socket_path,
+            ClaudeSessionRequest::Reuse {
+                session_id: session_id.clone(),
+                workspace_root: workspace_root.clone(),
+                session_env_dir: session_env_dir.clone(),
+            },
+        )
+        .ok()?;
+        if status != ClaudeStartupStatus::CaptureNeeded {
+            return Some(status);
         }
-        if input.source == "compact" || record.session_env_dir == session_env_dir {
-            return Ok("reused");
-        }
-    }
-    if input.source == "compact" {
-        return Ok("unavailable");
-    }
-    let Some(mut hook_environment) = collect_environment(env::vars_os()) else {
-        return Ok("unavailable");
+        let mut environment = collect_environment(env::vars_os())?;
+        environment.remove("PATH");
+        Some(ClaudeStartupEnvironment {
+            environment,
+            session_env_dir,
+            home: resolve_os_home_dir()
+                .filter(|home| home.len() <= MAX_FIELD_BYTES && Path::new(home).is_absolute()),
+            git_system_config: git_system_config::observe(&config.workspace_root),
+        })
     };
-    hook_environment.remove("PATH");
-    let record = StartupContext {
-        schema: SCHEMA,
-        session_id: input.session_id,
-        workspace_root: path_string(&config.workspace_root),
-        uid: effective_uid(),
-        os_home: resolve_os_home_dir()
-            .filter(|home| home.len() <= MAX_FIELD_BYTES && Path::new(home).is_absolute()),
-        git_system_config: git_system_config::observe(&config.workspace_root),
-        hook_environment: Some(hook_environment),
-        session_env_dir,
-        bash_startup_exports: None,
-    };
-    write_private_file_atomic(&path, serde_json::to_vec(&record)?)?;
-    Ok("captured")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_bash_reads_startup_exports_and_later_checks_reuse_them() {
-        let root = env::temp_dir().join(format!("caushell-startup-exports-{}", std::process::id()));
-        let workspace = root.join("workspace");
-        let directory = root.join("session-env/session");
-        let store = root.join("store");
-        let session = "startup-exports-test";
-        fs::create_dir_all(&workspace).unwrap();
-        fs::create_dir_all(&directory).unwrap();
-        ensure_private_directory(&store).unwrap();
-        ensure_private_directory_tree(&store, &store.join(DIRECTORY)).unwrap();
-        let initial = StartupContext {
-            schema: SCHEMA,
-            session_id: session.into(),
-            workspace_root: path_string(&workspace),
-            uid: effective_uid(),
-            os_home: None,
-            hook_environment: Some(BTreeMap::new()),
-            session_env_dir: Some(directory.clone()),
-            bash_startup_exports: None,
-            git_system_config: None,
-        };
-        let path = record_path(&store, session);
-        write_private_file_atomic(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
-
-        let script = directory.join("sessionstart-hook-0.sh");
-        fs::write(&script, "export PROBE_DIR='/first value'\n").unwrap();
-        let (record, status) = read_for_bash(&store, session, &workspace).unwrap();
-        assert_eq!(status, "read");
-        let mut state = ShellStateSnapshot::new(path_string(&workspace));
-        record.unwrap().apply_initial_environment(&mut state);
-        let expected = ShellEnvironmentSnapshot {
-            name: "PROBE_DIR".into(),
-            value: ShellEnvironmentValue::Present { value: "/first value".into() },
-        };
-        assert!(state.environment.contains(&expected));
-
-        fs::remove_file(script).unwrap();
-        let (record, status) = read_for_bash(&store, session, &workspace).unwrap();
-        assert_eq!(status, "reused");
-        let mut state = ShellStateSnapshot::new(path_string(&workspace));
-        record.unwrap().apply_initial_environment(&mut state);
-        assert!(state.environment.contains(&expected));
-        fs::remove_dir_all(root).unwrap();
-    }
+    update_claude_session_unix_socket(
+        socket_path,
+        ClaudeSessionRequest::Start {
+            session_id,
+            workspace_root,
+            startup,
+        },
+    )
+    .ok()
 }

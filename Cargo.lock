@@ -45,6 +45,7 @@ dependencies = [
  "caushell-config",
  "caushell-core",
  "caushell-graph",
+ "caushell-parse",
  "caushell-profile",
  "caushell-query",
  "caushell-runner",

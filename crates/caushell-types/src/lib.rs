@@ -146,7 +146,8 @@ pub use request::{CheckRequest, RuntimeMetadata, ShellKind, ShellRuntimeCapabili
 pub use response::{CheckDecisionProposal, CheckResponse, DecisionTrace};
 pub use rule::{RuleFamily, RuleId};
 pub use runtime_request::{
-    RuntimeCheckRequest, RuntimeCheckResponse, RuntimePingResponse, RuntimeShellStateDeltaRequest,
+    ClaudeSessionRequest, ClaudeStartupEnvironment, ClaudeStartupStatus, RuntimeCheckRequest,
+    RuntimeCheckResponse, RuntimePingResponse, RuntimeShellStateDeltaRequest,
     RuntimeShellStateDeltaResponse, RuntimeTransportRequest, RuntimeTransportResponse,
 };
 pub use safety_history::{SafetyHistory, SafetyStateKind, SafetyStateRecord, SafetyStateValue};

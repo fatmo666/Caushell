@@ -13,7 +13,9 @@ use std::os::unix::io::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use caushell::{CliError, check_unix_socket, ping_unix_socket};
+use caushell::{
+    CliError, check_claude_unix_socket, ping_unix_socket, update_claude_session_unix_socket,
+};
 use caushell_config::{
     ConfigFileError, ConfigPathError, FailureAction, load_config_file_or_default,
     resolve_config_path,
@@ -27,8 +29,8 @@ use caushell_runtime_security::{
     write_private_file_atomic,
 };
 use caushell_types::{
-    CheckResponse, Decision, RuntimeCheckRequest, RuntimeMetadata, SessionId, ShellKind,
-    ShellRuntimeCapabilities,
+    CheckResponse, ClaudeSessionRequest, ClaudeStartupStatus, Decision, RuntimeCheckRequest,
+    RuntimeMetadata, SessionId, ShellKind, ShellRuntimeCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -452,14 +454,15 @@ fn run() -> Result<(), HookError> {
 fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookError> {
     ensure_daemon(context)?;
     write_active_session_record(context)?;
-    let capture = startup_context::capture(&context.config, payload).unwrap_or("unavailable");
+    let capture = startup_context::capture(&context.config, &context.paths.socket_path, payload)
+        .unwrap_or(ClaudeStartupStatus::Unavailable);
 
     context.log(
         "info",
         "session start ready",
         &[
             ("daemon_action", "ready".to_string()),
-            ("startup_context", capture.to_string()),
+            ("startup_context", capture.as_str().to_owned()),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
     );
@@ -518,28 +521,7 @@ fn run_pretooluse<W: Write>(
         );
     }
 
-    let (startup, startup_exports) = if hook_request.hook_event_name == "PreToolUse"
-        && hook_request.tool_name == "Bash"
-        && hook_request.tool_input.command.is_some()
-    {
-        startup_context::read_for_bash(
-            &context.config.store_root,
-            &context.session_id,
-            &context.config.workspace_root,
-        ).unwrap_or((None, "unavailable"))
-    } else {
-        let startup = startup_context::read(
-            &context.config.store_root,
-            &context.session_id,
-            &context.config.workspace_root,
-        ).ok().flatten();
-        (startup, "unavailable")
-    };
-    let runtime_request = match build_runtime_request(
-        &hook_request,
-        &context.config.workspace_root,
-        startup.as_ref(),
-    ) {
+    let runtime_request = match build_runtime_request(&hook_request, &context.config.workspace_root) {
         Ok(runtime_request) => runtime_request,
         Err(error) => {
             context.log(
@@ -559,7 +541,7 @@ fn run_pretooluse<W: Write>(
             return Ok(());
         }
     };
-    let response = match check_unix_socket(&context.paths.socket_path, &runtime_request) {
+    let response = match check_claude_unix_socket(&context.paths.socket_path, &runtime_request) {
         Ok(response) => response,
         Err(error) => {
             let reason = format!("caushell runtime failed while handling PreToolUse: {error}");
@@ -583,10 +565,17 @@ fn run_pretooluse<W: Write>(
         "pretooluse runtime completed",
         &[
             ("decision_class", decision_class),
-            ("startup_exports", startup_exports.to_string()),
+            (
+                "startup_exports",
+                response
+                    .claude_startup_exports
+                    .unwrap_or(ClaudeStartupStatus::Unavailable)
+                    .as_str()
+                    .to_owned(),
+            ),
             (
                 "startup_context",
-                if startup.is_some() {
+                if response.claude_startup_exports.is_some() {
                     "reused"
                 } else {
                     "unavailable"
@@ -605,11 +594,15 @@ fn run_session_end(event_name: String) -> Result<(), HookError> {
     let session_id = session_id_from_payload(&stdin_text);
     if let Ok(context) = HookContext::new(event_name, session_id) {
         let _ = remove_active_session_record(&context);
-        let _ = startup_context::remove(
-            &context.config.store_root,
-            &context.session_id,
-            &context.config.workspace_root,
-        );
+        if has_real_session_id(&context.session_id) {
+            let _ = update_claude_session_unix_socket(
+                &context.paths.socket_path,
+                ClaudeSessionRequest::End {
+                    session_id: SessionId::new(context.session_id.clone()),
+                    workspace_root: path_string(&context.config.workspace_root),
+                },
+            );
+        }
         context.log(
             "info",
             "session end",
@@ -728,7 +721,6 @@ fn run_status() -> Result<(), HookError> {
 fn build_runtime_request(
     hook_request: &ClaudeHookRequest,
     workspace_root: &Path,
-    startup: Option<&startup_context::StartupContext>,
 ) -> Result<RuntimeCheckRequest, HookError> {
     if hook_request.hook_event_name != "PreToolUse" {
         return Err(HookError::UnsupportedEvent(
@@ -753,9 +745,6 @@ fn build_runtime_request(
         shell_state_before: {
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
             state.stdout_is_terminal = Some(false);
-            if let Some(startup) = startup {
-                startup.apply_initial_environment(&mut state);
-            }
             state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
                 ifs: " \t\n".to_owned(),
                 globignore: None,
@@ -769,10 +758,7 @@ fn build_runtime_request(
             tool_name: Some(hook_request.tool_name.clone()),
             shell_runtime_capabilities: ShellRuntimeCapabilities::cwd_persistent(),
         },
-        home: match startup {
-            Some(record) => record.os_home.clone(),
-            None => resolve_os_home_dir().or_else(|| env_option("HOME")),
-        },
+        home: env_option("HOME"),
         workspace_root: Some(path_string(workspace_root)),
     })
 }
@@ -1879,141 +1865,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_context_supplies_initial_exports_and_keeps_current_bash_state_separate() {
-        use caushell_types::ShellEnvironmentValue;
-
-        let root = unique_active_session_test_root("startup-context");
-        let context = active_session_test_context(root.clone(), "startup-session");
-        let config = &context.config;
-        let mut payload = serde_json::json!({
-            "hook_event_name": "SessionStart",
-            "session_id": context.session_id,
-            "cwd": "/workspace/initial",
-            "source": "startup"
-        });
-        payload["source"] = "compact".into();
-        assert_eq!(
-            super::startup_context::capture(config, &payload.to_string()).unwrap(),
-            "unavailable"
-        );
-        payload["source"] = "startup".into();
-        assert_eq!(
-            super::startup_context::capture(config, &payload.to_string()).unwrap(),
-            "captured"
-        );
-        payload["cwd"] = "/workspace/later".into();
-        payload["source"] = "compact".into();
-        assert_eq!(
-            super::startup_context::capture(config, &payload.to_string()).unwrap(),
-            "reused"
-        );
-        let saved = super::startup_context::read(
-            &config.store_root,
-            &context.session_id,
-            &config.workspace_root,
-        )
-        .unwrap()
-        .unwrap();
-        let mut record = serde_json::to_value(&saved).unwrap();
-        record["git_system_config"] = "/etc/gitconfig".into();
-        record["bash_startup_exports"] = serde_json::json!({
-            "status": "literal",
-            "values": {"PIP_LOG": {"status": "present", "value": "/workspace/pip.log"}}
-        });
-        record["hook_environment"] = serde_json::json!({
-            "GIT_CONFIG_GLOBAL": {"status": "present", "value": ""},
-            "GIT_CONFIG_SYSTEM": {"status": "present", "value": "/tmp/custom.gitconfig"},
-            "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
-            "PIP_LOG": {"status": "present", "value": ""},
-            "XDG_CONFIG_HOME": {"status": "unknown"},
-            "TMPDIR": {"status": "present", "value": "/tmp/startup"},
-            "PWD": {"status": "present", "value": "/workspace/initial"}
-        });
-        let saved = serde_json::from_value(record.clone()).unwrap();
-        let request: ClaudeHookRequest = serde_json::from_value(serde_json::json!({
-            "hook_event_name": "PreToolUse", "tool_name": "Bash",
-            "session_id": context.session_id, "cwd": "/workspace/current",
-            "tool_input": {"command": "pwd"}
-        }))
-        .unwrap();
-        let check = build_runtime_request(&request, &config.workspace_root, Some(&saved)).unwrap();
-        assert_eq!(check.home, saved.os_home);
-        assert_eq!(check.shell_state_before.cwd(), "/workspace/current");
-        assert_eq!(
-            check.shell_state_before.git_system_config.as_deref(),
-            Some("/etc/gitconfig")
-        );
-        let exports: std::collections::BTreeMap<_, _> = check
-            .shell_state_before
-            .environment
-            .iter()
-            .map(|entry| (entry.name.as_str(), &entry.value))
-            .collect();
-        for (name, value) in [
-            ("GIT_CONFIG_SYSTEM", "/tmp/custom.gitconfig"),
-            ("GIT_CONFIG_GLOBAL", ""),
-            ("PIP_CONFIG_FILE", "/dev/null"),
-            ("PIP_LOG", "/workspace/pip.log"),
-        ] {
-            assert_eq!(
-                exports.get(name).copied(),
-                Some(&ShellEnvironmentValue::Present {
-                    value: value.into()
-                }),
-                "{name}"
-            );
-        }
-        for name in ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "CURL_HOME"] {
-            assert!(!exports.contains_key(name), "{name}");
-        }
-        for name in ["PATH", "PWD", "TMPDIR", "XDG_CONFIG_HOME"] {
-            assert_eq!(exports.get(name).copied(), Some(&ShellEnvironmentValue::Unknown));
-        }
-        assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());
-        assert!(check.shell_state_before.exported_variable("TMPDIR").is_none());
-        assert_eq!(
-            check.shell_state_before.observability.variables,
-            caushell_types::ShellStateKnowledge::Unknown,
-        );
-        record.as_object_mut().unwrap().remove("hook_environment");
-        let without_exports = serde_json::from_value(record).unwrap();
-        let check = build_runtime_request(&request, &config.workspace_root, Some(&without_exports))
-            .unwrap();
-        assert!(check.shell_state_before.environment.is_empty());
-        assert!(
-            super::startup_context::read(
-                &config.store_root,
-                "other-session",
-                &config.workspace_root
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert!(
-            super::startup_context::read(
-                &config.store_root,
-                &context.session_id,
-                Path::new("/other")
-            )
-            .unwrap()
-            .is_none()
-        );
-        super::startup_context::remove(
-            &config.store_root, &context.session_id, Path::new("/other"),
-        ).unwrap();
-        assert!(super::startup_context::read(
-            &config.store_root, &context.session_id, &config.workspace_root,
-        ).unwrap().is_some());
-        super::startup_context::remove(
-            &config.store_root, &context.session_id, &config.workspace_root,
-        ).unwrap();
-        assert!(super::startup_context::read(
-            &config.store_root, &context.session_id, &config.workspace_root,
-        ).unwrap().is_none());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn active_session_updates_are_serialized_and_atomic() {
         let root = unique_active_session_test_root("active-session-concurrency");
         let context = active_session_test_context(root.clone(), "concurrent-session");
@@ -2113,7 +1964,7 @@ mod tests {
             },
         };
 
-        let request = build_runtime_request(&hook_request, Path::new("/lab/workspace"), None)
+        let request = build_runtime_request(&hook_request, Path::new("/lab/workspace"))
             .expect("runtime request should be built from valid bash hook payload");
 
         assert_eq!(request.workspace_root.as_deref(), Some("/lab/workspace"));
@@ -2132,7 +1983,6 @@ mod tests {
         let request = build_runtime_request(
             &serde_json::from_value(payload).unwrap(),
             Path::new("/workspace"),
-            None,
         )
         .unwrap();
         assert!(request.shell_state_before.environment.is_empty());

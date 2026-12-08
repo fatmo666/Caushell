@@ -29,7 +29,8 @@ use caushell_store::{
     SessionStoreMaterializer,
 };
 use caushell_types::{
-    AliasHistoryQueryResponse, CheckResponse, DerivedInvocationsQueryResponse,
+    AliasHistoryQueryResponse, CheckResponse, ClaudeSessionRequest, ClaudeStartupStatus,
+    DerivedInvocationsQueryResponse,
     ExecutionPayloadModeFilter, ExecutionSemanticsQueryResponse, ExecutionUnitFlowsQueryResponse,
     ExecutionUnitsQueryResponse, NestedPayload, NestedPayloadsQueryResponse,
     PathContentConsumesQueryResponse, PathContentProducesQueryResponse, PathFactsQueryResponse,
@@ -50,6 +51,9 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+
+mod claude_startup;
+pub use claude_startup::claude_session_env_directory;
 
 #[derive(Debug)]
 pub enum CliError {
@@ -541,6 +545,7 @@ fn spawn_materializer_worker(
 
 pub struct CliRuntime {
     core: ShellQueryCore,
+    claude_startups: claude_startup::ClaudeStartupContexts,
     config_reload: Option<ConfigReloadState>,
     identity: RuntimeIdentity,
     store: Option<SessionStore>,
@@ -628,6 +633,7 @@ impl CliRuntime {
 
         Ok(Self {
             core,
+            claude_startups: claude_startup::ClaudeStartupContexts::default(),
             config_reload,
             identity,
             store,
@@ -653,6 +659,14 @@ impl CliRuntime {
         &mut self,
         request: RuntimeCheckRequest,
     ) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
+        self.handle_check(request, false)
+    }
+
+    fn handle_check(
+        &mut self,
+        mut request: RuntimeCheckRequest,
+        use_claude_startup: bool,
+    ) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
         self.require_healthy_persistence()?;
         let intent = request.intent;
         let timing_enabled = timing_enabled();
@@ -667,8 +681,21 @@ impl CliRuntime {
         let ensure_session_loaded_ms = elapsed_ms(ensure_session_loaded_start);
 
         let prepare_start = Instant::now();
+        let claude_startup_exports = if use_claude_startup {
+            self.claude_startups.apply(&mut request)
+        } else {
+            None
+        };
+        if use_claude_startup && claude_startup_exports.is_none() {
+            use caushell_runner::{ExecutionAccountHome, FilesystemView};
+            if let ExecutionAccountHome::Present(home) =
+                caushell_core::LocalFilesystem.execution_account_home()
+            {
+                request.home = Some(home);
+            }
+        }
         let PreparedRuntimeCheck {
-            request: check_request,
+            request: mut check_request,
             applied_shell_state_delta,
         } = self.core.prepare_runtime_check(request)?;
         let prepare_runtime_check_ms = elapsed_ms(prepare_start);
@@ -678,7 +705,7 @@ impl CliRuntime {
         let core_check_start = Instant::now();
         let CheckOutcome {
             response,
-            state_effect,
+            mut state_effect,
             check_receipt,
         } = self
             .core
@@ -701,6 +728,16 @@ impl CliRuntime {
             }
 
             let session_id = check_request.session_id.clone();
+            if claude_startup_exports.is_some() {
+                // Initial exports are inputs to this Bash check. Claude Code
+                // carries forward cwd, not shell variables or exports.
+                check_request.shell_state_before.environment.clear();
+                check_request.shell_state_before.variables.clear();
+                if let SessionStateEffect::PendingApproval(plan) = &mut state_effect {
+                    plan.request.shell_state_before.environment.clear();
+                    plan.request.shell_state_before.variables.clear();
+                }
+            }
             let persist_start = Instant::now();
             self.persist_session_event(SessionEvent::new_check(
                 session_id,
@@ -732,6 +769,7 @@ impl CliRuntime {
         Ok(caushell_types::RuntimeCheckResponse {
             response,
             check_receipt,
+            claude_startup_exports,
         })
     }
 
@@ -774,6 +812,10 @@ impl CliRuntime {
                 let response = self.handle_runtime_request_with_receipt(request)?;
                 Ok(RuntimeTransportResponse::Check(response))
             }
+            RuntimeTransportRequest::ClaudeCheck(request) => {
+                let response = self.handle_check(request, true)?;
+                Ok(RuntimeTransportResponse::Check(response))
+            }
             RuntimeTransportRequest::Authorize(request) => {
                 self.require_healthy_persistence()?;
                 self.refresh_config();
@@ -798,6 +840,9 @@ impl CliRuntime {
                 let response = self.handle_shell_state_delta_request(request)?;
                 Ok(RuntimeTransportResponse::ShellStateDelta(response))
             }
+            RuntimeTransportRequest::ClaudeSession(request) => Ok(
+                RuntimeTransportResponse::ClaudeSession(self.claude_startups.update(request)),
+            ),
             RuntimeTransportRequest::Ping => Ok(RuntimeTransportResponse::Ping(
                 RuntimePingResponse::ok(env!("CARGO_PKG_VERSION"))
                     .with_instance_id(self.identity.instance_id.clone()),
@@ -2372,10 +2417,29 @@ fn check_transport_unix_socket(
     socket_path: &Path,
     request: &RuntimeCheckRequest,
 ) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
-    let response = send_runtime_transport_unix_socket(
+    send_check_unix_socket(
         socket_path,
         &RuntimeTransportRequest::check(request.clone()),
-    )?;
+    )
+}
+
+#[cfg(unix)]
+pub fn check_claude_unix_socket(
+    socket_path: &Path,
+    request: &RuntimeCheckRequest,
+) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
+    send_check_unix_socket(
+        socket_path,
+        &RuntimeTransportRequest::ClaudeCheck(request.clone()),
+    )
+}
+
+#[cfg(unix)]
+fn send_check_unix_socket(
+    socket_path: &Path,
+    request: &RuntimeTransportRequest,
+) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
+    let response = send_runtime_transport_unix_socket(socket_path, request)?;
 
     match response {
         RuntimeTransportResponse::Check(response) => Ok(response),
@@ -2387,10 +2451,31 @@ fn check_transport_unix_socket(
             expected: "check",
             actual: "shell_state_delta",
         }),
+        RuntimeTransportResponse::ClaudeSession(_) => Err(CliError::UnexpectedRuntimeResponse {
+            expected: "check",
+            actual: "claude_session",
+        }),
         RuntimeTransportResponse::Ping(_) => Err(CliError::UnexpectedRuntimeResponse {
             expected: "check",
             actual: "ping",
         }),
+    }
+}
+
+#[cfg(unix)]
+pub fn update_claude_session_unix_socket(
+    socket_path: &Path,
+    request: ClaudeSessionRequest,
+) -> Result<ClaudeStartupStatus, CliError> {
+    match send_runtime_transport_unix_socket(
+        socket_path,
+        &RuntimeTransportRequest::ClaudeSession(request),
+    )? {
+        RuntimeTransportResponse::ClaudeSession(status) => Ok(status),
+        _ => Err(CliError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "runtime did not return a Claude session response",
+        ))),
     }
 }
 
@@ -2412,6 +2497,10 @@ pub fn authorize_unix_socket(
         RuntimeTransportResponse::ShellStateDelta(_) => Err(CliError::UnexpectedRuntimeResponse {
             expected: "authorize",
             actual: "shell_state_delta",
+        }),
+        RuntimeTransportResponse::ClaudeSession(_) => Err(CliError::UnexpectedRuntimeResponse {
+            expected: "authorize",
+            actual: "claude_session",
         }),
         RuntimeTransportResponse::Ping(_) => Err(CliError::UnexpectedRuntimeResponse {
             expected: "authorize",
@@ -2438,6 +2527,10 @@ pub fn ping_unix_socket(socket_path: &Path) -> Result<RuntimePingResponse, CliEr
         RuntimeTransportResponse::ShellStateDelta(_) => Err(CliError::UnexpectedRuntimeResponse {
             expected: "ping",
             actual: "shell_state_delta",
+        }),
+        RuntimeTransportResponse::ClaudeSession(_) => Err(CliError::UnexpectedRuntimeResponse {
+            expected: "ping",
+            actual: "claude_session",
         }),
     }
 }
@@ -2471,6 +2564,10 @@ pub fn apply_shell_state_delta_unix_socket(
             expected: "shell_state_delta",
             actual: "ping",
         }),
+        RuntimeTransportResponse::ClaudeSession(_) => Err(CliError::UnexpectedRuntimeResponse {
+            expected: "shell_state_delta",
+            actual: "claude_session",
+        }),
     }
 }
 
@@ -2494,6 +2591,22 @@ fn send_runtime_transport_unix_socket(
     }
 
     serde_json::from_str(response_line.trim_end()).map_err(CliError::InvalidSocketResponse)
+}
+
+#[cfg(not(unix))]
+pub fn check_claude_unix_socket(
+    _socket_path: &Path,
+    _request: &RuntimeCheckRequest,
+) -> Result<caushell_types::RuntimeCheckResponse, CliError> {
+    Err(CliError::UnsupportedPlatform("caushell unix socket client"))
+}
+
+#[cfg(not(unix))]
+pub fn update_claude_session_unix_socket(
+    _socket_path: &Path,
+    _request: ClaudeSessionRequest,
+) -> Result<ClaudeStartupStatus, CliError> {
+    Err(CliError::UnsupportedPlatform("caushell unix socket client"))
 }
 
 #[cfg(not(unix))]
@@ -2614,6 +2727,180 @@ mod tests {
 
     fn sample_transport_request(command: &str) -> RuntimeTransportRequest {
         RuntimeTransportRequest::check(sample_request(command))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_startup_environment_is_reused_without_being_persisted() {
+        use caushell_types::{
+            ApprovalAuthority, ApprovalRequest, ClaudeSessionRequest, ClaudeStartupEnvironment,
+            ClaudeStartupStatus, ShellEnvironmentValue, ShellRuntimeCapabilities,
+            ShellStateSnapshot,
+        };
+
+        let root = temp_store_root("claude-volatile-startup");
+        let workspace = root.join("workspace");
+        let cwd = workspace.join("subdir");
+        let store_root = root.join("store");
+        let exports_dir = root.join("session-env/session");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&exports_dir).unwrap();
+        let exports = exports_dir.join("sessionstart-hook-0.sh");
+        let outside = PathBuf::from("/opt/caushell-env-observation/file");
+        let inside = cwd.join("file");
+        let mut runtime = super::CliRuntime::new(None, Some(&store_root)).unwrap();
+        let mut request = sample_request("printf data > \"$DEST\"");
+        request.runtime.runtime_name = "claude_code".into();
+        request.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::cwd_persistent();
+        request.shell_state_before = ShellStateSnapshot::new(cwd.to_str().unwrap());
+        request.workspace_root = Some(workspace.to_str().unwrap().into());
+        let session_id = request.session_id.clone();
+        let workspace_root = request.workspace_root.clone().unwrap();
+        let hook_value = "fixture-hook-value-not-for-storage";
+        let export_value = "fixture-export-value-not-for-storage";
+        fs::write(
+            &exports,
+            format!(
+                "export DEST='{}'\nexport UNUSED_EXPORT='{export_value}'\n",
+                inside.display()
+            ),
+        )
+        .unwrap();
+
+        let reuse = RuntimeTransportRequest::ClaudeSession(ClaudeSessionRequest::Reuse {
+            session_id: session_id.clone(),
+            workspace_root: workspace_root.clone(),
+            session_env_dir: Some(exports_dir.clone()),
+        });
+        assert_eq!(
+            runtime
+                .handle_runtime_transport_request(reuse.clone())
+                .unwrap(),
+            RuntimeTransportResponse::ClaudeSession(ClaudeStartupStatus::CaptureNeeded),
+        );
+        let start = RuntimeTransportRequest::ClaudeSession(ClaudeSessionRequest::Start {
+            session_id: session_id.clone(),
+            workspace_root: workspace_root.clone(),
+            startup: Some(ClaudeStartupEnvironment {
+                environment: [
+                    (
+                        "UNUSED_HOOK".into(),
+                        ShellEnvironmentValue::Present {
+                            value: hook_value.into(),
+                        },
+                    ),
+                    (
+                        "DEST".into(),
+                        ShellEnvironmentValue::Present {
+                            value: outside.to_str().unwrap().into(),
+                        },
+                    ),
+                ]
+                .into(),
+                session_env_dir: Some(exports_dir),
+                home: None,
+                git_system_config: None,
+            }),
+        });
+        assert_eq!(
+            runtime.handle_runtime_transport_request(start).unwrap(),
+            RuntimeTransportResponse::ClaudeSession(ClaudeStartupStatus::Captured),
+        );
+        assert_eq!(
+            runtime.handle_runtime_transport_request(reuse).unwrap(),
+            RuntimeTransportResponse::ClaudeSession(ClaudeStartupStatus::Reused),
+        );
+        let RuntimeTransportResponse::Check(first) = runtime
+            .handle_runtime_transport_request(RuntimeTransportRequest::ClaudeCheck(request.clone()))
+            .unwrap()
+        else {
+            panic!("expected Bash check result")
+        };
+        assert_eq!(
+            first.claude_startup_exports,
+            Some(ClaudeStartupStatus::Read)
+        );
+        assert_eq!(first.decision, Decision::Allow, "{:?}", first.reasons);
+        assert!(
+            first.decision_trace.path_targets.iter().any(|target| {
+                matches!(
+                    &target.resolution,
+                    caushell_types::SemanticResolution::Resolved { value }
+                        if value.concrete_path() == inside.to_str()
+                )
+            }),
+            "startup export should determine the redirect target"
+        );
+
+        fs::remove_file(&exports).unwrap();
+        let RuntimeTransportResponse::Check(second) = runtime
+            .handle_runtime_transport_request(RuntimeTransportRequest::ClaudeCheck(request.clone()))
+            .unwrap()
+        else {
+            panic!("expected second Bash check result")
+        };
+        assert_eq!(
+            second.claude_startup_exports,
+            Some(ClaudeStartupStatus::Reused)
+        );
+        assert_eq!(second.decision, Decision::Allow);
+
+        request.command = format!("printf data > '{}'", outside.display());
+        let RuntimeTransportResponse::Check(blocked) = runtime
+            .handle_runtime_transport_request(RuntimeTransportRequest::ClaudeCheck(request.clone()))
+            .unwrap()
+        else {
+            panic!("expected approval result")
+        };
+        assert_eq!(blocked.decision, Decision::NeedApproval);
+        let receipt = blocked.check_receipt.unwrap();
+        runtime
+            .handle_runtime_transport_request(RuntimeTransportRequest::ClaudeSession(
+                ClaudeSessionRequest::End {
+                    session_id: session_id.clone(),
+                    workspace_root,
+                },
+            ))
+            .unwrap();
+        assert!(runtime.claude_startups.apply(&mut request).is_none());
+        drop(runtime);
+
+        let store = caushell_store::SessionStore::new(&store_root);
+        let events = store.read_events(&session_id).unwrap();
+        let snapshot = store.read_snapshot(&session_id).unwrap().unwrap();
+        let persisted = serde_json::to_string(&(events.clone(), snapshot)).unwrap();
+        assert!(!persisted.contains(hook_value));
+        assert!(!persisted.contains(export_value));
+        for event in &events {
+            if let SessionEventKind::Check {
+                request,
+                state_effect,
+                ..
+            } = &event.kind
+            {
+                assert_eq!(request.shell_state_before.cwd(), cwd.to_str().unwrap());
+                assert!(request.shell_state_before.environment.is_empty());
+                assert!(request.shell_state_before.variables.is_empty());
+                if let SessionStateEffect::PendingApproval(plan) = state_effect {
+                    assert_eq!(&plan.request, request);
+                }
+            }
+        }
+        let mut restarted = super::CliRuntime::new(None, Some(&store_root)).unwrap();
+        let RuntimeTransportResponse::Authorize(response) = restarted
+            .handle_runtime_transport_request(RuntimeTransportRequest::Authorize(ApprovalRequest {
+                check_id: receipt.check_id,
+                state_revision: receipt.state_revision,
+                approved: true,
+                authority: ApprovalAuthority::User,
+            }))
+            .unwrap()
+        else {
+            panic!("expected replayed approval")
+        };
+        assert!(response.approved);
+        drop(restarted);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn sample_check_event(

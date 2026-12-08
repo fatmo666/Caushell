@@ -11,6 +11,7 @@ serde_json = "1"
 caushell-config = { path = "../caushell-config" }
 caushell-core = { path = "../caushell-core" }
 caushell-graph = { path = "../caushell-graph" }
+caushell-parse = { path = "../caushell-parse" }
 caushell-query = { path = "../caushell-query" }
 caushell-runtime-security = { path = "../caushell-runtime-security" }
 caushell-runner = { path = "../caushell-runner" }
