@@ -1203,10 +1203,10 @@ fn bind_native_option_rejection<'a>(
             }
             contract
         }
-        NativeRejection::OptionWithOperands | NativeRejection::PositionalScript { .. } => {
+        NativeRejection::OptionWithOperands | NativeRejection::Bzip2ShortOption => {
             // A parser can handle options before acting on an earlier error.
             // Only proven operand fields make this branch diagnostics-only.
-            if !args[proof.prefix_len()..].iter().all(|arg| {
+            if proof == NativeRejection::OptionWithOperands && !args[1..].iter().all(|arg| {
                 let shape = argument_structure(arg);
                 !shape.may_start_with("-")
                     && (shape.fields == ArgumentFieldCount::ExactlyOne
@@ -1215,15 +1215,6 @@ fn bind_native_option_rejection<'a>(
             }) {
                 return None;
             }
-            let retained = match proof {
-                NativeRejection::PositionalScript { .. } => proof.prefix_len(),
-                _ => 0,
-            };
-            remaining.invocation.args.truncate(retained);
-            remaining.arg_resolutions.truncate(retained);
-            NativeArgvEffectEnvelope::DataOnly
-        }
-        NativeRejection::Bzip2ShortOption => {
             remaining.invocation.args.clear();
             remaining.arg_resolutions.clear();
             NativeArgvEffectEnvelope::DataOnly
@@ -1232,9 +1223,7 @@ fn bind_native_option_rejection<'a>(
     let prefix = symbolic_shell_argv_prefix(profile, &remaining);
     let projection = prefix.as_ref().unwrap_or(&remaining.invocation);
     let selection = select_invocation_for_native_variant(profile, projection, variant).ok()?;
-    let mut bound = if matches!(
-        proof, NativeRejection::PositionalScript { .. } | NativeRejection::Bzip2ShortOption
-    ) {
+    let mut bound = if proof == NativeRejection::Bzip2ShortOption {
         // The exact native rejection happens before the ordinary form effects.
         BoundInvocation::new(profile.identity.canonical_name.clone(), selection.form.id.clone())
     } else {

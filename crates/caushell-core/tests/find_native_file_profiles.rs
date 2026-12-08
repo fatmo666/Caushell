@@ -77,23 +77,17 @@ fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
 }
 
 #[test]
-fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
-    let pipeline = "find input -type f -print0 | xargs -0 sed -i .fixture -E 's/a/b/'";
-    let rejected_before_io = if cfg!(target_os = "linux") {
-        Decision::Allow
-    } else {
-        Decision::NeedApproval
-    };
-    for (command, expected) in [
-        (pipeline, rejected_before_io),
-        ("sed -i .fixture \"$OPERAND\"", Decision::NeedApproval),
-        ("xargs -0 sed -i .fixture", Decision::NeedApproval),
-        ("sed -i .fixture -f ./fixture.sed /outside/input", Decision::NeedApproval),
-        ("sed -i .fixture >/outside/fixture.log", Decision::NeedApproval),
-        ("sed -i.fixture 's/a/b/' /outside/input", Decision::NeedApproval),
+fn unresolved_sed_scripts_preserve_dispatch_and_write_boundaries() {
+    for command in [
+        "find input -type f -print0 | xargs -0 sed -i .fixture -E 's/a/b/'",
+        "sed -i .fixture \"$OPERAND\"",
+        "xargs -0 sed -i .fixture",
+        "sed -i .fixture -f ./fixture.sed /outside/input",
+        "sed -i .fixture >/outside/fixture.log",
+        "sed -i.fixture 's/a/b/' /outside/input",
     ] {
         let result = check(command, false);
-        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
     }
 }
 

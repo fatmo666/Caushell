@@ -389,7 +389,6 @@ modifiers:
 
 subcommands: null
 extensions:
-  caushell.profile/native_rejected_positional_script: true
   caushell.profile/known_limitations:
     - Inline programs use a bounded lexical effect decoder, not a full regex or sed interpreter. Unsupported, dynamic or oversized programs retain unknown effects and opaque execution approval.
     - e commands and substitution e flags are opaque executable boundaries. Pattern-space values are not fabricated as shell programs. File scripts remain opaque without filesystem inspection.

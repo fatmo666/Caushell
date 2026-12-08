@@ -36,14 +36,6 @@ pub(crate) fn decimal_range_is_print_only(suffix: &str, max_records: Option<u64>
     })
 }
 
-/// Linux sed grammars reject these punctuation characters at the first
-/// operation. A failure after a valid operation cannot prove an empty effect.
-pub(crate) fn rejects_before_first_operation(script: &str) -> bool {
-    script.trim_start_matches([' ', '\t', '\n']).as_bytes().first().is_some_and(|byte| {
-        byte.is_ascii_punctuation() && !b"#;/\\${}!:=-".contains(byte)
-    })
-}
-
 pub(crate) fn decode(text: &str, max_bytes: usize, max_operations: usize) -> Result<SedTargets> {
     if text.len() > max_bytes {
         return Err(ProjectionUnknownReason::PayloadBudgetExceeded);

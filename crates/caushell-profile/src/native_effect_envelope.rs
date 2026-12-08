@@ -284,22 +284,7 @@ fn has_only_argument_ownership_gap(bound: &crate::BoundInvocation) -> bool {
 pub(crate) enum NativeRejection {
     ReadOnlyOption,
     OptionWithOperands,
-    PositionalScript { prefix_len: usize },
     Bzip2ShortOption,
-}
-
-impl NativeRejection {
-    pub(crate) fn prefix_len(self) -> usize {
-        match self {
-            Self::ReadOnlyOption | Self::OptionWithOperands => 1,
-            Self::PositionalScript { prefix_len } => prefix_len,
-            Self::Bzip2ShortOption => 0,
-        }
-    }
-
-    fn requires_operand_tail(self) -> bool {
-        matches!(self, Self::OptionWithOperands | Self::PositionalScript { .. })
-    }
 }
 
 pub(crate) fn bzip2_short_option_rejected(
@@ -387,37 +372,7 @@ pub(crate) fn native_rejection(
     {
         return None;
     }
-    let first = argv.next()??;
-    if let Some(rejection) = native_rejected_first_option(profile, ordinary_native_lookup, &first) {
-        return Some(rejection);
-    }
-
-    let contract = profile.extensions.get("caushell.profile/native_rejected_positional_script")?;
-    if !cfg!(target_os = "linux") || !ordinary_native_lookup || contract.as_bool() != Some(true) {
-        return None;
-    }
-
-    // Account for both interspersed and leading-only option scanning. Only
-    // mode switches without operands or effects may precede the script.
-    // After the script these same switches can be options or file operands.
-    // The remaining argv must be certified as operands by the caller.
-    let is_mode = |word: &str| matches!(word, "-i" | "-E" | "-r" | "--regexp-extended" | "--posix");
-    let mut words = std::iter::once(Some(first)).chain(argv).peekable();
-    let mut prefix_len = 0;
-    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
-        words.next();
-        prefix_len += 1;
-    }
-    let script = words.next()??;
-    if !crate::sed_payload::rejects_before_first_operation(&script) {
-        return None;
-    }
-    prefix_len += 1;
-    while words.peek().and_then(|word| word.as_deref()).is_some_and(is_mode) {
-        words.next();
-        prefix_len += 1;
-    }
-    Some(NativeRejection::PositionalScript { prefix_len })
+    native_rejected_first_option(profile, ordinary_native_lookup, &argv.next()??)
 }
 
 /// An operand-only rejection may depend on a certified native argv producer.
@@ -426,7 +381,7 @@ pub fn native_rejection_requires_operand_tail(
     ordinary_native_lookup: bool,
     argv: impl Iterator<Item = Option<String>>,
 ) -> bool {
-    native_rejection(profile, ordinary_native_lookup, argv).is_some_and(NativeRejection::requires_operand_tail)
+    native_rejection(profile, ordinary_native_lookup, argv) == Some(NativeRejection::OptionWithOperands)
 }
 
 pub const NATIVE_OPTION_REJECTION_FORM: &str = "__native_option_rejection__";
