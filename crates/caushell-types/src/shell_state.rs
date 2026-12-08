@@ -140,16 +140,27 @@ impl ShellFunctionSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BashStartupDefaults {
+    pub ifs: String,
+    pub globignore: Option<String>,
+    pub noglob: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellStateSnapshot {
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_is_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_frame: Option<crate::ExecutionFrameObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_identity: Option<crate::ExecutionFilesystemIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_startup: Option<crate::GitStartupObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathname: Option<ShellPathnameSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bash_startup_defaults: Option<BashStartupDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_system_config: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<ShellEnvironmentSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -267,10 +278,12 @@ impl ShellStateSnapshot {
     pub fn new(cwd: impl Into<String>) -> Self {
         Self {
             cwd: cwd.into(),
+            stdout_is_terminal: None,
             execution_frame: None,
             filesystem_identity: None,
-            git_startup: None,
             pathname: None,
+            bash_startup_defaults: None,
+            git_system_config: None,
             environment: Vec::new(),
             variables: Vec::new(),
             positional_parameters: Vec::new(),
@@ -502,10 +515,12 @@ mod tests {
     fn shell_state_snapshot_can_hold_runtime_input_derived_variable() {
         let snapshot = ShellStateSnapshot {
             cwd: "/tmp/project".to_string(),
+            stdout_is_terminal: None,
             execution_frame: None,
             filesystem_identity: None,
-            git_startup: None,
             pathname: None,
+            bash_startup_defaults: None,
+            git_system_config: None,
             environment: Vec::new(),
             variables: vec![ShellVariableSnapshot::new(
                 "USER_CMD",

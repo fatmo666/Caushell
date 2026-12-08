@@ -472,7 +472,6 @@ pub enum ShellSourceCwdAnchor {
 // Proposals preserve per-pass judgments; final_decision is set only by the
 // final decision phase after earlier passes have contributed evidence.
 pub struct RunnerContext {
-    module_contract_scope: Option<crate::ModuleContractScope>,
     resource_authority: Option<crate::ResourceAuthoritySnapshot>,
     resource_authority_required: bool,
     filesystem: crate::filesystem::FilesystemViewHandle,
@@ -515,7 +514,6 @@ impl RunnerContext {
 
     pub fn with_policy(request: CheckRequest, policy: PolicyConfig) -> Self {
         Self {
-            module_contract_scope: None,
             resource_authority: None,
             resource_authority_required: false,
             filesystem: Default::default(),
@@ -551,13 +549,6 @@ impl RunnerContext {
 
     pub fn request(&self) -> &CheckRequest {
         &self.request
-    }
-
-    pub fn set_module_contract_scope(&mut self, scope: crate::ModuleContractScope) {
-        self.module_contract_scope = Some(scope);
-    }
-    pub fn module_contract_scope(&self) -> Option<&crate::ModuleContractScope> {
-        self.module_contract_scope.as_ref()
     }
 
     pub fn set_resource_authority(&mut self, authority: crate::ResourceAuthoritySnapshot) {

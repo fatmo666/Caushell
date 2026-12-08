@@ -58,7 +58,7 @@ pub(super) fn observe(
             if shell != ShellKind::Bash {
                 return Err("pathname shell dialect is unsupported".into());
             }
-            expand(ctx, &parsed?.unwrap(), &mut proof)
+            expand(ctx, &parsed?.unwrap(), &mut proof, bindings.pathname_noglob())
         });
         match result {
             Ok(fields) => {
@@ -632,7 +632,11 @@ fn expand(
     ctx: &mut RunnerContext,
     pattern: &PathnamePattern,
     proof: &mut PathnameFieldsEvidence,
+    noglob: Option<bool>,
 ) -> Result<Vec<String>, String> {
+    if noglob == Some(true) {
+        return Ok(vec![pattern.literal.clone()]);
+    }
     let Some(options) = proof.shell_options.clone() else {
         if pattern.supports_option_independent_match_bound() {
             let search = collect_matches(
@@ -651,9 +655,6 @@ fn expand(
         }
         return Err("pathname shell options are not observed".into());
     };
-    if options.noglob {
-        return Ok(vec![pattern.literal.clone()]);
-    }
     if !match &options.globignore {
         V::Absent => true,
         V::Present { value } => value.is_empty(),

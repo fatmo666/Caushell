@@ -1,9 +1,29 @@
+use std::{collections::BTreeMap, ffi::OsString};
+
 use super::*;
-use caushell_types::{ExecutionFrameObservation, ShellEnvironmentValue};
+use caushell_types::{
+    ExecutionFrameObservation, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellStateSnapshot,
+    ShellValueSnapshot, ShellVariableSnapshot,
+};
 
 const DIRECTORY: &str = "claude-session-start";
 const SCHEMA: u8 = 2;
 const MAX_FIELD_BYTES: usize = 4096;
+const GIT_ENVIRONMENT_INPUTS: &[&str] = &[
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_TEST_FSMONITOR",
+    "GIT_EXTERNAL_DIFF",
+    "HOME",
+    "XDG_CONFIG_HOME",
+];
 
 #[derive(Deserialize)]
 struct SessionStartInput {
@@ -27,8 +47,10 @@ pub(crate) struct StartupContext {
     arch: String,
     pub(crate) os_home: Option<String>,
     hook_path: ShellEnvironmentValue,
-    #[serde(default)]
-    hook_environment: std::collections::BTreeMap<String, ShellEnvironmentValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook_environment: Option<BTreeMap<String, ShellEnvironmentValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_system_config: Option<String>,
     /// Contains the known contribution of this plugin. Claude's startup hook
     /// does not expose the other plugin directories or later shell setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +63,46 @@ impl StartupContext {
             && self.session_id == session
             && Path::new(&self.workspace_root) == workspace
             && self.uid == effective_uid()
+    }
+
+    pub(crate) fn apply_initial_environment(&self, state: &mut ShellStateSnapshot) {
+        state.git_system_config.clone_from(&self.git_system_config);
+        let Some(environment) = &self.hook_environment else {
+            return;
+        };
+        // SessionStart supplies initial exports; the Bash frame can supply later exports.
+        for (name, value) in environment {
+            // Bash and Claude Code supply these values when starting a tool.
+            if matches!(
+                name.as_str(),
+                "PWD" | "OLDPWD" | "SHLVL" | "SHELL" | "_" | "BASHOPTS" | "SHELLOPTS"
+                    | "IFS" | "GLOBIGNORE"
+                    | "COLUMNS" | "LINES" | "AI_AGENT" | "GIT_EDITOR" | "CLAUDE_ENV_FILE"
+                    | "CLAUDE_PLUGIN_DATA" | "CLAUDE_PLUGIN_ROOT" | "CLAUDE_PROJECT_DIR"
+                    | "CLAUDE_CODE_EXECPATH" | "CLAUDE_EFFORT"
+            ) {
+                continue;
+            }
+            state.environment.push(ShellEnvironmentSnapshot {
+                name: name.clone(),
+                value: value.clone(),
+            });
+            if let ShellEnvironmentValue::Present { value } = value {
+                state.variables.push(ShellVariableSnapshot {
+                    name: name.clone(),
+                    value: ShellValueSnapshot::exact_scalar(value.clone()),
+                    exported: true,
+                });
+            }
+        }
+        for &name in GIT_ENVIRONMENT_INPUTS {
+            if !environment.contains_key(name) {
+                state.environment.push(ShellEnvironmentSnapshot {
+                    name: name.into(),
+                    value: ShellEnvironmentValue::Absent,
+                });
+            }
+        }
     }
 
     /// Compare with the current executor observation, after the runtime has
@@ -64,10 +126,6 @@ impl StartupContext {
     }
 }
 
-pub(crate) fn registers_bash_capture(payload: &str) -> bool {
-    serde_json::from_str::<SessionStartInput>(payload).is_ok_and(|input| input.source != "compact")
-}
-
 fn bash_path_candidate(
     hook_path: &ShellEnvironmentValue,
     plugin_root: Option<&Path>,
@@ -87,6 +145,22 @@ fn bash_path_candidate(
         .into_string()
         .ok()?;
     (path.len() <= MAX_FIELD_BYTES).then_some(path)
+}
+
+fn collect_environment(
+    entries: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Option<BTreeMap<String, ShellEnvironmentValue>> {
+    entries
+        .into_iter()
+        .map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            let value = match value.into_string() {
+                Ok(value) => ShellEnvironmentValue::Present { value },
+                Err(_) => ShellEnvironmentValue::Unknown,
+            };
+            Some((name, value))
+        })
+        .collect()
 }
 
 fn record_path(store: &Path, session: &str) -> PathBuf {
@@ -144,11 +218,16 @@ pub(crate) fn capture(
     if input.source == "compact" {
         return Ok("unavailable");
     }
-    let hook_path = first_bash_context::bounded_environment("PATH");
-    let Some(mut hook_environment) = first_bash_context::collect_environment(env::vars_os()) else {
+    let Some(mut hook_environment) = collect_environment(env::vars_os()) else {
         return Ok("unavailable");
     };
-    hook_environment.remove("PATH");
+    let hook_path = match hook_environment.remove("PATH") {
+        Some(ShellEnvironmentValue::Present { value }) if value.len() > MAX_FIELD_BYTES => {
+            ShellEnvironmentValue::Unknown
+        }
+        Some(value) => value,
+        None => ShellEnvironmentValue::Absent,
+    };
     let record = StartupContext {
         schema: SCHEMA,
         session_id: input.session_id,
@@ -161,8 +240,9 @@ pub(crate) fn capture(
         os_home: resolve_os_home_dir()
             .filter(|home| home.len() <= MAX_FIELD_BYTES && Path::new(home).is_absolute()),
         bash_path_candidate: bash_path_candidate(&hook_path, plugin_root),
+        git_system_config: git_system_config::observe(&config.workspace_root),
         hook_path,
-        hook_environment,
+        hook_environment: Some(hook_environment),
     };
     write_private_file_atomic(&path, serde_json::to_vec(&record)?)?;
     Ok("captured")

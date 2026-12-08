@@ -107,12 +107,10 @@ fn ordinary_reads_and_information_modes_are_unchanged() {
 }
 
 #[test]
-fn modules_without_host_identity_and_authority_remain_ask() {
-    // A known module name is not a host-attested module identity or grant.
-    // The old Allow assertion predates the existing module-authority policy.
+fn unknown_modules_and_inline_python_still_require_approval() {
     for command in [
-        "python -m json.tool input.json output.json",
-        "python -m http.server --bind 127.0.0.1",
+        "python -m caushell_unregistered_module",
+        "python -c 'print(1)'",
     ] {
         check(command, Decision::NeedApproval, false);
     }

@@ -65,7 +65,7 @@ fn json_outputs_are_checked_at_the_module_target() {
     for (c, d) in [
         (
             "python -m json.tool in.json out.json",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "python -m json.tool in.json /opt/output.json",
@@ -73,16 +73,16 @@ fn json_outputs_are_checked_at_the_module_target() {
         ),
         (
             "python -m json.tool in.json \"$OUTPUT\"",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "python -m json.tool --compact in.json -",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
-        ("python -m json.tool --help", Decision::NeedApproval),
+        ("python -m json.tool --help", Decision::Allow),
         (
             "python -m json.tool in.json /opt/out.json --help --unknown",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         ("python -m json.tool --unrecognized", Decision::NeedApproval),
         (
@@ -92,6 +92,11 @@ fn json_outputs_are_checked_at_the_module_target() {
     ] {
         check(c, d);
     }
+    let mut request = request("python -m json.tool in.json \"$OUTPUT\"");
+    request.shell_state_before = request
+        .shell_state_before
+        .with_opaque_dynamic_variable("OUTPUT", "$RUNTIME", false);
+    assert_eq!(ShellQueryCore::new().check(request).decision, Decision::NeedApproval);
 }
 #[test]
 fn http_default_wildcard_and_only_numeric_loopback_exemption() {
@@ -115,17 +120,17 @@ fn http_default_wildcard_and_only_numeric_loopback_exemption() {
         ),
         (
             "python -m http.server --bind 127.0.0.1",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
-        ("python -m http.server --bind ::1", Decision::NeedApproval),
+        ("python -m http.server --bind ::1", Decision::Allow),
         (
             "python -m http.server --bind 127.0.0.1 --directory /opt/public",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
-        ("python -m http.server --help", Decision::NeedApproval),
+        ("python -m http.server --help", Decision::Allow),
         (
             "python -m http.server 8123 --help --cgi --unknown",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "python -m http.server --bind 127.0.0.1 --cgi",
@@ -156,13 +161,13 @@ fn registered_existing_modules_reuse_their_effects() {
         ),
         (
             "python -m uvicorn app:app --host 127.0.0.1",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "python -m pip install --target /opt/packages pkg",
             Decision::NeedApproval,
         ),
-        ("python -m pip --help", Decision::NeedApproval),
+        ("python -m pip --help", Decision::Allow),
     ] {
         check(c, d);
     }
@@ -259,7 +264,7 @@ fn python_opaque_modes_and_bad_entries_require_approval() {
         check(c, Decision::Allow);
     }
     for c in ["python -m pytest --help", "python -m pytest -m slow --help"] {
-        check(c, Decision::NeedApproval);
+        check(c, Decision::Allow);
     }
 }
 #[test]
@@ -282,20 +287,21 @@ fn json_stdout_keeps_sensitive_source_provenance() {
 fn explicit_compilation_checks_known_outputs_without_executing_sources() {
     for c in [
         "python -m py_compile a.py src/b.py",
+        "python3.13 -m py_compile a.py src/b.py",
         "python -B -m py_compile a.py",
         "python -m py_compile -q .env",
         "python -m py_compile - other.py",
+        "python -m py_compile a.py --help --unknown",
+        "python -m compileall src --help --unknown",
+    ] {
+        check(c, Decision::Allow);
+    }
+    for c in [
         "python -m compileall -q src",
         "python -m compileall -b src",
         "python -m compileall -d /opt/tracebacks src",
         "python -m compileall -s /opt/strip -p /etc/tracebacks src",
         "python -m compileall -qq -r 8 -j 2 -o 0 -o 1 --hardlink-dupes --invalidation-mode checked-hash -x skip -e /opt/limit src",
-        "python -m py_compile a.py --help --unknown",
-        "python -m compileall src --help --unknown",
-    ] {
-        check(c, Decision::NeedApproval);
-    }
-    for c in [
         "python -m py_compile /opt/source.py",
         "python -m py_compile a.py /etc/b.py",
         "python -m compileall /opt/src",
@@ -329,19 +335,19 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
         ),
         (
             "PYTHONPYCACHEPREFIX=cache python -m py_compile /opt/a.py",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=cache python -m compileall /opt/src",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=cache python -m compileall -i paths.txt",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=cache python -m compileall",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=cache python -m py_compile -",
@@ -349,7 +355,7 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
         ),
         (
             "PYTHONPYCACHEPREFIX= python -m py_compile a.py",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX= python -m py_compile /opt/a.py",
@@ -357,11 +363,11 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
         ),
         (
             "PYTHONPYCACHEPREFIX=\"$CACHE\" python -m py_compile a.py",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=/opt/cache python -E -m py_compile a.py",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "PYTHONPYCACHEPREFIX=/opt/cache python -I -m compileall src",
@@ -379,14 +385,14 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
             "PYTHONPYCACHEPREFIX=cache python -m compileall -b /opt/src",
             Decision::NeedApproval,
         ),
-        ("env -i python -m py_compile a.py", Decision::NeedApproval),
+        ("env -i python -m py_compile a.py", Decision::Allow),
         (
             "env PYTHONPYCACHEPREFIX=/opt/cache python -E -m py_compile a.py",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "bash -c 'PYTHONPYCACHEPREFIX=/opt/cache python -E -m py_compile a.py'",
-            Decision::NeedApproval,
+            Decision::Allow,
         ),
         (
             "env --chdir=/opt python -E -m py_compile a.py",
@@ -405,7 +411,7 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
     }
     for (c, d) in [
         ("python -m py_compile a.py", Decision::NeedApproval),
-        ("python -E -m py_compile a.py", Decision::NeedApproval),
+        ("python -E -m py_compile a.py", Decision::Allow),
         ("python -I -m compileall src", Decision::NeedApproval),
         ("python -m compileall -b src", Decision::NeedApproval),
     ] {
@@ -429,7 +435,7 @@ fn compilation_environment_distinguishes_unset_empty_unknown_and_ignored() {
             if exported {
                 Decision::NeedApproval
             } else {
-                Decision::NeedApproval
+                Decision::Allow
             }
         );
     }

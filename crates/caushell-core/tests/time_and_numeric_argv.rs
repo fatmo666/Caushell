@@ -70,7 +70,11 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
         query
     };
     let dynamic_query = "date -d $value +%s";
-    for command in [dynamic_query, "date --date $value +%s"] {
+    for command in [
+        dynamic_query,
+        "date --date $value +%s",
+        "PATH=/tmp/private-tools date -d $value +%s",
+    ] {
         let result = frame_fixture::judge(
             &mut ShellQueryCore::new(),
             static_request(command),
@@ -83,13 +87,6 @@ fn gnu_date_query_mode_bounds_effects_without_certifying_output() {
             result.reasons
         );
     }
-    let unknown = frame_fixture::judge(
-        &mut ShellQueryCore::new(),
-        static_request("PATH=/tmp/private-tools date -d $value +%s"),
-        Default::default(),
-    );
-    assert_eq!(unknown.decision, Decision::NeedApproval);
-
     for command in [
         "date -d $value +%s > /outside/date-query-report",
         "stamp=$(date -d $value +%s); echo $((stamp + 1))",

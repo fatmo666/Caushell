@@ -45,16 +45,6 @@ pub trait FilesystemView: Send + Sync {
         None
     }
 
-    /// Optional operator-attested native layout on the private host boundary.
-    /// No process probe is permitted; ordinary request transports supply none.
-    /// A private owning-executor native inventory entry, not a command probe.
-    /// The caller must separately match the current frame's native variant.
-    fn git_runtime(&self, _command: &str) -> Option<caushell_types::GitRuntimeLayout> {
-        None
-    }
-    fn pip_runtime(&self, _command: &str) -> Option<caushell_types::PipRuntimeLayout> {
-        None
-    }
     /// A namespace-side Shell lookup, including its command hash state.
     fn shell_executable(
         &self,
@@ -95,9 +85,6 @@ pub trait FilesystemView: Send + Sync {
     /// attest that a resolved pathname names an ordinary file.
     fn is_regular_file(&self, _path: &str) -> bool {
         false
-    }
-    fn regular_file_identity(&self, _path: &str) -> Option<caushell_types::FileContentIdentity> {
-        None
     }
     /// A trusted namespace observation that /dev/tty is Linux character
     /// device 5:0. This does not observe whether the caller has a terminal.

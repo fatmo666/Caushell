@@ -97,17 +97,10 @@ use crate::{
     OptionEnvironmentSyntax, ProfileSourceKind,
 };
 
-pub(crate) const ARCHIVE_LOOKUP_ENVIRONMENT: &[&str] = &[
-    "TAPE", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
-];
-
-/// Resolve only the archive operand omitted in the create forms. Explicit
-/// operands, member inputs, external compression and all other effects have
-/// already gone through normal binding and keep their own checks.
-pub(crate) fn bind_default_archive_output(
+/// Bind the output of a create form without an explicit archive operand.
+pub(crate) fn bind_archive_output_from_tape(
     profile: &CommandProfile,
     environment: &ExecutionEnvironment<'_>,
-    compiled_default: &str,
     bound: &mut BoundInvocation,
 ) {
     if profile.trust.source != ProfileSourceKind::BuiltIn
@@ -117,18 +110,12 @@ pub(crate) fn bind_default_archive_output(
         || !matches!(bound.form_id.as_str(), "create_default_archive" | "create_default_archive_old_style")
         || bound.operation_semantics_unresolved
         || !bound.residuals.is_empty()
-        || ARCHIVE_LOOKUP_ENVIRONMENT[1..].iter().any(|name| {
-            !matches!(environment.scalar(name), Ok(None | Some("")))
-        })
     {
         return;
     }
-    let Ok(tape) = environment.scalar("TAPE") else {
+    let Ok(Some(archive)) = environment.scalar("TAPE") else {
         return;
     };
-    let archive = tape.unwrap_or(compiled_default);
-    // Preserve the unresolved output for unsupported names and devices.
-    // An empty TAPE is present and does not select the compiled fallback.
     if archive.is_empty() || archive.contains([':', '\0', '\n', '\r']) {
         return;
     }

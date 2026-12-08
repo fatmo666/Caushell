@@ -292,11 +292,10 @@ subcommands:
 
     - name: remote
       aliases: []
+      option_scope: leading_options
       forms:
         - id: list_remotes
-          selector:
-            kind: all
-            items: []
+          selector: {kind: no_positional_args}
           stream_contract:
             stdin_mode: ignored
             stdout_mode: data
@@ -311,7 +310,8 @@ subcommands:
             - kind: transform_data
               target:
                 kind: none
-      modifiers: []
+      modifiers:
+        - {id: verbose_remotes, matcher: {kind: any_flag, flags: ["-v", "--verbose"]}}
       children:
         - name: add
           aliases: []
@@ -712,14 +712,13 @@ subcommands:
                 path: .git/config
                 convention: git.local_config
                 purpose: tool_config
-        - id: inspect_local_config
+        - id: inspect_config_value
           selector:
             kind: all
             items:
-              - kind: has_flag
-                flag: "--local"
-              - kind: has_positional_at
+              - kind: has_positional_at_matching
                 index: 0
+                matcher: {kind: regex_pattern, pattern: '\A[^.]+\.[\s\S]+\z'}
               - kind: not
                 item:
                   kind: has_positional_at
@@ -749,7 +748,7 @@ subcommands:
       default_behavior: reject_unknown
       extensions:
         caushell.profile/known_limitations:
-          - Only explicit --local value writes and simple --local reads are modeled here. Other scopes and mutations need separate forms so they are not mislabeled as writes to .git/config.
+          - Writes are modeled for explicit --local scope. A single key is a query; other mutations require their own forms.
 
     - name: ls-remote
       aliases: []
@@ -1220,6 +1219,30 @@ subcommands:
           - Query references are native repository labels, not host source paths. History paging is independent; only the global --no-pager disables it. Deletion, expiry, dropping and appending retain unresolved storage/backend semantics and known mutation effects. Unsupported log output/helper controls remain unresolved.
 
 
+    - name: fsck
+      aliases: []
+      option_scope: permuted_options
+      forms:
+        - id: verify_repository_objects
+          parameters:
+            - {name: objects, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          effects:
+            - {kind: read_path, target: {kind: tool_convention_path, path: .git, convention: git.repository_metadata, purpose: generic_operand}}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data, stdout_dependency: inputs}
+      modifiers:
+        - id: object_checks
+          matcher: {kind: any_flag, flags: [--tags, --root, --unreachable, --cache, --no-reflogs, --full, --no-full, --strict, --verbose, --dangling, --no-dangling, --progress, --no-progress, --connectivity-only, --name-objects, --no-name-objects, --references, --no-references]}
+        - id: recover_dangling_objects
+          matcher: {kind: any_flag, flags: [--lost-found, --no-lost-found]}
+          effects_when:
+            last_option_not_matching: {kind: literal, value: --no-lost-found}
+          effects:
+            - {kind: write_path, path_scope: {kind: subtree}, target: {kind: tool_convention_path, path: lost-found/commit, convention: git.lost_found, purpose: generic_operand}}
+            - {kind: write_path, path_scope: {kind: subtree}, target: {kind: tool_convention_path, path: lost-found/other, convention: git.lost_found, purpose: generic_operand}}
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
     - name: log
       option_scope: permuted_options
       aliases: [whatchanged]
@@ -1330,13 +1353,17 @@ subcommands:
         # Explicit display fields avoid repository-defined format aliases and
         # placeholders that request signature verification or other helpers.
         - id: history_pretty_format
-          matcher: {kind: any_flag, flags: [--pretty]}
+          matcher: {kind: any_flag, flags: [--pretty, --format]}
           parameters:
             - name: pretty_format
               semantic: {kind: plain_value}
               binding: {kind: following_matched_flag, operand_mode: inline_only}
               cardinality: required_many
-              value_constraints: [{kind: require_match, pattern: 't?format:(?:[^%\x00\r\n]|%%|%[hHs]|%a[ne])*'}]
+              value_constraints: [{kind: require_match, pattern: '\A(?:oneline|short|medium|full|fuller|reference|email|mboxrd|raw|(?:t?format:|[^%\x00]*(?:%%|%[hHsSbBnDdNeTtPp]|%[ac][neatdDiasrI]|%x[0-9a-fA-F]{2}))(?:[^%\x00]|(?:%%|%[hHsSbBnDdNeTtPp]|%[ac][neatdDiasrI]|%x[0-9a-fA-F]{2}))*)\z'}]
+        - id: history_date
+          matcher: {kind: any_flag, flags: [--date]}
+          parameters:
+            - {name: date, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: inline_only}, cardinality: required_many}
         # Native -<number> is a read-only count spelling; every digit must be owned.
         - {id: history_count_digits, matcher: {kind: any_flag, flags: ["-0", "-1", "-2", "-3", "-4", "-5", "-6", "-7", "-8", "-9"]}}
         - id: history_count

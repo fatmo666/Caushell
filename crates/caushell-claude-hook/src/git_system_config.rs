@@ -1,74 +1,27 @@
 use std::{
-    fs::{self, File},
     io::Read,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use caushell_types::{FileContentIdentity, GitStartupObservation};
+use super::find_executable_on_path;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PROBE_BYTES: u64 = 65_536;
 
-pub(crate) fn observe(executable: &str, path_environment: &str) -> Option<GitStartupObservation> {
-    let path = Path::new(executable);
-    let identity = installed_git_identity(path)?;
-    let system_config = default_system_config(path)?;
-    (installed_git_identity(path)? == identity).then(|| GitStartupObservation {
-        executable: executable.into(),
-        executable_identity: identity,
-        path_environment: path_environment.into(),
-        system_config,
-    })
-}
-
-fn installed_git_identity(path: &Path) -> Option<FileContentIdentity> {
-    if !path.is_absolute() || path.file_name()? != "git" {
+pub(crate) fn observe(workspace: &Path) -> Option<String> {
+    let executable = find_executable_on_path("git")?;
+    if !executable.is_absolute() || executable.starts_with(workspace) {
         return None;
     }
-    let canonical = path.canonicalize().ok()?;
-    // Run the Git probe only for a native executable in a system-owned tree.
-    for ancestor in path
-        .parent()?
-        .ancestors()
-        .chain(canonical.parent()?.ancestors())
-    {
-        let directory = fs::metadata(ancestor).ok()?;
-        if !directory.is_dir() || directory.uid() != 0 || directory.mode() & 0o022 != 0 {
-            return None;
-        }
-    }
-    if fs::symlink_metadata(path).ok()?.uid() != 0 {
+    let executable = executable.canonicalize().ok()?;
+    if executable.starts_with(workspace.canonicalize().ok()?) {
         return None;
     }
-    let metadata = fs::metadata(&canonical).ok()?;
-    if !metadata.is_file()
-        || metadata.uid() != 0
-        || metadata.mode() & 0o7022 != 0
-        || metadata.mode() & 0o111 == 0
-    {
-        return None;
-    }
-    let mut file = File::open(canonical).ok()?;
-    let identity = FileContentIdentity::from_metadata(&metadata);
-    if FileContentIdentity::from_metadata(&file.metadata().ok()?) != identity {
-        return None;
-    }
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic).ok()?;
-    if !matches!(
-        magic,
-        [0x7f, b'E', b'L', b'F']
-            | [0xcf, 0xfa, 0xed, 0xfe]
-            | [0xca, 0xfe, 0xba, 0xbe]
-            | [0xca, 0xfe, 0xba, 0xbf]
-    ) {
-        return None;
-    }
-    Some(identity)
+    default_system_config(&executable)
 }
 
 fn default_system_config(executable: &Path) -> Option<String> {

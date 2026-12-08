@@ -1,7 +1,7 @@
 //! Private, serial control pipe owned by the executor, not by a tool subprocess.
 use crate::{CliError, CliRuntime};
 use caushell_runner::{
-    DirectoryRead, FileContentRead, FilesystemView, ManagedResource, ManagedResourceRegistry, ResourceAuthority, ResourceGrant,
+    ManagedResource, ManagedResourceRegistry, ResourceAuthority, ResourceGrant,
     ResourceInstanceRef, ResourceLocatorScope, ResourceOwner, ResourcePermission,
     ResourceRegistration, ResourceRoute, ResourceRouteRegistration,
 };
@@ -82,13 +82,6 @@ pub struct GrantResource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostCheck {
-    #[serde(default)]
-    pub module_identities: Vec<ModuleIdentityFact>,
-    #[serde(default)]
-    pub module_permissions: Vec<ModuleContractPermission>,
-    /// The executor owns the configuration namespace for this JudgeOnly check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_runtime_layout: Option<GitRuntimeLayout>,
     pub request: RuntimeCheckRequest,
     pub owner: ResourceOwner,
     pub lifetime_ms: u64,
@@ -111,7 +104,6 @@ pub struct ExecutionCompletion {
 pub enum HostRequest {
     Ping,
     ExecutionFramePlan(ExecutionFramePlanRequest),
-    ModuleContractPlan(ExecutionFramePlanRequest),
     ShellStateDelta(RuntimeShellStateDeltaRequest),
     RegisterResource(RegisterResource),
     GrantResource(GrantResource),
@@ -130,7 +122,6 @@ pub enum HostRequest {
 pub enum HostResponse {
     Ping(RuntimePingResponse),
     ExecutionFramePlan(ExecutionFramePlan),
-    ModuleContractPlan(Vec<ModuleInvocation>),
     ShellStateDelta(RuntimeShellStateDeltaResponse),
     RegisterResource(ResourceHandle),
     GrantResource(GrantHandle),
@@ -165,62 +156,6 @@ struct HostResources {
     next_grant: u64,
 }
 
-struct HeldGitFilesystem {
-    inner: Arc<dyn FilesystemView>,
-    layout: GitRuntimeLayout,
-}
-
-impl FilesystemView for HeldGitFilesystem {
-    fn git_runtime(&self, command: &str) -> Option<GitRuntimeLayout> {
-        if command == "git" {
-            Some(self.layout.clone())
-        } else {
-            self.inner.git_runtime(command)
-        }
-    }
-
-    fn pip_runtime(&self, command: &str) -> Option<PipRuntimeLayout> {
-        self.inner.pip_runtime(command)
-    }
-
-    fn shell_executable(
-        &self, command: &str, cwd: &str, shell: ShellKind, path: &ShellEnvironmentValue,
-    ) -> Option<ShellExecutableObservation> {
-        self.inner.shell_executable(command, cwd, shell, path)
-    }
-
-    fn execution_account(&self) -> Option<RuntimeAccount> {
-        self.inner.execution_account()
-    }
-
-    fn execution_account_home(&self) -> caushell_runner::ExecutionAccountHome {
-        self.inner.execution_account_home()
-    }
-
-    fn runtime_file(&self, path: &str) -> RuntimeFileObservation {
-        self.inner.runtime_file(path)
-    }
-
-    fn source(&self) -> FilesystemObservationSource {
-        self.inner.source()
-    }
-
-    fn is_regular_file(&self, path: &str) -> bool {
-        self.inner.is_regular_file(path)
-    }
-
-    fn entry(&self, path: &str) -> FilesystemEntry {
-        self.inner.entry(path)
-    }
-
-    fn read_directory(&self, path: &str, limits: DirectoryReadLimits) -> DirectoryRead {
-        self.inner.read_directory(path, limits)
-    }
-
-    fn read_file(&self, path: &str, limit: usize) -> FileContentRead {
-        self.inner.read_file(path, limit)
-    }
-}
 impl HostResources {
     fn registration(&self, handle: &ResourceHandle) -> Result<&Registration, CliError> {
         self.registrations
@@ -377,12 +312,6 @@ pub fn serve_host_stdio(
                 }
                 _ => unreachable!(),
             },
-            HostRequest::ModuleContractPlan(request) => HostResponse::ModuleContractPlan(
-                runtime
-                    .core
-                    .module_contract_plan(request)
-                    .map_err(invalid)?,
-            ),
             HostRequest::ShellStateDelta(request) => match runtime
                 .handle_runtime_transport_request(RuntimeTransportRequest::ShellStateDelta(
                     request,
@@ -435,23 +364,6 @@ fn check(
     if plan.binding != binding {
         return Err(invalid("host frame does not match the current check plan"));
     }
-    let git_layout = request.git_runtime_layout;
-    if let Some(layout) = &git_layout {
-        layout.validate().map_err(invalid)?;
-        if request.request.intent != CheckIntent::JudgeOnly
-            || frame.native_variants.get("git") != Some(&layout.variant)
-        {
-            return Err(invalid("Git layout requires a JudgeOnly check and its observed Git identity"));
-        }
-    }
-    let module_scope = caushell_runner::ModuleContractScope::new(
-        binding.clone(),
-        request.owner.namespace_id.clone(),
-        request.module_identities,
-        request.module_permissions,
-        lifetime(request.lifetime_ms),
-    )
-    .map_err(invalid)?;
     let _admission = resources
         .registry
         .admit_check(
@@ -463,17 +375,11 @@ fn check(
     let snapshot = resources.registry.snapshot(&binding).map_err(invalid)?;
     resources.registry.with_current_snapshot(&snapshot, &binding, || {
         let intent = request.request.intent;
-        runtime.core.set_module_contract_scope(Some(module_scope.clone()));
-        let prior_filesystem = git_layout.map(|layout| {
-            let inner = runtime.core.filesystem_view();
-            runtime.core.replace_filesystem_view(Arc::new(HeldGitFilesystem { inner, layout }))
-        });
-        let result = runtime.handle_runtime_transport_request(RuntimeTransportRequest::Check(request.request));
-        if let Some(filesystem) = prior_filesystem {
-            runtime.core.replace_filesystem_view(filesystem);
-        }
-        runtime.core.set_module_contract_scope(None);
-        let RuntimeTransportResponse::Check(response) = result? else { unreachable!() };
+        let RuntimeTransportResponse::Check(response) = runtime
+            .handle_runtime_transport_request(RuntimeTransportRequest::Check(request.request))?
+        else {
+            unreachable!()
+        };
         let accepted = response.decision_trace.evidence.iter().any(|e| {
             matches!(&e.kind, EvidenceKind::ExecutionFrame(frame) if frame.accepted && frame.binding == binding)
         });
@@ -505,7 +411,7 @@ fn check(
                     write_packet(writer, &HostResponse::Authorize(response))?;
                 }
                 HostRequest::BeginExecution(expected) => {
-                    if expected != binding || started || !authorized || !resources.registry.is_current(&snapshot) || !runtime.core.module_contracts_current(&module_scope) {
+                    if expected != binding || started || !authorized || !resources.registry.is_current(&snapshot) {
                         return Err(invalid("execution is denied, stale, or bound to another check"));
                     }
                     started = true;

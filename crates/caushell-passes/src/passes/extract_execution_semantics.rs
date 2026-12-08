@@ -91,8 +91,15 @@ fn project_execution_semantics_mutation(
                 .is_some_and(|surface| surface.requires_stdout_tty)
         })
         && stdout_is_proven_nonterminal(ctx, record);
-    let mut semantics =
-        execution_semantics_for_bound(name, bound, has_implicit_startup_config, stdout_is_nonterminal);
+    let git_pager_disabled = name == "git"
+        && matches!(record.environment().scalar("GIT_PAGER"), Ok(Some("" | "cat")));
+    let mut semantics = execution_semantics_for_bound(
+        name,
+        bound,
+        has_implicit_startup_config,
+        stdout_is_nonterminal,
+        git_pager_disabled,
+    );
     if bound.effects.iter().any(|effect| {
         effect.direct_loopback_unless_modifiers.is_some()
             || !effect.resource_unless_modifiers.is_empty()
@@ -167,6 +174,7 @@ fn execution_semantics_for_bound(
     invocation: &BoundInvocation,
     has_implicit_startup_config: bool,
     stdout_is_nonterminal: bool,
+    git_pager_disabled: bool,
 ) -> ExecutionSemantics {
     let mut semantics =
         ExecutionSemantics::new(normalized_command_name, invocation.form_id.as_str());
@@ -252,6 +260,7 @@ fn execution_semantics_for_bound(
         .effects
         .iter()
         .filter_map(|effect| effect.interactive_escape_surface.as_ref())
+        .filter(|surface| !(git_pager_disabled && surface.kind == InteractiveEscapeSurfaceKind::Pager))
         .find(|surface| !(surface.requires_stdout_tty && stdout_is_nonterminal))
     {
         semantics = semantics.opening_interactive_escape_surface(
@@ -746,7 +755,7 @@ forms:
                 .effects
                 .push(Effect::new(kind).for_slot("maybe_program"));
             assert!(
-                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false)
+                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false, false)
                     .executes_payload
             );
             let mut p = BoundParameter::new(
@@ -762,7 +771,7 @@ forms:
             p.projected_values = Some(Vec::new());
             invocation.bound_parameters.push(p);
             assert!(
-                !execution_semantics_for_bound("arbitrary-tool", &invocation, false, false)
+                !execution_semantics_for_bound("arbitrary-tool", &invocation, false, false, false)
                     .executes_payload
             );
             assert_eq!(payload_mode_for_invocation(&invocation), None);
@@ -775,12 +784,12 @@ forms:
                 ),
             }]);
             assert!(
-                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false)
+                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false, false)
                     .executes_payload
             );
             invocation.bound_parameters[0].projected_values = None;
             assert!(
-                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false)
+                execution_semantics_for_bound("arbitrary-tool", &invocation, false, false, false)
                     .executes_payload
             );
         }

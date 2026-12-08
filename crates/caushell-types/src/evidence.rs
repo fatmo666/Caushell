@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -475,6 +475,15 @@ pub struct NonShellScriptExecutionEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryTreeEvidence {
+    pub node_id: String,
+    pub roots: Vec<String>,
+    pub directories: Vec<crate::DirectoryObservation>,
+    pub complete: bool,
+    pub gap: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EvidenceKind {
     StaticLoopbackScope { node_id: String, endpoints: Vec<String> },
@@ -488,7 +497,9 @@ pub enum EvidenceKind {
     StaticRemoteQuery { node_id: String, remote_commands: Vec<String> },
     StaticCommandSubstitutionStatus { node_id: String },
     DirectoryTree(crate::DirectoryTreeEvidence),
-    ModuleContract(crate::ModuleContractEvidence),
+    #[doc(hidden)]
+    #[serde(rename = "module_contract")]
+    LegacyModuleContract(BTreeMap<String, serde_json::Value>),
     ResourceAuthorization(crate::ResourceAuthorizationEvidence),
     ExecutionFrame(crate::ExecutionFrameEvidence),
     NonShellScriptExecution(NonShellScriptExecutionEvidence),
@@ -611,6 +622,20 @@ pub enum ToolConfigInputStatus {
 #[cfg(test)]
 mod config_input_tests {
     use super::*;
+
+    #[test]
+    fn old_module_evidence_still_roundtrips() {
+        let recorded = serde_json::json!({
+            "kind": "module_contract",
+            "invocation": {"runtime": "python", "module": "json.tool"},
+            "identity_sha256": null,
+            "identity_verified": false,
+            "grant_id": null,
+            "gap": "historical diagnostic"
+        });
+        let evidence: EvidenceKind = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(serde_json::to_value(evidence).unwrap(), recorded);
+    }
 
     #[test]
     fn config_parse_evidence_roundtrips_without_content_bytes() {

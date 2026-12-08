@@ -1,5 +1,3 @@
-mod module_contract;
-pub(crate) use module_contract::module_contract_evidence;
 mod alias;
 pub(crate) mod config_tasks;
 mod execution_environment;
@@ -60,7 +58,7 @@ pub(crate) use shell_redirections::shell_syntax_redirections;
 mod static_payload;
 mod substitution_shape;
 pub(crate) use substitution_shape::{
-    attested_pipeline_tool, filtered_filename_stdout, literal_builtin_stream_tool, plain_stream_chain,
+    filtered_filename_stdout, literal_builtin_stream_tool, plain_stream_chain,
     standard_pipeline_tool,
     quoted_find_positional_capture, substitution_shapes,
 };

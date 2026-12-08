@@ -53,14 +53,12 @@ impl ResolvedInvocationArtifact {
         );
     }
 
-    /// A bounded path producer and whether every successful layout emits NUL
-    /// records. Mixed encodings require an independently verified decoder.
+    /// A bounded path producer and whether every successful layout emits NUL records.
     pub fn find_name_glob_record_root(&self) -> Option<(&str, bool)> {
-        let output = self.bound.find_name_glob_output.as_ref()?;
         if self.bound.operation_semantics_unresolved || !self.bound.residuals.is_empty() {
             return None;
         }
-        Some((&output.root, !output.line_stream))
+        self.bound.find_name_glob_root.as_deref().map(|root| (root, true))
     }
 
     /// Positive scalar contract; only explicitly declared shape inputs may
@@ -765,13 +763,12 @@ fn resolve_invocation_with_proofs<'a>(
                 && bindings.function_binding(name).is_none()
         })
         .and_then(|name| bindings.native_variant(name));
-    // Only pass standard lookup facts for a command whose registered native
-    // spelling and lookup are still valid at this point in the shell.
+    let other_prefixes = || crate::non_path_prefix_assignments(command);
     let ordinary_native_lookup = !candidate_argv_only
         && profile.trust.source == crate::ProfileSourceKind::BuiltIn
         && profile.primary_name() == command_name
         && executable_spelling == Some(command_name)
-        && command.prefix_assignments.is_empty()
+        && other_prefixes().next().is_none()
         && bindings.ordinary_native_lookup_available()
         && match lookup_domain {
             crate::CommandLookupDomain::External => true,
@@ -793,7 +790,7 @@ fn resolve_invocation_with_proofs<'a>(
                     && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
                     && !bindings.profile_has_alias_shadow(command_name)
                     && bindings.function_binding(command_name).is_none())
-            && command.prefix_assignments.iter().all(|assignment| {
+            && other_prefixes().all(|assignment| {
                 matches!(assignment.name.as_str(), "ZIPINFO" | "ZIPINFOOPT")
             }))
     {
@@ -824,14 +821,14 @@ fn resolve_invocation_with_proofs<'a>(
     let patterns_do_not_disappear = context.entry_pathname_options
         && matches!(lookup_domain, crate::CommandLookupDomain::Shell)
         && literal_executable == Some(profile.primary_name())
-        && command.prefix_assignments.is_empty()
+        && other_prefixes().next().is_none()
         && !bindings.profile_has_alias_shadow(command_name)
         && bindings.function_binding(command_name).is_none()
         && bindings.ordinary_native_lookup_available()
         && bindings.pathname_options().is_some_and(|options| !options.nullglob);
     if !candidate_argv_only
         && let Some((selection, bound)) = crate::find_name_glob::bind_find_name_globs(
-            profile, original_projection, native_variant, patterns_do_not_disappear,
+            profile, original_projection, patterns_do_not_disappear,
         )
     {
         return ResolveInvocationResult::Resolved(ResolvedInvocation {
@@ -843,35 +840,7 @@ fn resolve_invocation_with_proofs<'a>(
             bound,
         });
     }
-    let directory_operand_selection = (!candidate_argv_only
-        && !materialized_projection.shell_expansion_unresolved)
-        .then(|| {
-            if let Some(variant) = native_variant.or(dispatched_variant) {
-                return crate::select_gnu_sed_directory_operands(
-                    profile, original_projection, bindings, variant,
-                );
-            }
-            // This assignment changes getopt mode without changing executable lookup.
-            if command_name != "sed"
-                || literal_executable != Some(command_name)
-                || lookup_domain != crate::CommandLookupDomain::Shell
-                || bindings.profile_has_alias_shadow(command_name)
-                || bindings.function_binding(command_name).is_some()
-                || !command.prefix_assignments.iter().all(|assignment| {
-                    assignment.name.as_str() == "POSIXLY_CORRECT"
-                })
-                || command.prefix_assignments.is_empty()
-            {
-                return None;
-            }
-            let variant = bindings.native_variant(command_name)?;
-            let child = environment.projected_bindings();
-            crate::select_gnu_sed_directory_operands(profile, original_projection, &child, variant)
-        })
-        .flatten();
-    let original_selection = if let Some(selection) = directory_operand_selection {
-        Ok(selection)
-    } else if leading_options {
+    let original_selection = if leading_options {
         crate::bind::select_invocation_with_option_scope(
             profile, original_projection, dispatched_variant, crate::OptionScopePolicy::LeadingOptions,
         )
@@ -955,21 +924,8 @@ fn resolve_invocation_with_proofs<'a>(
                 selected_native_variant,
             );
             let mut bound = attach_argument_file_effects(profile, &materialized_projection, bound);
-            if profile.primary_name() == "tar"
-                && lookup_domain == crate::CommandLookupDomain::Shell
-                && literal_executable == Some(command_name)
-                && !command.command_name_runtime_data
-                && !bindings.profile_has_alias_shadow(command_name)
-                && bindings.function_binding(command_name).is_none()
-                && command.prefix_assignments.iter().all(|assignment| {
-                    matches!(assignment.name.as_str(), "TAPE" | "TAR_OPTIONS")
-                })
-                && !materialized_projection.shell_expansion_unresolved
-                && let Some(observation) = bindings.observed_archive_default(command_name)
-            {
-                crate::archive::bind_default_archive_output(
-                    profile, &environment, &observation.archive, &mut bound,
-                );
+            if profile.primary_name() == "tar" && !materialized_projection.shell_expansion_unresolved {
+                crate::archive::bind_archive_output_from_tape(profile, &environment, &mut bound);
             }
             let known_printf_format = crate::native_variable_writes::attach(
                 profile, &projection, &materialized_projection, &lookup_domain,
@@ -1090,7 +1046,7 @@ fn resolve_invocation_with_proofs<'a>(
             let gzip_read_mode = (ordinary_native_lookup || native_variant.is_some())
                 .then(|| materialized_projection.invocation.args.first())
                 .flatten()
-                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, bindings, ordinary_native_lookup));
+                .and_then(|flag| crate::gnu_gzip_read_mode(profile, flag, &environment, ordinary_native_lookup));
             crate::native_effect_envelope::close_symbolic_shell_argv(
                 profile, &materialized_projection, gzip_read_mode, &mut bound,
             );
@@ -14045,26 +14001,30 @@ mod tests {
     }
 
     #[test]
-    fn resolve_invocation_resolves_python_patch_version_alias() {
+    fn resolve_invocation_uses_the_same_profile_for_versioned_python3_names() {
         let registry = built_in_registry();
-        let artifact = parse_command("python3.12 -c 'print(1)'", ShellKind::Bash)
-            .expect("expected parse to succeed");
+        for name in ["python3", "python3.11", "python3.12", "python3.13"] {
+            let artifact = parse_command(&format!("{name} -c 'print(1)'"), ShellKind::Bash)
+                .expect("expected parse to succeed");
+            let command = artifact.commands.first().expect("expected one command");
+            let result = resolve_invocation(&registry, command, InvocationRuntimeContext::new());
 
-        let command = artifact.commands.first().expect("expected one command");
-        let result = resolve_invocation(&registry, command, InvocationRuntimeContext::new());
-
-        match result {
-            ResolveInvocationResult::Resolved(resolved) => {
-                assert_eq!(resolved.normalized_command_name, "python3.12");
-                assert_eq!(resolved.bound.command_name.as_str(), "python");
-                assert_eq!(resolved.selection.form.id.as_str(), "command_string");
-                assert_eq!(first_argument_text(&resolved.bound, "payload"), "print(1)");
-                assert_eq!(
-                    effect_kinds(&resolved.bound),
-                    vec![EffectKind::ExecutePayload]
-                );
+            match result {
+                ResolveInvocationResult::Resolved(resolved) => {
+                    assert_eq!(resolved.normalized_command_name, "python3");
+                    assert_eq!(resolved.bound.command_name.as_str(), "python");
+                    assert_eq!(resolved.selection.form.id.as_str(), "command_string");
+                    assert_eq!(first_argument_text(&resolved.bound, "payload"), "print(1)");
+                    assert_eq!(
+                        effect_kinds(&resolved.bound),
+                        vec![EffectKind::ExecutePayload]
+                    );
+                }
+                other => panic!("unexpected resolve result: {other:?}"),
             }
-            other => panic!("unexpected resolve result: {other:?}"),
+        }
+        for name in ["python3.", "python3.12-helper"] {
+            assert!(registry.lookup(name).profile.is_none(), "{name}");
         }
     }
 

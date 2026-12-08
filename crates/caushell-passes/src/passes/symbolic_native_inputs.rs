@@ -34,7 +34,10 @@ fn closed_effects(
         == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
         && resolved.bound.form_id.as_str() == "__native_argv_effect_envelope__"
         && resolved.materialized_projection.invocation.args.first().is_some_and(|flag| {
-            caushell_profile::gnu_gzip_read_mode(profile, flag, bindings, resolved.has_ordinary_native_lookup())
+            caushell_profile::gnu_gzip_read_mode(
+                profile, flag, &caushell_profile::ExecutionEnvironment::inherited(bindings),
+                resolved.has_ordinary_native_lookup(),
+            )
                 .is_some_and(caushell_profile::GnuGzipReadMode::is_inspection)
         });
     let info_zip_listing = resolved.bound.form_id.as_str() == "__info_zip_listing_effect_envelope__"
@@ -65,7 +68,7 @@ fn closed_effects(
             || profile.native_argv_effect_envelope == Some(contract)
             || native_rejection;
     }
-    strictly_bound_invocation(profile, resolved, bindings).is_some_and(|bound| bound.effects.iter().all(|e| caushell_profile::native_effect_contract_allows_effect(contract, e)))
+    strictly_bound_invocation(profile, resolved).is_some_and(|bound| bound.effects.iter().all(|e| caushell_profile::native_effect_contract_allows_effect(contract, e)))
 }
 
 /// Reuse the same native ownership audit for every selected effect class.
@@ -73,19 +76,13 @@ fn closed_effects(
 pub(super) fn strictly_bound_invocation(
     profile: &CommandProfile,
     resolved: &ResolvedInvocationArtifact,
-    bindings: &SessionBindings,
 ) -> Option<caushell_profile::BoundInvocation> {
     if resolved.bound.operation_semantics_unresolved || !resolved.bound.residuals.is_empty() { return None; }
     let mut audited = profile.clone();
     audited.opaque_on_unresolved = true;
     audited.read_only_control_surface = false;
     let argv = &resolved.materialized_projection.invocation;
-    let native_selection = bindings.native_variant(profile.primary_name())
-        .and_then(|variant| {
-            caushell_profile::select_gnu_sed_directory_operands(&audited, argv, bindings, variant)
-        })
-        .filter(|selection| selection.form.id == resolved.bound.form_id);
-    let selection = native_selection.or_else(|| select_invocation(&audited, argv).ok())?;
+    let selection = select_invocation(&audited, argv).ok()?;
     // A legacy remaining-positionals binder may consume a runtime tail even
     // when its bytes could be options. Require a per-field non-option bound,
     // or an owned native terminator. A textual -- may instead be an option's

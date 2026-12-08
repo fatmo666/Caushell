@@ -1,6 +1,7 @@
 mod apt_configuration;
 mod archive;
 mod av_filtergraph;
+mod av_options;
 pub use apt_configuration::{AptConfiguration, parse_apt_configuration};
 mod argument_ownership;
 mod argument_regions;
@@ -18,7 +19,7 @@ mod dispatch_string;
 mod environment_inputs;
 mod environment_snapshot;
 mod execution_environment;
-pub use execution_environment::ExecutionEnvironment;
+pub use execution_environment::{ExecutionEnvironment, non_path_prefix_assignments};
 mod effect_annotations;
 mod filesystem_impact;
 pub use filesystem_impact::FilesystemNamespaceImpact;
@@ -44,7 +45,6 @@ pub use native_effect_envelope::{
     GnuGzipReadMode, gnu_gzip_read_mode,
     is_info_zip_listing_profile,
     native_rejection_requires_operand_tail, NATIVE_OPTION_REJECTION_FORM,
-    gnu_sed_directory_operand_prefix, select_gnu_sed_directory_operands,
     native_effect_contract_allows_effect, native_effect_contract_allows_parameter,
     native_effect_contract_is_closed, native_effect_contract_is_closed_in_domain,
     retain_symbolic_argv_stream_contract,

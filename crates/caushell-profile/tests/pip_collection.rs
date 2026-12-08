@@ -47,12 +47,7 @@ fn parameterless_options_retain_scoped_ownership_and_never_rescan_operands() {
         "{} names leave insufficient native-loader budget",
         names.len()
     );
-    for name in [
-        "PIP_CONFIG_FILE",
-        "PIP_LOG",
-        "PYTHONDONTWRITEBYTECODE",
-        "PYTHONWARNINGS",
-    ] {
+    for name in ["PIP_CONFIG_FILE", "PIP_LOG", "PYTHONWARNINGS"] {
         assert!(names.contains(name));
     }
 }

@@ -518,7 +518,7 @@ result, final loop value or iteration count is fabricated.
 
 ### Opaque code and keyword-owned shell commands
 
-`{kind: payload, language: opaque, source: inline_string, recursive: true}` explicitly declares executable code outside the modeled shell languages. The recursive-analysis record retains its source and unsupported-language evidence; ResolvePolicy defaults the `opaque_non_shell` subtype to approval. Named Python, JavaScript and Perl payloads use the same boundary while retaining their language identity. Inline programs and stdin retain approval even when literal or locally produced: a known string is not a modeled program. Script-file references use the separate file execution authorization described below. Registered module Profiles retain their CLI effects; module execution still has its non-Shell approval floor. Modeled Shell payloads and SQL client contracts retain their own analysis. No language interpreter, guessed internal path or dynamic code read is introduced. Explicit subtype overrides cannot override independent Deny findings.
+`{kind: payload, language: opaque, source: inline_string, recursive: true}` explicitly declares executable code outside the modeled shell languages. The recursive-analysis record retains its source and unsupported-language evidence; ResolvePolicy defaults the `opaque_non_shell` subtype to approval. Named Python, JavaScript and Perl payloads use the same boundary while retaining their language identity. Inline programs and stdin retain approval even when literal or locally produced: a known string is not a modeled program. Script-file references use the separate file execution authorization described below. Resolved Python modules are analyzed through their registered CLI profiles. Modeled Shell payloads and SQL client contracts retain their own analysis. No language interpreter, guessed internal path or dynamic code read is introduced. Explicit subtype overrides cannot override independent Deny findings.
 
 For a mixed option carrying a shell command, use a virtual plain-value slot and the existing `command_string: {slot: proxy_command, syntax: posix_shell}` dispatch:
 
@@ -3116,30 +3116,10 @@ nonempty relative paths without parent traversal.
 
 ## Script execution boundaries
 
-Non-Shell inline/stdin payloads and interpreter module dispatch contribute a
-`non_shell_script_execution` approval floor. The rule follows declared effects
-and payload semantics, not executable-name or source-text matching. Known bytes
-and a registered module CLI profile alone do not remove that floor.
-
-A private owning executor can supply a current `ModuleIdentityFact` and a
-separate `ModuleContractPermission` through `serve-host-stdio`. The loader
-component certifies actual executable/module selection and its complete loading
-closure for an exact execution frame, invocation node, command and cwd. Core
-rechecks pinned runtime files, namespace, directory snapshots and environment;
-identity alone is not permission. A matching explicit host grant admits only the
-registered CLI semantics. File/network policy, opaque siblings, incomplete
-analysis and explicit Deny remain effective. The read-only `ModuleContractPlan`
-does not advance the live session or issue a capability. Admission is consumed
-by one check, is not serialized as session authority, expires with the host
-lease and is revalidated at BeginExecution. Tools cannot submit these facts or
-grants on ordinary check transports.
-
-The optional executor-side Python module binder is outside core. Its initial
-contract covers deployment-pinned CPython 3.12 on Linux, complete owner-supplied
-lookup/environment facts and an immutable-library namespace lease. Unsupported
-startup, custom hooks, executable `.pth` files, shadowed imports and absent
-facts retain Ask. It neither analyzes nor executes user Python bodies. See
-[the binding component](../integrations/python-module-cli/README.md).
+Non-Shell inline/stdin payloads and unresolved module invocations contribute a
+`non_shell_script_execution` approval floor. A resolved Python module
+invocation follows its registered CLI profile, including the policies for
+its file and network effects. An explicit non-shell execution Deny applies.
 
 A declared `directory_create` may create missing directory components or fail;
 it cannot replace an existing entry or introduce links. Its request-local
@@ -3280,7 +3260,7 @@ policy default or executable-name exception is introduced.
 
 Git's native configuration contract declares named exported-environment dependencies to the owning execution-frame collector. Empty unknown state is not observed absence; the guard never borrows its own environment. Count-indexed exports use a bounded `environment_series` requirement; Rust collectors capture only the selected KEY/VALUE names. Collectors that do not implement a dependent capture retain unknown pair values and require approval. Native `--config-env` references outside an observed frame likewise remain unknown.
 
-The executor may supply a `GitRuntimeLayout` through its private `FilesystemView`, matched to the current frame's `git_2_39_5` native identity and a held snapshot. It supplies the actual native system configuration location; it is not guessed from OS/PATH and is not a tool-request permission. The trusted filesystem host accepts an optional private Git-layout map after its existing Pip-layout argument. Other versions and unheld/mismatched layouts remain unproved.
+The Claude Code plugin records Git's default system configuration path at SessionStart. Analysis reads the selected configuration for the current command and honors an explicit `GIT_CONFIG_SYSTEM` override.
 
 Repository discovery distinguishes marker-bearing worktrees, possible bare repositories, observed absence through the namespace root, and unknown/budget-limited discovery. A missing `.git` alone is insufficient. Searching beyond native ceilings/mount boundaries is a conservative superset; it cannot certify a different repository as the native execution actually used. Negative discovery requires all candidate namespaces to remain unchanged.
 

@@ -50,11 +50,11 @@ pub struct ShellVariableFacts {
 #[derive(Debug, Clone, Default)]
 pub struct SessionBindings {
     native_variants: BTreeMap<String, String>,
-    archive_defaults: BTreeMap<String, caushell_types::ExecutableArchiveDefault>,
     // A request can explicitly invalidate its entry lookup even when it
     // never received a per-executable native variant.
     native_lookup_invalidated: bool,
     pathname_options: Option<caushell_types::ShellPathnameSnapshot>,
+    startup_noglob: Option<bool>,
     pathname_fields: Vec<caushell_types::PathnameFieldsEvidence>,
     entry_variables: Option<SessionSummary>,
     entry_environment: Option<SessionSummary>,
@@ -114,9 +114,9 @@ impl PartialEq for SessionBindings {
         }
         same!(
             native_variants,
-            archive_defaults,
             native_lookup_invalidated,
             pathname_options,
+            startup_noglob,
             pathname_fields,
             shell_kind,
             command_lookup_domain,
@@ -177,6 +177,12 @@ impl SessionBindings {
     }
     pub fn pathname_options(&self) -> Option<&caushell_types::ShellPathnameSnapshot> {
         self.pathname_options.as_ref()
+    }
+
+    pub fn pathname_noglob(&self) -> Option<bool> {
+        self.pathname_options()
+            .map(|options| options.noglob)
+            .or(self.startup_noglob)
     }
 
     pub fn set_pathname_fields(&mut self, fields: Vec<caushell_types::PathnameFieldsEvidence>) {
@@ -286,8 +292,6 @@ impl SessionBindings {
         });
         self.native_variants
             .retain(|name, value| other.native_variants.get(name) == Some(value));
-        self.archive_defaults
-            .retain(|name, value| other.archive_defaults.get(name) == Some(value));
         if environment_differs {
             // A missing export is not a proved absence. Do not let a safe
             // environment on one path hide configuration on the other.
@@ -308,7 +312,7 @@ impl SessionBindings {
             for name in unobserved_environment_entries {
                 self.insert_opaque_dynamic(&name, reason);
                 self.child_environment.remove(&name);
-                self.forget_native_variants();
+                self.invalidate_environment_observations(&name);
             }
         }
         if self.positional_parameters_complete != other.positional_parameters_complete
@@ -326,6 +330,9 @@ impl SessionBindings {
         });
         if self.pathname_options != other.pathname_options {
             self.pathname_options = None;
+        }
+        if self.startup_noglob != other.startup_noglob {
+            self.startup_noglob = None;
         }
         if self.pathname_fields != other.pathname_fields {
             self.pathname_fields.clear();
@@ -389,34 +396,24 @@ impl SessionBindings {
         self.native_variants.get(command).map(String::as_str)
     }
     pub fn forget_native_variants(&mut self) {
-        self.native_variants.clear();
-        self.archive_defaults.clear();
+        self.forget_native_observations();
         self.native_lookup_invalidated = true;
     }
 
-    pub(crate) fn observed_archive_default(
-        &self,
-        name: &str,
-    ) -> Option<&caushell_types::ExecutableArchiveDefault> {
-        let observation = self.archive_defaults.get(name)?;
-        let same_lookup = match self.environment_value("PATH") {
-            EnvironmentValueRef::Present(SessionValue::ExactScalar(path)) => {
-                path == &observation.search_path
-            }
-            EnvironmentValueRef::Unknown => !self.child_environment.overrides("PATH"),
-            _ => false,
-        };
-        (!self.native_lookup_invalidated && same_lookup).then_some(observation)
+    pub fn forget_native_observations(&mut self) {
+        self.native_variants.clear();
+    }
+
+    fn invalidate_environment_observations(&mut self, name: &str) {
+        if name == "PATH" {
+            self.forget_native_observations();
+        } else {
+            self.forget_native_variants();
+        }
     }
 
     pub fn ordinary_native_lookup_available(&self) -> bool {
         !self.native_lookup_invalidated
-            && match self.environment_value("PATH") {
-                EnvironmentValueRef::Unknown => !self.child_environment.overrides("PATH"),
-                EnvironmentValueRef::Present(SessionValue::ExactScalar(path)) =>
-                    crate::lookup::is_system_executable_search_path(path),
-                _ => false,
-            }
     }
 
     pub fn has_variable_facts(&self) -> bool {
@@ -732,6 +729,15 @@ impl SessionBindings {
             bindings.child_environment_complete = true;
         }
 
+        if let Some(defaults) = &shell_state.bash_startup_defaults {
+            bindings.insert_exact_scalar("IFS", &defaults.ifs);
+            match &defaults.globignore {
+                Some(value) => bindings.insert_exact_scalar("GLOBIGNORE", value),
+                None => bindings.remove("GLOBIGNORE"),
+            }
+            bindings.startup_noglob = Some(defaults.noglob);
+        }
+
         for variable in &shell_state.variables {
             bindings
                 .variable_presence
@@ -868,7 +874,6 @@ impl SessionBindings {
                 }
             }
             bindings.native_variants = frame.native_variants.clone();
-            bindings.archive_defaults = frame.archive_defaults.clone();
         }
         bindings.pathname_options = crate::pathname::snapshot(shell_state);
 
@@ -910,9 +915,6 @@ impl SessionBindings {
     }
 
     pub fn insert_exact_scalar(&mut self, name: &str, value: impl Into<String>) {
-        if name == "PATH" {
-            self.forget_native_variants();
-        }
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
@@ -929,9 +931,6 @@ impl SessionBindings {
         value: impl Into<String>,
         kind: RuntimeProducedValueKind,
     ) {
-        if name == "PATH" {
-            self.forget_native_variants();
-        }
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
@@ -945,9 +944,6 @@ impl SessionBindings {
     }
 
     pub fn insert_opaque_dynamic(&mut self, name: &str, repr: impl Into<String>) {
-        if name == "PATH" {
-            self.forget_native_variants();
-        }
         self.mark_variable_presence_unknown(name);
         let repr = repr.into();
         self.update_exported_value(name, SessionValue::opaque_dynamic(repr.clone()));
@@ -1166,7 +1162,7 @@ impl SessionBindings {
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.forget_native_variants();
+        self.invalidate_environment_observations(name);
         self.forget_variable_facts(name);
         self.argument_domains.remove(name);
         self.variable_presence
@@ -1263,7 +1259,7 @@ impl SessionBindings {
 
     pub fn export(&mut self, name: &str) {
         if name == "PATH" {
-            self.forget_native_variants();
+            self.forget_native_observations();
         }
         let value = self
             .get(name)
@@ -1274,7 +1270,7 @@ impl SessionBindings {
 
     pub fn unexport(&mut self, name: &str) {
         if name == "PATH" {
-            self.forget_native_variants();
+            self.forget_native_observations();
         }
         self.child_environment.insert(name.into(), None);
     }
@@ -1303,7 +1299,7 @@ impl SessionBindings {
     }
 
     pub fn set_environment_value(&mut self, name: &str, value: SessionValue) {
-        self.forget_native_variants();
+        self.invalidate_environment_observations(name);
         self.child_environment.insert(name.into(), Some(value));
     }
 
@@ -1350,6 +1346,7 @@ impl SessionBindings {
         // An executor observation binds the parent frame only.
         self.forget_native_variants();
         self.pathname_options = None;
+        self.startup_noglob = None;
         self.pathname_fields.clear();
         self.aliases.clear();
         self.profile_shadowing_aliases.clear();
@@ -1392,16 +1389,14 @@ impl SessionBindings {
     }
 
     fn update_exported_value(&mut self, name: &str, value: SessionValue) {
-        if matches!(
+        let exported = matches!(
             self.environment_value(name),
             EnvironmentValueRef::Present(_)
-        ) {
-            self.forget_native_variants();
+        );
+        if name == "PATH" || exported {
+            self.invalidate_environment_observations(name);
         }
-        if matches!(
-            self.environment_value(name),
-            EnvironmentValueRef::Present(_)
-        ) {
+        if exported {
             self.child_environment.insert(name.into(), Some(value));
         }
     }

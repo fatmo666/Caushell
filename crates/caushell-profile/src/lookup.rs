@@ -83,6 +83,12 @@ pub(crate) fn normalize_executable_name_without_family_coalescing(normalized: &s
 }
 
 pub(crate) fn coalesce_command_family_name(name: &str) -> String {
+    if let Some(suffix) = name.strip_prefix("python3.") {
+        if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return "python3".to_string();
+        }
+    }
+
     if name.starts_with("mkfs.") && name.len() > "mkfs.".len() {
         return match name {
             "mkfs.bfs" | "mkfs.cramfs" | "mkfs.minix" => name.to_string(),
@@ -105,15 +111,6 @@ fn is_windows_absolute_path(path: &str) -> bool {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && (bytes[2] == b'\\' || bytes[2] == b'/'))
-}
-
-pub(crate) fn is_system_executable_search_path(path: &str) -> bool {
-    path.split(':').all(|directory| {
-        let directory = directory.trim_end_matches('/');
-        POSIX_SYSTEM_COMMAND_PREFIXES
-            .iter()
-            .any(|prefix| prefix.strip_suffix('/') == Some(directory))
-    })
 }
 
 fn is_known_posix_system_command_path(path: &str) -> bool {

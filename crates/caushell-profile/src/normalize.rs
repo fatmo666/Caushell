@@ -1801,6 +1801,7 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
             modifier,
             parameter,
             matcher,
+            last,
         } => {
             ensure_non_empty(&modifier, "selector.modifier")?;
             ensure_non_empty(&parameter, "selector.parameter")?;
@@ -1809,6 +1810,7 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
                     ModifierId::new(modifier),
                     SlotName::new(parameter),
                     normalize_value_matcher(matcher)?,
+                    last,
                 ),
             ))
         }
@@ -1854,6 +1856,9 @@ fn normalize_selector_expr(raw: RawSelectorExpr) -> Result<SelectorExpr, Normali
         )),
         RawSelectorExpr::OptionsBeforePositionals => Ok(SelectorExpr::Predicate(
             SelectorPredicate::OptionsBeforePositionals,
+        )),
+        RawSelectorExpr::ContiguousPositionals => Ok(SelectorExpr::Predicate(
+            SelectorPredicate::ContiguousPositionals,
         )),
         RawSelectorExpr::NoPositionalArgs => {
             Ok(SelectorExpr::Predicate(SelectorPredicate::NoPositionalArgs))
@@ -2717,6 +2722,10 @@ fn normalize_value_projection(
         RawValueProjection::Identity => Ok(ValueProjection::Identity),
         RawValueProjection::Unknown => Ok(ValueProjection::Unknown),
         RawValueProjection::DescriptorPath => Ok(ValueProjection::DescriptorPath),
+        RawValueProjection::AvReportFilename { program } => {
+            ensure_non_empty(&program, "parameters.value_projection.program")?;
+            Ok(ValueProjection::AvReportFilename { program })
+        }
         RawValueProjection::TomlString { key } => {
             ensure_non_empty(&key, "parameters.value_projection.key")?;
             Ok(ValueProjection::TomlString { key })
@@ -3212,11 +3221,11 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
                 | EffectKind::TargetPath
         ) || !matches!(
             target,
-            EffectTarget::Slot(_) | EffectTarget::ConfiguredPath(_)
+            EffectTarget::Slot(_) | EffectTarget::ConfiguredPath(_) | EffectTarget::ToolConventionPath(_)
         ) || raw.path_access.is_some())
     {
         return Err(NormalizeError::InvalidPathScope(
-            "subtree requires a slot/configured filesystem target, not a content open".into(),
+            "subtree requires a filesystem target, not a content open".into(),
         ));
     }
     if raw.runtime_input_binding.is_some() && kind != EffectKind::BindVariableFromRuntimeInput {

@@ -288,7 +288,7 @@ pub enum SelectorPredicate {
     HasFlagAtLeast(FlagName, usize),
     LacksFlag(FlagName),
     HasModifier(ModifierId),
-    HasModifierParameterMatching(ModifierId, SlotName, ValueMatcher),
+    HasModifierParameterMatching(ModifierId, SlotName, ValueMatcher, bool),
     /// Known semantic argv value at a zero-based original tool argument index
     /// (excluding the executable). Independent of option/positional ownership.
     HasArgumentAtMatching(usize, ValueMatcher),
@@ -303,6 +303,7 @@ pub enum SelectorPredicate {
     NoPositionalAfterLeadingMatcher(ValueMatcher),
     LastPositionalMatches(ValueMatcher),
     OptionsBeforePositionals,
+    ContiguousPositionals,
     NoPositionalArgs,
     NoArguments,
     HasDashDash,
@@ -917,6 +918,7 @@ pub enum ValueProjection {
     Unknown,
     /// Decimal descriptor operand projected to its content-open alias.
     DescriptorPath,
+    AvReportFilename { program: String },
     /// Decode a top-level string from an opaque file-or-TOML operand.
     TomlString {
         key: String,
@@ -2250,7 +2252,7 @@ pub struct BoundInvocation {
     pub stream_contract: Option<StreamContract>,
     pub stdout_growth: Option<StreamGrowthContract>,
     pub(crate) ordinary_native_lookup: bool,
-    pub(crate) find_name_glob_output: Option<crate::find_name_glob::FindNameGlobOutput>,
+    pub(crate) find_name_glob_root: Option<String>,
     /// Whole-argv accounting for extent guarantees, not a global risk policy.
     pub stdout_growth_complete: bool,
     pub stdout_records: Option<StdoutRecordContract>,
@@ -2337,7 +2339,7 @@ impl BoundInvocation {
             stream_contract: None,
             stdout_growth: None,
             ordinary_native_lookup: false,
-            find_name_glob_output: None,
+            find_name_glob_root: None,
             stdout_growth_complete: false,
             stdout_records: None,
             stdout_scalar: None,
@@ -2622,7 +2624,7 @@ pub enum ConfigurationSyntax {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeConfigurationSyntax {
-    Pip25_3Linux,
+    Pip,
     Git,
 }
 

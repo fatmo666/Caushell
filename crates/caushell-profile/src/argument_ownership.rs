@@ -86,7 +86,7 @@ fn selector_sensitive(expr: &SelectorExpr, flag: &str, modifiers: &[Modifier]) -
             | SelectorPredicate::LacksFlag(name)
             | SelectorPredicate::HasFlagAtLeast(name, _) => name.as_str() == flag,
             SelectorPredicate::HasModifier(id)
-            | SelectorPredicate::HasModifierParameterMatching(id, _, _) => {
+            | SelectorPredicate::HasModifierParameterMatching(id, ..) => {
                 modifiers.iter().any(|m| {
                     &m.id == id
                         && m.matcher

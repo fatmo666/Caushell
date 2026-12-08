@@ -116,25 +116,12 @@ fn known_python_contracts_and_shell_payloads_remain_semantic() {
         "python --version",
         "python --help",
         "bash -c 'printf hello'",
-    ] {
-        let r = check(c);
-        assert_eq!(r.decision, Decision::Allow, "{c}: {r:#?}");
-        assert!(!opaque(&r), "{c}: {r:#?}");
-    }
-    // Known CLI effects do not grant permission to execute a Python module.
-    for c in [
         "python -m json.tool input.json",
         "python -m http.server --bind 127.0.0.1",
     ] {
         let r = check(c);
-        assert_eq!(r.decision, Decision::NeedApproval, "{c}: {r:#?}");
+        assert_eq!(r.decision, Decision::Allow, "{c}: {r:#?}");
         assert!(!opaque(&r), "{c}: {r:#?}");
-        assert!(
-            r.decision_trace
-                .decision_proposals
-                .iter()
-                .any(|p| { p.rule_id == RuleId::NonShellScriptExecution })
-        );
     }
     let r = check("python -m http.server --bind 0.0.0.0");
     assert_eq!(r.decision, Decision::NeedApproval);

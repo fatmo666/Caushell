@@ -415,72 +415,6 @@ fn native_pathname(path: &str, home: Option<&str>) -> Option<String> {
     }
 }
 
-fn startup_system_config<'a>(
-    request: &'a CheckRequest,
-    spelling: Option<&str>,
-    environment: &crate::support::ExecutionEnvironment<'_>,
-    shell_cwd: Option<&str>,
-    inputs: &mut Inputs<'_>,
-) -> Option<&'a str> {
-    use caushell_types::FilesystemEntry;
-    use std::path::Path;
-
-    let lookup_path = |path: &Path| {
-        let absolute = if path.is_absolute() {
-            path.to_owned()
-        } else {
-            Path::new(shell_cwd?).join(path)
-        };
-        absolute.into_os_string().into_string().ok()
-    };
-    let observation = request.shell_state_before.git_startup.as_ref()?;
-    let spelling = spelling?;
-    let executable = if spelling == "git" {
-        let path = environment.scalar("PATH").ok().flatten()?;
-        if path != observation.path_environment {
-            return None;
-        }
-        let mut resolved = None;
-        for directory in path.split(':') {
-            let candidate = lookup_path(&Path::new(directory).join("git"))?;
-            match inputs.entry(&candidate) {
-                FilesystemEntry::Missing => (),
-                FilesystemEntry::File => {
-                    resolved = Some(candidate);
-                    break;
-                }
-                _ => return None,
-            }
-        }
-        resolved?
-    } else if spelling.contains('/') {
-        lookup_path(Path::new(spelling))?
-    } else {
-        return None;
-    };
-    if executable != observation.executable
-        || !matches!(
-            (inputs.visible)(&executable),
-            crate::support::StaticFileContent::Unobserved
-        )
-        || inputs.view.regular_file_identity(&executable).as_ref()
-            != Some(&observation.executable_identity)
-    {
-        return None;
-    }
-    inputs
-        .evidence
-        .options
-        .push(caushell_types::ToolConfigOptionEvidence {
-            path: executable,
-            line: 0,
-            order: inputs.evidence.options.len(),
-            option: "git.shell_startup_executable".into(),
-            argument_sha256: None,
-        });
-    Some(&observation.system_config)
-}
-
 fn historical_nonexecutable(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
@@ -753,7 +687,11 @@ pub(super) fn refresh(
     }
     let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound);
     let declared_index = declares_index(&resolved.bound);
-    if !declared_index && hook_kind.is_none() {
+    let writes_lost_found = resolved.bound.effects.iter().any(|effect| {
+        matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+            if target.convention == "git.lost_found")
+    });
+    if !declared_index && hook_kind.is_none() && !writes_lost_found {
         return;
     }
     let external_diff_enabled = last_owned_control(registry, resolved, "diff_external_control")
@@ -813,7 +751,6 @@ pub(super) fn refresh(
         let k = c.known_cwds();
         (k.len() == 1 && !c.has_unknown() && c.bounded_roots().is_empty()).then(|| k[0].to_string())
     });
-    let shell_cwd = cwd.clone();
     let directories = decoded_task_arguments(&bound, "working_directory");
     if let Some(directories) = directories {
         for dir in directories {
@@ -840,20 +777,13 @@ pub(super) fn refresh(
         .get(command_index)
         .and_then(|c| c.command_name.as_deref());
     let filesystem = ctx.filesystem_view();
-    let native_layout = spelling.and_then(|spelling| {
-        let layout = filesystem.git_runtime(spelling)?;
-        (layout.validate().is_ok()
-            && entry.bindings.native_variant(spelling) == Some(layout.variant.as_str()))
-        .then_some(layout)
-    });
-    let at_current_entry = native_layout.is_some()
-        || request
-            .shell_state_before
-            .filesystem_identity
-            .as_ref()
-            .is_some_and(|observed| {
-                filesystem.execution_filesystem_identity().as_ref() == Some(observed)
-            });
+    let at_current_entry = request
+        .shell_state_before
+        .filesystem_identity
+        .as_ref()
+        .is_some_and(|observed| {
+            filesystem.execution_filesystem_identity().as_ref() == Some(observed)
+        });
     let count = ctx
         .evidence
         .iter()
@@ -947,35 +877,11 @@ pub(super) fn refresh(
     let mut state = GitConfiguration::default();
     let mut named_inputs = Vec::new();
     let base = cwd.as_deref().unwrap_or(request.shell_state_before.cwd());
-    if let Some(layout) = &native_layout {
-        inputs
-            .evidence
-            .options
-            .push(caushell_types::ToolConfigOptionEvidence {
-                path: layout.system_config.clone(),
-                line: 0,
-                order: inputs.evidence.options.len(),
-                option: "git.executor_native_layout".into(),
-                argument_sha256: Some(caushell_runner::content_sha256(
-                    serde_json::to_string(layout).unwrap().as_bytes(),
-                )),
-            });
-    }
-    let startup_system_config = if native_layout.is_none() {
-        startup_system_config(
-            request,
-            spelling,
-            &environment,
-            shell_cwd.as_deref(),
-            &mut inputs,
-        )
+    let system_config = if spelling == Some("git") {
+        request.shell_state_before.git_system_config.as_deref()
     } else {
         None
     };
-    let system_config = native_layout
-        .as_ref()
-        .map(|layout| layout.system_config.as_str())
-        .or(startup_system_config);
     for source in crate::support::git_hooks::git_nonlocal_config_sources(
         &environment,
         base,
@@ -1032,6 +938,7 @@ pub(super) fn refresh(
     let mut common_dir = None;
     let mut resolved_gitdir = None;
     if let Some(mut gitdir) = local {
+        let mut gitdir_known = true;
         if matches!(
             inputs.view.entry(&gitdir),
             caushell_types::FilesystemEntry::File
@@ -1045,21 +952,27 @@ pub(super) fn refresh(
                     Some(path) => {
                         gitdir = absolute(gitdir.rsplit_once('/').map_or(base, |(p, _)| p), path)
                     }
-                    None => state.unresolved("Git directory pointer malformed"),
+                    None => {
+                        gitdir_known = false;
+                        state.unresolved("Git directory pointer malformed");
+                    }
                 },
-                _ => state.unresolved("Git directory pointer unavailable"),
+                _ => {
+                    gitdir_known = false;
+                    state.unresolved("Git directory pointer unavailable");
+                }
             }
         }
         common_dir = match environment.scalar("GIT_COMMON_DIR") {
             Ok(Some(path)) => cwd.as_ref().map(|cwd| absolute(cwd, path)),
-            Ok(None) => match inputs.read(&crate::path::join_shell_path(&gitdir, "commondir")) {
+            Ok(None) if gitdir_known => match inputs.read(&crate::path::join_shell_path(&gitdir, "commondir")) {
                 Content::Absent => Some(gitdir.clone()),
                 Content::Known(path) if !path.trim().is_empty() && !path.trim().contains('\n') => {
                     Some(absolute(&gitdir, path.trim()))
                 }
                 _ => None,
             },
-            Err(_) => None,
+            _ => None,
         };
         if let Some(common) = &common_dir {
             resolved_gitdir = Some(gitdir.clone());
@@ -1445,19 +1358,6 @@ pub(super) fn refresh(
             },
         });
     }
-    if native_layout.as_ref().is_some_and(|layout| {
-        spelling.and_then(|s| inputs.view.git_runtime(s)).as_ref() != Some(layout)
-    }) {
-        sources.push(ConfiguredExecutionSource {
-            id: "git-config:changed_layout".into(),
-            config_source: "<executor Git layout>".into(),
-            may_execute: true,
-            cwd: root.clone(),
-            value: ConfiguredExecutionValue::Unknown {
-                detail: "owning executor Git layout changed during resolution".into(),
-            },
-        });
-    }
     inputs.evidence.unresolved_inputs = state.unresolved_reasons().to_vec();
     for source in &sources {
         if let ConfiguredExecutionValue::Unknown { detail } = &source.value {
@@ -1478,9 +1378,6 @@ pub(super) fn refresh(
                     ConfiguredExecutionValue::Command { .. } => true,
                 }
         });
-    let regular_index_write = system_config.is_some()
-        && inputs.evidence.complete
-        && sources.iter().all(|source| !source.may_execute);
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         if let Some(index_path) = index_path {
             for effect in &mut resolved.bound.effects {
@@ -1488,10 +1385,6 @@ pub(super) fn refresh(
                     && target.convention == "git.index"
                 {
                     target.path.clone_from(&index_path);
-                    if regular_index_write && effect.kind == EffectKind::WritePath {
-                        effect.namespace_effect =
-                            Some(caushell_types::PathNamespaceEffect::RegularFileWrite);
-                    }
                 }
             }
         } else if writes_index && !no_repository {
@@ -1501,6 +1394,29 @@ pub(super) fn refresh(
                 caushell_profile::ResidualSurface::Control,
                 "Git index location unresolved",
             ));
+        }
+        if writes_lost_found {
+            if let Some(common) = &common_dir {
+                for effect in &mut resolved.bound.effects {
+                    if let EffectTarget::ToolConventionPath(target) = &mut effect.target
+                        && target.convention == "git.lost_found"
+                    {
+                        target.path = crate::path::join_shell_path(common, &target.path);
+                    }
+                }
+            } else if no_repository {
+                resolved.bound.effects.retain(|effect| {
+                    !matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+                        if target.convention == "git.lost_found")
+                });
+            } else {
+                resolved.bound.operation_semantics_unresolved = true;
+                resolved.bound.residuals.push(caushell_profile::Residual::new(
+                    caushell_profile::ResidualKind::UnboundControlSurface,
+                    caushell_profile::ResidualSurface::Control,
+                    "Git lost-found directory unresolved",
+                ));
+            }
         }
         if sources.iter().any(|s| s.may_execute) {
             resolved.bound.effects.push(caushell_profile::Effect::new(

@@ -33,9 +33,7 @@ use caushell_types::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-mod first_bash_context;
-#[cfg(unix)]
-mod git_startup;
+mod git_system_config;
 mod startup_context;
 
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -425,10 +423,9 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<(), HookError> {
-    let mut args = env::args().skip(1);
-    let Some(event_name) = args.next() else {
+    let Some(event_name) = env::args().nth(1) else {
         return Err(HookError::BadArgs(
-            "usage: caushell-claude-hook <SessionStart|CaptureFirstBash|PreToolUse|PostToolUse|PostToolUseFailure|SessionEnd|Status>".to_string(),
+            "usage: caushell-claude-hook <SessionStart|PreToolUse|PostToolUse|PostToolUseFailure|SessionEnd|Status>".to_string(),
         ));
     };
 
@@ -442,7 +439,6 @@ fn run() -> Result<(), HookError> {
             }
             Ok(())
         }
-        "CaptureFirstBash" => first_bash_context::capture(args),
         "PreToolUse" => {
             let mut stdin_text = String::new();
             io::stdin().read_to_string(&mut stdin_text)?;
@@ -496,12 +492,6 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
     let plugin_root = env_path("CLAUDE_PLUGIN_ROOT");
     let capture = startup_context::capture(&context.config, payload, plugin_root.as_deref())
         .unwrap_or("unavailable");
-    let first_bash_capture =
-        if capture != "unavailable" && startup_context::registers_bash_capture(payload) {
-            first_bash_context::register(context).unwrap_or("unavailable")
-        } else {
-            "unavailable"
-        };
 
     context.log(
         "info",
@@ -511,7 +501,6 @@ fn run_session_start(context: &HookContext, payload: &str) -> Result<(), HookErr
             ("runtime_version", runtime_version),
             ("compatibility_status", compatibility_status),
             ("startup_context", capture.to_string()),
-            ("first_bash_capture", first_bash_capture.to_string()),
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
     )?;
@@ -577,7 +566,7 @@ fn run_pretooluse<W: Write>(
     )
     .ok()
     .flatten();
-    let mut runtime_request = match build_runtime_request(
+    let runtime_request = match build_runtime_request(
         &hook_request,
         &context.config.workspace_root,
         startup.as_ref(),
@@ -600,14 +589,6 @@ fn run_pretooluse<W: Write>(
             )?;
             return Ok(());
         }
-    };
-    let first_bash_status = match first_bash_context::read(&context) {
-        Some(observation) if runtime_request.shell_state_before.execution_frame.is_none() => {
-            observation.apply(&mut runtime_request.shell_state_before);
-            "reused"
-        }
-        Some(_) => "current_execution_frame",
-        None => "unavailable",
     };
     let response = match check_unix_socket(&context.paths.socket_path, &runtime_request) {
         Ok(response) => response,
@@ -650,7 +631,6 @@ fn run_pretooluse<W: Write>(
         &[
             ("decision_class", decision_class),
             ("startup_path", startup_path.to_string()),
-            ("first_bash_context", first_bash_status.to_string()),
             (
                 "startup_context",
                 if startup.is_some() {
@@ -832,6 +812,17 @@ fn build_runtime_request(
         shell_state_before: {
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
             state.execution_frame = hook_request.execution_frame.clone();
+            if state.execution_frame.is_none() {
+                state.stdout_is_terminal = Some(false);
+                if let Some(startup) = startup {
+                    startup.apply_initial_environment(&mut state);
+                }
+                state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
+                    ifs: " \t\n".to_owned(),
+                    globignore: None,
+                    noglob: false,
+                });
+            }
             state
         },
         shell_kind: ShellKind::Bash,
@@ -854,7 +845,15 @@ fn emit_pretooluse_response<W: Write>(
     response: &CheckResponse,
 ) -> Result<String, HookError> {
     match response.decision {
-        Decision::Allow => Ok("allow".to_string()),
+        Decision::Allow => {
+            write_claude_response(
+                writer,
+                hook_event_name,
+                "allow",
+                &user_visible_reason("shell query policy allowed the command"),
+            )?;
+            Ok("allow".to_string())
+        }
         Decision::NeedApproval => {
             write_claude_response(
                 writer,
@@ -1893,15 +1892,17 @@ mod tests {
         ClaudeHookRequest, ClaudeToolInput, DaemonMetadata, DaemonStatus, HookConfig, HookContext,
         RuntimePaths, active_session_record_path, build_runtime_request, civil_from_days,
         daemon_process_matches, emit_pre_context_fallback_response,
-        emit_pretooluse_protocol_error_response, major_minor, prune_stale_active_sessions_locked,
-        read_active_session_record, runtime_root_for, session_id_from_payload, user_visible_reason,
-        version_compatibility_status, workspace_hash, write_active_session_record,
+        emit_pretooluse_protocol_error_response, emit_pretooluse_response, major_minor,
+        prune_stale_active_sessions_locked, read_active_session_record, runtime_root_for,
+        session_id_from_payload, user_visible_reason, version_compatibility_status, workspace_hash,
+        write_active_session_record,
     };
     use caushell_config::FailureAction;
     use caushell_runtime_security::{
         ensure_private_directory, ensure_private_directory_tree, open_private_read_write,
         write_private_file,
     };
+    use caushell_types::{CheckResponse, Decision};
     use std::{
         path::{Path, PathBuf},
         sync::{Arc, Barrier},
@@ -1946,7 +1947,9 @@ mod tests {
     }
 
     #[test]
-    fn startup_context_is_captured_once_and_keeps_current_bash_state_separate() {
+    fn startup_context_supplies_initial_exports_and_keeps_current_bash_state_separate() {
+        use caushell_types::ShellEnvironmentValue;
+
         let root = unique_active_session_test_root("startup-context");
         let context = active_session_test_context(root.clone(), "startup-session");
         let config = &context.config;
@@ -1983,6 +1986,17 @@ mod tests {
             serde_json::to_value(&saved).unwrap()["initial_cwd"],
             "/workspace/initial"
         );
+        let mut record = serde_json::to_value(&saved).unwrap();
+        record["git_system_config"] = "/etc/gitconfig".into();
+        record["hook_environment"] = serde_json::json!({
+            "GIT_CONFIG_GLOBAL": {"status": "present", "value": ""},
+            "GIT_CONFIG_SYSTEM": {"status": "present", "value": "/tmp/custom.gitconfig"},
+            "PIP_CONFIG_FILE": {"status": "present", "value": "/dev/null"},
+            "PIP_LOG": {"status": "present", "value": ""},
+            "XDG_CONFIG_HOME": {"status": "unknown"},
+            "PWD": {"status": "present", "value": "/workspace/initial"}
+        });
+        let saved = serde_json::from_value(record.clone()).unwrap();
         let request: ClaudeHookRequest = serde_json::from_value(serde_json::json!({
             "hook_event_name": "PreToolUse", "tool_name": "Bash",
             "session_id": context.session_id, "cwd": "/workspace/current",
@@ -1992,8 +2006,60 @@ mod tests {
         let check = build_runtime_request(&request, &config.workspace_root, Some(&saved)).unwrap();
         assert_eq!(check.home, saved.os_home);
         assert_eq!(check.shell_state_before.cwd(), "/workspace/current");
-        assert!(check.shell_state_before.environment.is_empty());
+        assert_eq!(
+            check.shell_state_before.git_system_config.as_deref(),
+            Some("/etc/gitconfig")
+        );
+        let exports: std::collections::BTreeMap<_, _> = check
+            .shell_state_before
+            .environment
+            .iter()
+            .map(|entry| (entry.name.as_str(), &entry.value))
+            .collect();
+        for (name, value) in [
+            ("GIT_CONFIG_SYSTEM", "/tmp/custom.gitconfig"),
+            ("GIT_CONFIG_GLOBAL", ""),
+            ("PIP_CONFIG_FILE", "/dev/null"),
+            ("PIP_LOG", ""),
+        ] {
+            assert_eq!(
+                exports.get(name).copied(),
+                Some(&ShellEnvironmentValue::Present {
+                    value: value.into()
+                }),
+                "{name}"
+            );
+        }
+        for name in [
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_DIR",
+            "GIT_TEST_FSMONITOR",
+        ] {
+            assert_eq!(
+                exports.get(name).copied(),
+                Some(&ShellEnvironmentValue::Absent),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            exports.get("XDG_CONFIG_HOME").copied(),
+            Some(&ShellEnvironmentValue::Unknown)
+        );
+        assert!(!exports.contains_key("PWD"));
+        assert!(check.shell_state_before.exported_variable("PIP_CONFIG_FILE").is_some());
+        assert!(check.shell_state_before.exported_variable("PWD").is_none());
+        assert_eq!(
+            check.shell_state_before.observability.variables,
+            caushell_types::ShellStateKnowledge::Unknown,
+        );
         assert!(check.shell_state_before.execution_frame.is_none());
+        record.as_object_mut().unwrap().remove("hook_environment");
+        let without_exports = serde_json::from_value(record).unwrap();
+        let check = build_runtime_request(&request, &config.workspace_root, Some(&without_exports))
+            .unwrap();
+        assert!(check.shell_state_before.environment.is_empty());
         assert!(
             super::startup_context::read(
                 &config.store_root,
@@ -2152,6 +2218,10 @@ mod tests {
         assert!(base.shell_state_before.execution_frame.is_none());
         assert!(base.shell_state_before.environment.is_empty());
         assert!(base.shell_state_before.pathname.is_none());
+        let defaults = base.shell_state_before.bash_startup_defaults.as_ref().unwrap();
+        assert_eq!(defaults.ifs, " \t\n");
+        assert_eq!(defaults.globignore, None);
+        assert!(!defaults.noglob);
         let frame = caushell_types::ExecutionFrameObservation {
             variable_values: Vec::new(),
             integer_variables: Default::default(),
@@ -2181,6 +2251,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with_frame.shell_state_before.execution_frame, Some(frame));
+        assert!(with_frame.shell_state_before.bash_startup_defaults.is_none());
     }
 
     #[test]
@@ -2249,6 +2320,22 @@ mod tests {
             );
             assert_eq!(handler["args"], serde_json::json!([event_name]));
         }
+    }
+
+    #[test]
+    fn pretooluse_returns_allow_to_claude_for_an_allowed_check() {
+        let mut output = Vec::new();
+        let response = CheckResponse {
+            decision: Decision::Allow,
+            reasons: vec![],
+            decision_trace: Default::default(),
+        };
+        let decision = emit_pretooluse_response(&mut output, "PreToolUse", &response).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+
+        assert_eq!(decision, "allow");
+        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "allow");
     }
 
     #[test]

@@ -70,7 +70,7 @@ fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
     let result = check("PATH=/tmp/private-tools file --media-type ./fixture", false);
     assert_eq!(
         result.decision,
-        Decision::NeedApproval,
+        Decision::Allow,
         "{:?}",
         result.reasons
     );
@@ -78,105 +78,49 @@ fn rejected_long_option_requires_standard_lookup_and_operand_boundaries() {
 
 #[test]
 fn rejected_gnu_sed_script_preserves_dispatch_and_write_boundaries() {
-    let variants: std::collections::BTreeMap<_, _> = [
-        ("sed".into(), "gnu_sed_4_9".into()),
-        ("find".into(), "gnu_findutils_4_9_0".into()),
-        ("xargs".into(), "gnu_findutils_4_9_0".into()),
-    ]
-    .into();
     let pipeline = "find input -type f -print0 | xargs -0 sed -i .fixture -E 's/a/b/'";
-    let checks = [
-        ("sed -i .fixture", Decision::Allow),
-        (pipeline, Decision::Allow),
+    let rejected_before_io = if cfg!(target_os = "linux") {
+        Decision::Allow
+    } else {
+        Decision::NeedApproval
+    };
+    for (command, expected) in [
+        (pipeline, rejected_before_io),
         ("sed -i .fixture \"$OPERAND\"", Decision::NeedApproval),
         ("xargs -0 sed -i .fixture", Decision::NeedApproval),
         ("sed -i .fixture -f ./fixture.sed /outside/input", Decision::NeedApproval),
         ("sed -i .fixture >/outside/fixture.log", Decision::NeedApproval),
         ("sed -i.fixture 's/a/b/' /outside/input", Decision::NeedApproval),
-    ];
-    for (command, expected) in checks {
-        let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command, false), variants.clone());
+    ] {
+        let result = check(command, false);
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
-    let result = check(pipeline, false);
-    let expected = if cfg!(target_os = "linux") {
-        Decision::Allow
-    } else {
-        Decision::NeedApproval
-    };
-    assert_eq!(result.decision, expected, "{:?}", result.reasons);
 }
 
 #[test]
-fn gnu_sed_preserves_directory_access_and_distinguishes_posix_file_operands() {
-    use caushell_profile::PathAccessKind;
-
-    let summary = SessionSummary::default();
-    let registry = ProfileRegistry::built_in().unwrap();
-    for (command, posix_absent, expects_dash_e_write) in [
-        ("sed -i '' ./fixture-dir/ ./fixture.txt", false, false),
-        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", false, true),
-        ("sed -i '' -E ./fixture-dir/ ./fixture.txt", true, false),
-        ("POSIXLY_CORRECT= sed -i '' -E ./fixture-dir/ ./fixture.txt", true, true),
+fn legacy_sed_and_findutils_variants_do_not_change_judgments() {
+    let variants: std::collections::BTreeMap<_, _> = [
+        ("sed".into(), "gnu_sed_4_9".into()),
+        ("find".into(), "gnu_findutils_4_9_0".into()),
+        ("xargs".into(), "gnu_findutils_4_9_0".into()),
+    ].into();
+    for command in [
+        "sed -i '' ./fixture-dir/ ./fixture.txt",
+        "POSIXLY_CORRECT= sed -i '' -E ./fixture-dir/ ./fixture.txt",
+        "find ./fixture/ -name fixture-* -print0 | xargs -0 sed -i '' ./fixture-dir/",
     ] {
-        let mut request = request(command, false);
-        if posix_absent {
-            request.shell_state_before = request
-                .shell_state_before
-                .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent);
-        }
-        let request = frame_fixture::with_native_observation(
-            request,
-            [("sed".into(), "gnu_sed_4_9".into())].into(),
+        let plain = frame_fixture::judge(
+            &mut ShellQueryCore::new(), request(command, false), Default::default(),
         );
-        let bindings =
-            SessionBindings::from_summary_and_shell_state(&summary, &request.shell_state_before);
-        let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
-        let result = resolve_invocation_artifact_with_bindings(
-            &registry,
-            &parsed.commands[0],
-            InvocationRuntimeContext::new().with_shell_kind(ShellKind::Bash),
-            &bindings,
+        let marked = frame_fixture::judge(
+            &mut ShellQueryCore::new(), request(command, false), variants.clone(),
         );
-        let ResolveInvocationArtifactResult::Resolved(result) = result else {
-            panic!("{command}: {result:?}");
-        };
-        let bound = result.bound;
-        assert!(!bound.operation_semantics_unresolved, "{command}: {bound:?}");
-        let values = |slot: &str| {
-            bound
-                .bound_parameters
-                .iter()
-                .find(|parameter| parameter.name.as_str() == slot)
-                .map(|parameter| parameter.values.as_slice())
-        };
-        assert!(matches!(values("directory_operand"),
-            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
-            if text == "./fixture-dir/"));
-        assert!(matches!(values("input_paths"),
-            Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
-            if text == "./fixture.txt"));
-        let effect = |slot: &str, kind| {
-            bound.effects.iter().find(|effect| {
-                effect.kind == kind
-                    && matches!(&effect.target, EffectTarget::Slot(name) if name.as_str() == slot)
-            })
-        };
+        assert_eq!(marked.decision, plain.decision, "{command}: {:?}", marked.reasons);
         assert_eq!(
-            effect("directory_operand", EffectKind::ReadPath).and_then(|effect| effect.path_access),
-            Some(PathAccessKind::ContentOpen),
+            marked.decision_trace.execution_semantics.iter().map(|e| &e.form_id).collect::<Vec<_>>(),
+            plain.decision_trace.execution_semantics.iter().map(|e| &e.form_id).collect::<Vec<_>>(),
+            "{command}",
         );
-        assert!(effect("directory_operand", EffectKind::WritePath).is_none());
-        assert!(effect("input_paths", EffectKind::WritePath).is_some());
-        assert_eq!(
-            effect("posix_dash_e_operand", EffectKind::WritePath).is_some(),
-            expects_dash_e_write,
-        );
-        if expects_dash_e_write {
-            assert!(matches!(values("posix_dash_e_operand"),
-                Some([BoundValue::Argument { materialization: BoundArgumentMaterialization::Literal, text, .. }])
-                if text == "-E"));
-        }
     }
 }
 
@@ -294,6 +238,57 @@ fn zipinfo_uses_a_read_only_listing_persona_with_both_suffix_fallbacks() {
 }
 
 #[test]
+fn inherited_search_path_does_not_gate_builtin_tool_profiles() {
+    for path in [
+        "/usr/bin:/bin",
+        "/usr/bin:/bin:/home/test/.local/bin",
+        "/home/test/.local/bin:/usr/bin:/bin",
+    ] {
+        for command in ["zipinfo -1 ./report.zip", "mkdir"] {
+            let mut request = request(command, true);
+            request.shell_state_before = request.shell_state_before.with_environment_observation(
+                "PATH",
+                ShellEnvironmentValue::Present { value: path.into() },
+            );
+            let mut core = ShellQueryCore::new();
+            let result = frame_fixture::judge(&mut core, request, Default::default());
+            assert_eq!(
+                result.decision,
+                Decision::Allow,
+                "{command}, PATH={path}: {:?}",
+                result.reasons
+            );
+        }
+    }
+}
+
+#[test]
+fn prior_redirections_keep_standard_tool_rules() {
+    for command in [
+        "true < ./fixture; zipinfo -1 ./report.zip",
+        "printf '%s' fixture > ./note; zipinfo -1 ./report.zip",
+        "printf '%s' fixture 1>&2; zipinfo -1 ./report.zip",
+        "printf '%s' fixture > ./note; mkdir",
+    ] {
+        let result = check(command, true);
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+    }
+
+    let result = check(
+        "printf '%s' fixture > /opt/shared/note; zipinfo -1 ./report.zip",
+        true,
+    );
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+    assert!(result.decision_trace.path_targets.iter().any(|target| {
+        target.slot_name.starts_with("redirect_target_")
+            && target.spelling.as_deref() == Some("/opt/shared/note")
+    }));
+    assert!(result.decision_trace.execution_semantics.iter().any(|invocation| {
+        invocation.normalized_command_name == "zipinfo" && invocation.form_id == "list_members"
+    }));
+}
+
+#[test]
 fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip",
@@ -301,6 +296,13 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
         "zipinfo 'reports/*.zip'",
         "zipinfo -M ./report.zip",
         "find . -name '*.jar' -exec zipinfo {} \\;",
+        "PATH=./bin:$PATH zipinfo ./report.zip",
+        "PATH=./bin; zipinfo ./report.zip",
+        "export PATH=./bin:$PATH; zipinfo ./report.zip",
+        "env PATH=/tmp/private-tools:/usr/bin:/bin zipinfo ./report.zip",
+        "unset PATH; zipinfo ./report.zip",
+        "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
+        "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
     ] {
         let result = check(command, false);
         assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
@@ -308,10 +310,8 @@ fn zipinfo_listing_keeps_shell_write_and_lookup_guards() {
     for command in [
         "zipinfo ./report.zip > /opt/shared/listing.txt",
         "find . -name '*.jar' -exec zipinfo {} \\; > /opt/shared/listing",
-        "PATH=./bin:$PATH zipinfo ./report.zip",
-        "PATH=./bin:$PATH find . -name '*.jar' -exec zipinfo {} \\;",
-        "find . -name '*.jar' | PATH=./bin:$PATH xargs zipinfo",
-        "PATH=./bin; zipinfo ./report.zip",
+        "PATH=./bin; zipinfo ./report.zip > /opt/shared/listing.txt",
+        "PATH=./bin; torsocks zipinfo ./report.zip",
         "zipinfo ./report.zip | sh",
     ] {
         let result = check(command, false);

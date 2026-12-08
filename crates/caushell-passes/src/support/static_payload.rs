@@ -812,7 +812,7 @@ fn scoped_stdout_evidence(
                 && command_index == 0
                 && command.tokens.is_empty()
                 && !command.command_name_runtime_data
-                && command.prefix_assignments.is_empty()
+                && caushell_profile::non_path_prefix_assignments(command).next().is_none()
                 && visible.shell_state_uncertainty().is_none()
                 && !visible.profile_has_alias_shadow("pwd")
                 && visible.ordinary_native_lookup_available()

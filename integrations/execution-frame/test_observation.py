@@ -19,11 +19,10 @@ class PausedBash:
         self.home, self.cwd, self.setup = str(home), str(cwd), setup
         self.process = None
 
-    def capture(self, nonce, names, variables=(), natives=()):
-        capture_name='caushell_frame_capture_extended' if natives else 'caushell_frame_capture_plan'
-        group=[str(len(names)),str(len(variables)),str(len(natives)),*names,*variables,*natives] if natives else [str(len(names)),*names,*variables]
+    def capture(self, nonce, names, variables=()):
+        group = [str(len(names)), *names, *variables]
         script = (". " + shlex.quote(str(HERE / "capture.bash")) + "\n" + self.setup
-                  + '\n'+capture_name+' "$@" || exit "$?"\nbuiltin printf "caushell-capture-done\\0%s\\0" "$1"\nIFS= builtin read -r gate || :\n')
+                  + '\ncaushell_frame_capture_plan "$@" || exit "$?"\nbuiltin printf "caushell-capture-done\\0%s\\0" "$1"\nIFS= builtin read -r gate || :\n')
         self.process = subprocess.Popen(
             [os.environ.get('CAUSHELL_TEST_BASH', '/bin/bash'), "--noprofile", "--norc", "-c", script, "owned-frame", nonce, *group],
             cwd=self.cwd, env=dict(PATH="/usr/bin:/bin", HOME=self.home, LC_ALL="C"),
@@ -231,20 +230,16 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(ObservationUnavailable):collect(plan(names),lambda *_:b"")
         with self.assertRaises(ObservationUnavailable):collect(plan(["HOME"]),lambda *_:b"")
 
-    def test_environment_limit_in_both_bash_capture_formats(self):
+    def test_environment_limit_matches_bash_collectors(self):
         names = [f'INPUT_{number}' for number in range(MAX_ENVIRONMENT_FIELDS)]
-        for natives in ([], ['bash']):
-            with tempfile.TemporaryDirectory() as directory:
-                owning = PausedBash(directory, directory, f'export {names[-1]}=fixture')
-                p = plan(names)
-                if natives:
-                    p['requirements']['native_command_names'] = natives
-                try:
-                    frame = collect(p, owning.capture)
-                finally:
-                    owning.close()
-            self.assertEqual([item['name'] for item in frame['environment']], names)
-            self.assertEqual(frame['environment'][-1]['value'], dict(status='present', value='fixture'))
+        with tempfile.TemporaryDirectory() as directory:
+            owning = PausedBash(directory, directory, f'export {names[-1]}=fixture')
+            try:
+                frame = collect(plan(names), owning.capture)
+            finally:
+                owning.close()
+        self.assertEqual([item['name'] for item in frame['environment']], names)
+        self.assertEqual(frame['environment'][-1]['value'], dict(status='present', value='fixture'))
 
         # Exercise Bash directly so Python cannot mask a divergent shell limit.
         bash = os.environ.get('CAUSHELL_TEST_BASH', '/bin/bash')
@@ -253,7 +248,6 @@ class CollectorTests(unittest.TestCase):
         for function, counts in (
             ('caushell_frame_capture', []),
             ('caushell_frame_capture_plan', [str(len(names))]),
-            ('caushell_frame_capture_extended', [str(len(names)), '0', '0']),
         ):
             result = subprocess.run(
                 [bash, '--noprofile', '--norc', '-c', 'builtin source "$1"; shift; "$@"',

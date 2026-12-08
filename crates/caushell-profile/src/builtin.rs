@@ -262,6 +262,18 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/ffmpeg.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "ffprobe",
+        content: include_str!("../profiles/ffprobe.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "ldd",
+        content: include_str!("../profiles/ldd.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "tesseract",
+        content: include_str!("../profiles/tesseract.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "apache2",
         content: include_str!("../profiles/apache2.yaml"),
     },

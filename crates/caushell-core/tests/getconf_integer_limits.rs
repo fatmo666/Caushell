@@ -27,16 +27,16 @@ fn check(command: &str) -> CheckResponse {
 }
 
 #[test]
-fn integer_limit_queries_keep_unproved_default_abi_selection_visible() {
+fn integer_limit_queries_are_allowed() {
     for command in [
+        "getconf LONG_BIT",
         "getconf WORD_BIT",
         "/usr/bin/getconf LONG_BIT",
-        "GETCONF_DIR=./fixture-directory getconf WORD_BIT",
     ] {
         let result = check(command);
         assert_eq!(
             result.decision,
-            Decision::NeedApproval,
+            Decision::Allow,
             "{command}: {:?}",
             result.reasons
         );
@@ -47,8 +47,8 @@ fn integer_limit_queries_keep_unproved_default_abi_selection_visible() {
             .find(|entry| entry.normalized_command_name == "getconf")
             .expect("known getconf form");
         assert_eq!(query.form_id, "print_integer_width");
-        assert!(query.loads_tool_config);
-        assert!(query.executes_payload && query.operation_semantics_unresolved);
+        assert!(!query.loads_tool_config && !query.executes_payload);
+        assert!(!query.operation_semantics_unresolved);
     }
 }
 
@@ -56,7 +56,6 @@ fn integer_limit_queries_keep_unproved_default_abi_selection_visible() {
 fn helper_selection_unknown_input_and_other_effects_keep_their_own_checks() {
     for command in [
         "getconf",
-        "getconf -a",
         "getconf -v POSIX_V7_LP64_OFF64 LONG_BIT",
         "getconf LONG_BIT -v POSIX_V7_LP64_OFF64",
         "getconf PATH",
@@ -78,7 +77,7 @@ fn helper_selection_unknown_input_and_other_effects_keep_their_own_checks() {
 }
 
 #[test]
-fn enumeration_forms_expose_path_queries_without_assuming_a_trusted_helper() {
+fn enumeration_forms_expose_path_queries() {
     use caushell_parse::parse_command;
     use caushell_profile::{
         EffectKind, EffectTarget, InvocationRuntimeContext, ProfileRegistry,
@@ -87,12 +86,16 @@ fn enumeration_forms_expose_path_queries_without_assuming_a_trusted_helper() {
     };
 
     let registry = ProfileRegistry::built_in().unwrap();
-    for (command, form) in [
-        ("getconf -a", "list_configuration"),
-        ("getconf -a ./fixture-directory", "list_path_configuration"),
+    for (command, form, expected) in [
+        ("getconf -a", "list_configuration", Decision::Allow),
+        (
+            "getconf -a ./fixture-directory",
+            "list_path_configuration",
+            Decision::NeedApproval,
+        ),
     ] {
         let result = check(command);
-        assert_eq!(result.decision, Decision::NeedApproval, "{command}");
+        assert_eq!(result.decision, expected, "{command}");
         let query = result
             .decision_trace
             .execution_semantics
@@ -100,8 +103,10 @@ fn enumeration_forms_expose_path_queries_without_assuming_a_trusted_helper() {
             .find(|entry| entry.normalized_command_name == "getconf")
             .expect("getconf enumeration should resolve to a named form");
         assert_eq!(query.form_id, form);
-        assert!(query.loads_tool_config && query.executes_payload);
-        assert!(query.operation_semantics_unresolved);
+        let has_pathname = form == "list_path_configuration";
+        assert_eq!(query.loads_tool_config, has_pathname);
+        assert_eq!(query.executes_payload, has_pathname);
+        assert_eq!(query.operation_semantics_unresolved, has_pathname);
 
         let parsed = parse_command(command, ShellKind::Bash).unwrap();
         let ResolveInvocationArtifactResult::Resolved(resolved) =
@@ -163,76 +168,16 @@ fn malformed_or_dynamic_enumeration_stays_unresolved() {
 }
 
 #[test]
-fn attested_binary_only_closes_complete_read_only_queries() {
-    use Decision::{Allow, NeedApproval};
-
-    let verified = Some("debian_getconf_2_36_deb12u14");
-    let width = Some("attested_integer_width");
-    let enumeration = Some("attested_list_configuration");
-    for (command, identity, expected, form) in [
-        ("getconf LONG_BIT", verified, Allow, width),
-        ("getconf WORD_BIT", verified, Allow, width),
-        ("getconf -a", verified, Allow, enumeration),
-        ("getconf -a | wc -l", verified, Allow, enumeration),
-        ("getconf WORD_BIT", None, NeedApproval, None),
-        ("getconf -a", Some("unknown_getconf"), NeedApproval, None),
-        (
-            "PATH=./bin:$PATH getconf WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        (
-            "export PATH=./bin:$PATH; getconf WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        ("/usr/bin/getconf LONG_BIT", verified, NeedApproval, None),
-        (
-            "getconf -v POSIX_V7_LP64_OFF64 WORD_BIT",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        (
-            "getconf WORD_BIT -v POSIX_V7_LP64_OFF64",
-            verified,
-            NeedApproval,
-            None,
-        ),
-        ("getconf -a ./fixture", verified, NeedApproval, None),
-        ("getconf -a -a", verified, NeedApproval, None),
-        ("getconf \"$QUERY\"", verified, NeedApproval, None),
-        (
-            "getconf WORD_BIT > /outside/fixture.txt",
-            verified,
-            NeedApproval,
-            width,
-        ),
-        ("getconf WORD_BIT | sh", verified, NeedApproval, width),
+fn query_decisions_are_independent_of_variant_metadata() {
+    for (command, expected) in [
+        ("getconf LONG_BIT", Decision::Allow),
+        ("getconf WORD_BIT", Decision::Allow),
+        ("getconf -a", Decision::Allow),
+        ("getconf -a | wc -l", Decision::Allow),
+        ("getconf -a ./fixture", Decision::NeedApproval),
     ] {
-        let inventory = identity
-            .map(|identity| ("getconf".into(), identity.into()))
-            .into_iter()
-            .collect();
+        let inventory = [("getconf".into(), "debian_getconf_2_36_deb12u14".into())].into();
         let result = frame_fixture::judge(&mut ShellQueryCore::new(), request(command), inventory);
         assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
-        let selected = result
-            .decision_trace
-            .execution_semantics
-            .iter()
-            .find(|entry| {
-                entry.normalized_command_name == "getconf" && entry.form_id.starts_with("attested_")
-            });
-        assert_eq!(
-            selected.map(|entry| entry.form_id.as_str()),
-            form,
-            "{command}"
-        );
-        if let Some(entry) = selected {
-            assert!(!entry.executes_payload && !entry.loads_tool_config);
-            assert!(!entry.operation_semantics_unresolved);
-        }
     }
 }

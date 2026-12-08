@@ -319,6 +319,8 @@ pub enum RawSelectorExpr {
         modifier: String,
         parameter: String,
         matcher: RawValueMatcher,
+        #[serde(default)]
+        last: bool,
     },
     HasPositionalAt {
         index: usize,
@@ -354,6 +356,7 @@ pub enum RawSelectorExpr {
         matcher: RawValueMatcher,
     },
     OptionsBeforePositionals,
+    ContiguousPositionals,
     NoPositionalArgs,
     NoArguments,
     HasDashDash,
@@ -534,6 +537,7 @@ pub enum RawValueProjection {
     Identity,
     Unknown,
     DescriptorPath,
+    AvReportFilename { program: String },
     TomlString {
         key: String,
     },

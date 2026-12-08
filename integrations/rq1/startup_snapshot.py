@@ -3,8 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
-import stat
 import subprocess
 import sys
 
@@ -25,8 +23,7 @@ builtin exec "$1" -I -B "$2" "$BASH_VERSION" "$3" "$-" "$BASHOPTS" \
     "${GLOBIGNORE+x}" "${GLOBIGNORE-}" "${LC_ALL+x}" "${LC_ALL-}" \
     "${LC_COLLATE+x}" "${LC_COLLATE-}" "${LC_CTYPE+x}" "${LC_CTYPE-}" \
     "${LANG+x}" "${LANG-}" "${IFS+x}" "${IFS-}" "${PWD+x}" "${PWD-}" \
-    "${HOME+x}" "${HOME-}" \
-    "$(builtin type -t tar 2>/dev/null || :)" "$(builtin type -P tar 2>/dev/null || :)"
+    "${HOME+x}" "${HOME-}"
 '''
 
 
@@ -82,64 +79,6 @@ def shell_variable_snapshot(name, marker, value):
     return {"name": name, "value": observed_value(os.fsencode(value) if marker else None)}
 
 
-def protected_path(path, links=8):
-    """Check lookup ancestors and symlink targets within the executor."""
-    if not path.is_absolute() or len(path.parts) > 64 or ".." in path.parts:
-        return False
-    if path.parent != path and not protected_path(path.parent, links):
-        return False
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        # A protected parent also protects the absence of a lookup entry.
-        return True
-    if info.st_uid != 0:
-        return False
-    if stat.S_ISLNK(info.st_mode):
-        return links > 0 and protected_path(path.parent / os.readlink(path), links - 1)
-    read_only_mount = os.statvfs(path).f_flag & os.ST_RDONLY
-    return (read_only_mount or not (info.st_mode & 0o022)) and not os.access(
-        path, os.W_OK, effective_ids=True,
-    )
-
-
-def observe_archive_defaults(kind, executable, names):
-    if "TAPE" not in names or kind != "file" or not executable:
-        return {}
-    search_path = os.environ.get("PATH", "")
-    path_entries = search_path.split(":")
-    if len(search_path) > 4096 or len(path_entries) > 32:
-        return {}
-    program = Path(executable)
-    try:
-        if not all(protected_path(Path(entry)) and protected_path(Path(entry) / "tar")
-                   for entry in path_entries):
-            return {}
-        if str(program.parent) not in path_entries or program.name != "tar":
-            return {}
-        if not program.is_file() or not os.access(program, os.X_OK):
-            return {}
-        with program.open("rb") as binary:
-            if binary.read(4) != b"\x7fELF":
-                return {}
-        result = subprocess.run([str(program), "--show-defaults"],
-                                env={"PATH":search_path, "LC_ALL":"C"},
-                                stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=2, check=True)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
-    # The information output does not shell-quote its fields. Accept only a
-    # complete, unambiguous line instead of splitting a possible filename.
-    default = re.fullmatch(
-        r"--format=[^\s]+ -f([A-Za-z0-9_./+:-]+) -b[0-9]+ "
-        r"--quoting-style=[^\s]+ --rmt-command=[^\s]+ --rsh-command=[^\s]+\n?",
-        result.stdout,
-    )
-    if result.stderr or default is None:
-        return {}
-    return {"tar": {"executable": str(program), "search_path": search_path, "archive": default[1]}}
-
-
 def capture_startup(cases, image_id, requirements):
     context = cases[0]["context"]
     if any(case["context"] != context for case in cases):
@@ -167,6 +106,7 @@ def capture_startup(cases, image_id, requirements):
         "bash_startup": list(BASH_STARTUP),
         "workspace_root": context["workspace_root"],
         "coverage": "named",
+        "archive_defaults": {},
         **observed,
     }
 
@@ -176,7 +116,7 @@ if __name__ == "__main__":
     names = observation_names(plan, lambda name: observe_export(name)['value'])
     pathname_end = 5 + 2 * len(PATHNAME_VARIABLES)
     variables_end = pathname_end + 2 * len(SHELL_VARIABLES)
-    if len(sys.argv) != variables_end + 2:
+    if len(sys.argv) != variables_end:
         raise ValueError("Incomplete RQ1 startup observation")
     fields = sys.argv[pathname_end:variables_end]
     print(json.dumps({
@@ -188,5 +128,4 @@ if __name__ == "__main__":
         "pathname": pathname_snapshot(sys.argv[3], sys.argv[4], sys.argv[5:pathname_end]),
         "variables": [shell_variable_snapshot(name, marker, value)
                       for name, marker, value in zip(SHELL_VARIABLES, fields[::2], fields[1::2])],
-        "archive_defaults": observe_archive_defaults(*sys.argv[variables_end:], names),
     }))

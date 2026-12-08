@@ -2,7 +2,7 @@
 //! This validates the whole graph; it is not an AVExpr evaluator. Unknown filters,
 //! option-file syntax, labels, multi-input graphs and incomplete quoting stay opaque.
 pub(crate) fn data_only(text: &str) -> bool {
-    if text.is_empty() || text.len() > 8192 || text.contains(['\0', '/']) {
+    if text.is_empty() || text.len() > 8192 || text.contains('\0') {
         return false;
     }
     let mut quoted = false;
@@ -40,7 +40,8 @@ pub(crate) fn data_only(text: &str) -> bool {
     !quoted && !escaped && operator(&text[start..])
 }
 fn operator(part: &str) -> bool {
-    let name = part.trim().split('=').next().unwrap_or("").trim();
+    let (name, mut raw_options) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
+    let name = name.trim();
     // No decoding of an operator spelling: escaped names remain unknown.
     let mut pieces = name.split('@');
     let op = pieces.next().unwrap_or("");
@@ -73,7 +74,20 @@ fn operator(part: &str) -> bool {
             | "negate"
             | "reverse"
             | "unsharp"
-    )
+    ) && {
+        // The graph parser unquotes the option string before parsing the
+        // individual value assignments. Only slash-prefixed keys load files.
+        let options = crate::av_options::token(&mut raw_options, "");
+        let mut rest = options.as_str();
+        while !rest.is_empty() {
+            if crate::av_options::option_key(&mut rest).is_some_and(|key| key.starts_with('/')) {
+                return false;
+            }
+            crate::av_options::token(&mut rest, ":");
+            rest = rest.strip_prefix(':').unwrap_or(rest);
+        }
+        true
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -86,6 +100,9 @@ mod tests {
             "select='not(mod(n,17))'",
             "scale=320:240,crop=100:80",
             "fps=2,format=gray",
+            "fps=1/20,setsar=4/3",
+            "select='n/2'",
+            "scale=w=iw/2:h=ih/2",
             "select=eq(n\\,7)",
             "hflip@horizontal,vflip",
         ] {
@@ -95,8 +112,9 @@ mod tests {
             "movie=/etc/passwd",
             "scale=2:2,movie=secret",
             "select='bad\\',movie=secret",
-            "select=/expr=secret",
-            "select='n/2'",
+            "select=/expr=options.txt",
+            "scale='w=2:/h=height.txt'",
+            "scale=w=2:\\/h=height.txt",
             "scale=2:2;amovie=file",
             "[0:v]scale=2:2[out]",
             "select='unfinished",

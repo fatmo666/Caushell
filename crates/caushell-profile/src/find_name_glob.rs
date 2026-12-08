@@ -6,22 +6,14 @@ use crate::{
 };
 use caushell_types::{ShellKind, StreamRecordEncoding};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FindNameGlobOutput {
-    pub(crate) root: String,
-    pub(crate) nul_records: bool,
-    pub(crate) line_stream: bool,
-}
-
 pub(crate) fn bind_find_name_globs<'a>(
     profile: &'a CommandProfile,
     argv: &ProjectedInvocation,
-    variant: Option<&str>,
     patterns_do_not_disappear: bool,
 ) -> Option<(InvocationSelection<'a>, BoundInvocation)> {
     if profile.primary_name() != "find"
         || profile.trust.source != ProfileSourceKind::BuiltIn
-        || (!patterns_do_not_disappear && variant != Some("gnu_findutils_4_9_0"))
+        || !patterns_do_not_disappear
         || argv.shell_kind != ShellKind::Bash
         || argv.args.len() > 32
     {
@@ -30,7 +22,7 @@ pub(crate) fn bind_find_name_globs<'a>(
     let root = argument_structure(argv.args.first()?)
         .exact_value()?
         .to_owned();
-    // A lexical anchor that survives both native output encodings. Exclude
+    // Keep the output rooted at a literal starting path. Exclude
     // roots with parent components, option spellings, and implicit lookup.
     if root.is_empty()
         || root.starts_with('-')
@@ -54,8 +46,7 @@ pub(crate) fn bind_find_name_globs<'a>(
         let word = if pattern_operand {
             if let Some(value) = shape.exact_value() {
                 // Keep exact patterns separate from this variable-width grammar.
-                // Including an exact literal flag as data could expose it as a
-                // control when an earlier word disappears.
+                // An exact option spelling is not a pattern operand here.
                 if !glob_cannot_be_control(value, false) {
                     return None;
                 }
@@ -92,55 +83,13 @@ pub(crate) fn bind_find_name_globs<'a>(
         return None;
     }
 
-    // Extra glob fields cannot be expression controls. After -name consumes
-    // one such field, a second causes GNU find to reject the expression
-    // before traversal. Enumerate only the remaining widths, absent and one.
-    // The representative spelling is used for parser layout only. It never
-    // supplies the predicate or any exact stdout bytes for the real request.
-    let mut output = FindNameGlobOutput {
-        root: words[0].clone(),
-        nul_records: false,
-        line_stream: false,
-    };
-    let full_layout = (1_usize << glob_indices.len()) - 1;
-    let first_layout = if patterns_do_not_disappear { full_layout } else { 0 };
-    for present in first_layout..=full_layout {
-        let layout = words
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                glob_indices
-                    .iter()
-                    .position(|g| g == index)
-                    .is_none_or(|bit| present & (1 << bit) != 0)
-            })
-            .map(|(_, word)| word.clone())
-            .collect::<Vec<_>>();
-        let parsed = match native_find_expression::parse(&layout, false) {
-            Ok(parsed) => parsed,
-            // The admitted vocabulary contains only name tests, boolean
-            // syntax, and print0. These errors are early grammar rejection,
-            // including a swallowed closing parenthesis or an extra operand.
-            Err(
-                "missing expression operand"
-                | "unclosed native expression group"
-                | "unsupported native output expression"
-                | "trailing native expression token",
-            ) if present != full_layout => continue,
-            Err(_) => return None,
-        };
-        if parsed.roots != [output.root.clone()] || parsed.expression.follows_symlinks() {
-            return None;
-        }
-        match parsed.expression.record_encoding() {
-            StreamRecordEncoding::Nul => output.nul_records = true,
-            StreamRecordEncoding::Lines => output.line_stream = true,
-            StreamRecordEncoding::NativeFormat => return None,
-        }
-    }
-    // With a slash-terminated starting point, even an emitted starting
-    // point and its final newline stay at the producer's directory anchor.
-    if !output.nul_records || (output.line_stream && !output.root.ends_with('/')) {
+    // Parse the layout with one field per glob. Additional fields cannot
+    // be expression controls, and the shell evidence excludes zero fields.
+    let parsed = native_find_expression::parse(&words, false).ok()?;
+    if parsed.roots != words[..1]
+        || parsed.expression.follows_symlinks()
+        || parsed.expression.record_encoding() != StreamRecordEncoding::Nul
+    {
         return None;
     }
     let selection = select_invocation(profile, &representative).ok()?;
@@ -174,9 +123,9 @@ pub(crate) fn bind_find_name_globs<'a>(
         }
     }
     // Exact record observation cannot use representative glob words. Retain
-    // only the attested decoder bound, separately from stdout records.
+    // only the proven path bound, separately from stdout records.
     bound.stdout_records = None;
-    bound.find_name_glob_output = Some(output);
+    bound.find_name_glob_root = Some(words.remove(0));
     Some((selection, bound))
 }
 
@@ -204,7 +153,7 @@ mod tests {
     use super::*;
     use crate::{InvocationRuntimeContext, ProfileRegistry, project_invocation};
 
-    fn output(command: &str, variant: Option<&str>) -> Option<FindNameGlobOutput> {
+    fn output(command: &str, patterns_do_not_disappear: bool) -> Option<String> {
         let registry = ProfileRegistry::built_in().unwrap();
         let parsed = caushell_parse::parse_command(command, ShellKind::Bash).unwrap();
         let projection = project_invocation(
@@ -212,7 +161,7 @@ mod tests {
             InvocationRuntimeContext::new().with_shell_kind(ShellKind::Bash),
         );
         let profile = registry.lookup("find").profile.unwrap();
-        let (_, bound) = bind_find_name_globs(profile, &projection, variant, false)?;
+        let (_, bound) = bind_find_name_globs(profile, &projection, patterns_do_not_disappear)?;
         assert!(bound.stdout_records.is_none());
         assert!(
             bound
@@ -220,42 +169,30 @@ mod tests {
                 .iter()
                 .all(|effect| effect.kind == EffectKind::ReadPath)
         );
-        bound.find_name_glob_output
+        bound.find_name_glob_root
     }
 
+
     #[test]
-    fn disappearing_name_pattern_may_change_the_record_encoding() {
-        let gnu = Some("gnu_findutils_4_9_0");
-        assert_eq!(
-            output("find fixture/ -name fixture-* -print0", gnu),
-            Some(FindNameGlobOutput {
-                root: "fixture/".into(),
-                nul_records: true,
-                line_stream: true,
-            }),
-        );
-        assert_eq!(
-            output(r"find . \( -name *.one -or -name *.two \) -print0", gnu),
-            Some(FindNameGlobOutput {
-                root: ".".into(),
-                nul_records: true,
-                line_stream: false,
-            }),
-        );
+    fn pathname_evidence_controls_find_record_bounds() {
+        for (command, root) in [
+            ("find fixture/ -name fixture-* -print0", "fixture/"),
+            (r"find . \( -name *.one -or -name *.two \) -print0", "."),
+        ] {
+            assert_eq!(output(command, true).as_deref(), Some(root), "{command}");
+            assert!(output(command, false).is_none(), "{command}");
+        }
     }
 
     #[test]
     fn symbolic_find_binding_requires_protected_grammar_and_path_spellings() {
-        let gnu = Some("gnu_findutils_4_9_0");
-        for bad in [
+        for command in [
             "find fixture/ -name * -print0",
             "find fixture/ -name *.demo -print",
             "find fixture/ -name *.demo -printf '%p'",
             "find fixture/ -name *.demo second.demo -print0",
-            "find fixture -name *.demo -print0",
         ] {
-            assert!(output(bad, gnu).is_none(), "{bad}");
+            assert!(output(command, true).is_none(), "{command}");
         }
-        assert!(output("find fixture/ -name *.demo -print0", None).is_none());
     }
 }
