@@ -118,7 +118,7 @@ caushell doctor claude
 caushell doctor claude --smoke
 ```
 
-冒烟测试会执行一条无害的 Claude Code Bash action，并确认 Caushell 收到了 `PreToolUse` 和 `PostToolUse` 事件。成功标志是 `Result: OK`。
+冒烟测试会执行一条无害的 Claude Code Bash 调用，并确认 Caushell 收到了这次调用的 `PreToolUse` 事件。成功标志是 `Result: OK`。
 
 ### DeepSeek Harness
 

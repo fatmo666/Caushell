@@ -389,12 +389,6 @@ fn run_doctor_smoke(
     } else {
         report.fail("smoke log does not contain event=PreToolUse; the Harness did not invoke Caushell before Bash");
     }
-
-    if new_log.contains("event=PostToolUse") {
-        report.ok("smoke log contains event=PostToolUse");
-    } else {
-        report.fail("smoke log does not contain event=PostToolUse; the Harness did not invoke Caushell after Bash");
-    }
 }
 
 fn run_codex_doctor_smoke(initial_status: &BTreeMap<String, String>, report: &mut DoctorReport) {
@@ -910,6 +904,6 @@ fn invalid_cli_input(message: impl Into<String>) -> CliError {
 
 fn print_doctor_usage() {
     eprintln!(
-        "usage:\n  caushell doctor codex [--smoke]\n  caushell doctor claude [--smoke]\n\nwithout --smoke, doctor checks installed binaries, hook status, runtime/config compatibility, and daemon state\nwith --smoke, doctor runs a harmless lifecycle smoke test and verifies that Caushell can handle PreToolUse and PostToolUse"
+        "usage:\n  caushell doctor codex [--smoke]\n  caushell doctor claude [--smoke]\n\nwithout --smoke, doctor checks installed binaries, hook status, runtime/config compatibility, and daemon state\nwith --smoke, doctor runs a harmless command to verify the Caushell hooks"
     );
 }

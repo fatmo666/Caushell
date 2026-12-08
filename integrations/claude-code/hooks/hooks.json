@@ -23,30 +23,6 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/caushell-claude-hook",
-            "args": ["PostToolUse"]
-          }
-        ]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/caushell-claude-hook",
-            "args": ["PostToolUseFailure"]
-          }
-        ]
-      }
-    ],
     "SessionEnd": [
       {
         "hooks": [

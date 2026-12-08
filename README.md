@@ -142,7 +142,7 @@ To verify that Claude Code actually invokes the Caushell lifecycle hooks, run:
 caushell doctor claude --smoke
 ```
 
-The smoke test runs one harmless Claude Code Bash action and verifies that Caushell observed both `PreToolUse` and `PostToolUse`. The success signal is `Result: OK`.
+The smoke test runs one harmless Claude Code Bash action and verifies that Caushell received its `PreToolUse` event. The success signal is `Result: OK`.
 
 ### DeepSeek Harness
 

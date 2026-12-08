@@ -158,8 +158,6 @@ def verify_claude_plugin() -> None:
     expected_events = {
         "SessionStart": None,
         "PreToolUse": "Bash",
-        "PostToolUse": "Bash",
-        "PostToolUseFailure": "Bash",
         "SessionEnd": None,
     }
     require(

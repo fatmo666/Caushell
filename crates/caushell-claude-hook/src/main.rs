@@ -424,7 +424,7 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<(), HookError> {
     let Some(event_name) = env::args().nth(1) else {
         return Err(HookError::BadArgs(
-            "usage: caushell-claude-hook <SessionStart|PreToolUse|PostToolUse|PostToolUseFailure|SessionEnd|Status>".to_string(),
+            "usage: caushell-claude-hook <SessionStart|PreToolUse|SessionEnd|Status>".to_string(),
         ));
     };
 
@@ -442,26 +442,6 @@ fn run() -> Result<(), HookError> {
             let mut stdin_text = String::new();
             io::stdin().read_to_string(&mut stdin_text)?;
             run_pretooluse(event_name, &stdin_text, &mut io::stdout())
-        }
-        "PostToolUse" => {
-            let mut stdin_text = String::new();
-            io::stdin().read_to_string(&mut stdin_text)?;
-            run_observational_event(
-                event_name,
-                &stdin_text,
-                "PostToolUse observed (no-op in v1)",
-                "observational",
-            )
-        }
-        "PostToolUseFailure" => {
-            let mut stdin_text = String::new();
-            io::stdin().read_to_string(&mut stdin_text)?;
-            run_observational_event(
-                event_name,
-                &stdin_text,
-                "PostToolUseFailure observed (no-op in v1)",
-                "observational",
-            )
         }
         "SessionEnd" => run_session_end(event_name),
         "Status" => run_status(),
@@ -634,23 +614,6 @@ fn run_pretooluse<W: Write>(
             ("socket_path", path_string(&context.paths.socket_path)),
         ],
     );
-    Ok(())
-}
-
-fn run_observational_event(
-    event_name: String,
-    stdin_text: &str,
-    message: &str,
-    decision_class: &str,
-) -> Result<(), HookError> {
-    let session_id = session_id_from_payload(stdin_text);
-    if let Ok(context) = HookContext::new(event_name, session_id) {
-        context.log(
-            "info",
-            message,
-            &[("decision_class", decision_class.to_string())],
-        );
-    }
     Ok(())
 }
 
@@ -2288,13 +2251,9 @@ mod tests {
             .as_object()
             .expect("Claude integration should define hooks");
 
-        for event_name in [
-            "SessionStart",
-            "PreToolUse",
-            "PostToolUse",
-            "PostToolUseFailure",
-            "SessionEnd",
-        ] {
+        let events = ["SessionStart", "PreToolUse", "SessionEnd"];
+        assert_eq!(hooks.len(), events.len());
+        for event_name in events {
             let handler = hooks[event_name]
                 .as_array()
                 .and_then(|groups| groups.first())
