@@ -13,11 +13,6 @@ environment_inputs:
     require_observation: true
     semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
 
-  - name: jvm_arguments
-    environment: {name: MAVEN_OPTS, empty_is_unset: true}
-    require_observation: true
-    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
-
 forms:
   - id: information
     selector: &information {kind: has_modifier, modifier: information}

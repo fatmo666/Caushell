@@ -12,6 +12,7 @@ use caushell_types::{FilesystemEntry, PathTargetAccess, SemanticResolution};
 use super::{Expansion, InputOutcome, runtime_token};
 use crate::path::{expand_home_path_spelling, namespace::NamespaceResolver, normalize_shell_path};
 use crate::support::ExecutionResolveRecordRef;
+use crate::support::ruby_shell_words::ruby_shell_words;
 
 pub(super) fn expand(
     expansion: &mut Expansion<'_>,
@@ -112,6 +113,29 @@ pub(super) fn expand(
         }
     }
     options.merge(cli);
+    match environment.scalar("SPEC_OPTS") {
+        Ok(Some(text)) if !text.is_empty() => {
+            let parsed = ruby_shell_words(text)
+                .and_then(|words| parse_words(&parse, command, words));
+            match parsed {
+                Ok(mut parsed) => {
+                    parsed.positionals = std::mem::take(&mut options.positionals);
+                    options.merge(parsed);
+                }
+                Err(reason) => expansion.error(format!("RSpec SPEC_OPTS: {reason}")),
+            }
+        }
+        Err(_) => expansion.error("RSpec SPEC_OPTS is unknown"),
+        Ok(_) => {}
+    }
+    if options.positionals.is_empty()
+        && !options.flags.iter().any(|option| {
+            matches!(option.name.as_str(), "-h" | "--help" | "-v" | "--version")
+        })
+    {
+        let path = options.value(&["--default-path"]).unwrap_or("spec").to_owned();
+        options.positionals.push((path, span.clone()));
+    }
 
     for mut option in options.flags {
         if matches!(option.name.as_str(), "-r" | "--require")
@@ -145,15 +169,7 @@ fn read_options(
         Ok(observation) => observation,
         Err(outcome) => return outcome,
     };
-    let parsed = config_words(&bytes).and_then(|words| {
-        let mut config = command.clone();
-        config.tokens = words
-            .iter()
-            .map(|word| runtime_token(word, &command.span))
-            .collect();
-        let invocation = project_invocation(&config, InvocationRuntimeContext::default());
-        parse(&invocation).ok_or("option syntax or ordering is unresolved")
-    });
+    let parsed = config_words(&bytes).and_then(|words| parse_words(parse, command, words));
     match parsed {
         Ok(mut options) => {
             options.positionals.clear();
@@ -165,6 +181,17 @@ fn read_options(
             InputOutcome::Unknown
         }
     }
+}
+
+fn parse_words(
+    parse: &impl Fn(&ProjectedInvocation) -> Option<Options>,
+    command: &CommandFact,
+    words: Vec<String>,
+) -> Result<Options, &'static str> {
+    let mut config = command.clone();
+    config.tokens = words.iter().map(|word| runtime_token(word, &command.span)).collect();
+    let invocation = project_invocation(&config, InvocationRuntimeContext::default());
+    parse(&invocation).ok_or("option syntax or ordering is unresolved")
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -313,40 +340,9 @@ fn config_words(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
         return Err("options require ERB evaluation or contain NUL");
     }
 
-    // RSpec applies Ruby Shellwords to each line. These are tool argv words.
     let mut words = Vec::new();
     for line in text.lines().filter(|line| !line.trim_start().starts_with('#')) {
-        let mut chars = line.chars();
-        let mut word = String::new();
-        let mut started = false;
-        let mut quote = None;
-        while let Some(ch) = chars.next() {
-            match (quote, ch) {
-                (None, ch) if ch.is_ascii_whitespace() || ch == '\u{b}' => {
-                    if std::mem::take(&mut started) {
-                        words.push(std::mem::take(&mut word));
-                    }
-                    continue;
-                }
-                (None, '\'' | '"') => quote = Some(ch),
-                (Some(close), ch) if close == ch => quote = None,
-                (None | Some('"'), '\\') => {
-                    let next = chars.next().ok_or("unfinished escape")?;
-                    if quote.is_some() && !matches!(next, '$' | '\u{60}' | '"' | '\\') {
-                        word.push('\\');
-                    }
-                    word.push(next);
-                }
-                _ => word.push(ch),
-            }
-            started = true;
-        }
-        if quote.is_some() {
-            return Err("unclosed quote");
-        }
-        if started {
-            words.push(word);
-        }
+        words.extend(ruby_shell_words(line)?);
     }
     Ok(words)
 }

@@ -37,6 +37,9 @@ pub(crate) fn prepare(
     let Some(input) = &profile.option_environment else {
         return Ok(());
     };
+    if input.syntax == OptionEnvironmentSyntax::Javac {
+        return prepend_javac_options(input, command, environment, projection);
+    }
     if input.syntax == OptionEnvironmentSyntax::Bzip2 {
         let mut args = Vec::new();
         for name in input.names() {
@@ -187,6 +190,45 @@ pub(crate) fn prepare(
     }
     projection.invocation.args = args;
     projection.arg_resolutions = resolutions;
+    Ok(())
+}
+
+fn prepend_javac_options(
+    input: &crate::OptionEnvironment,
+    command: &caushell_parse::CommandFact,
+    environment: &ExecutionEnvironment<'_>,
+    projection: &mut MaterializedProjectedInvocation,
+) -> Result<(), String> {
+    let Some(mut options) = environment
+        .scalar(&input.name)
+        .map_err(|_| format!("{} option bytes are unresolved", input.name))?
+    else {
+        return Ok(());
+    };
+    let is_separator = |ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | '\x0c');
+    let mut args = Vec::new();
+    let mut word = String::new();
+    options = options.trim_start_matches(is_separator);
+    while !options.is_empty() {
+        let ch = options.chars().next().expect("nonempty options");
+        options = &options[ch.len_utf8()..];
+        if matches!(ch, '\'' | '"') {
+            let (part, rest) = options.split_once(ch).ok_or("unclosed javac option quote")?;
+            word.push_str(part);
+            options = rest;
+        } else {
+            word.push(ch);
+        }
+        if options.is_empty() || options.starts_with(is_separator) {
+            args.push(native_arg(&word, &command.span));
+            word.clear();
+            options = options.trim_start_matches(is_separator);
+        }
+    }
+    projection
+        .arg_resolutions
+        .splice(0..0, vec![ValueMaterialization::Static; args.len()]);
+    projection.invocation.args.splice(0..0, args);
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 use caushell_graph::NodeId;
 use caushell_profile::{
-    BoundArgumentMaterialization, EffectKind, EffectTarget, FilesystemNamespaceImpact,
+    BoundArgumentMaterialization, DirectoryFileSelection, EffectKind, EffectTarget, FilesystemNamespaceImpact,
     SemanticValueRef, SemanticValueResolution,
 };
 use caushell_query::IoTarget;
@@ -49,7 +49,9 @@ struct Input {
     pending_resolution: bool,
     cwd_dependent: bool,
     directory_anchor: Option<String>,
+    declared_namespace_effect: Option<PathNamespaceEffect>,
     namespace_effect: Option<caushell_types::PathNamespaceEffect>,
+    directory_file_selection: Option<DirectoryFileSelection>,
     move_from_dot_search: bool,
     relocation_scope: Option<entry_relocation::RelocationScope>,
 }
@@ -108,7 +110,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             {
                 entry_relocation::resolve_backup(spelling, &mut resolver)
             } else if matches!(
-                inputs[index].namespace_effect,
+                inputs[index].declared_namespace_effect.or(inputs[index].namespace_effect),
                 Some(caushell_types::PathNamespaceEffect::DirectoryTreeWrite
                     | caushell_types::PathNamespaceEffect::FileOrDirectoryTreeWrite)
             ) || matches!(
@@ -284,6 +286,14 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                         &baselines[*other],
                         root.as_deref(),
                     );
+                    if overlaps && closed_tree
+                        && let Some(proof) = namespace_state::same_invocation_regular_writes(
+                            &inputs[*other], &baselines[*other], &inputs[index], &baselines[index],
+                        )
+                    {
+                        proofs.push(proof);
+                        return false;
+                    }
                     if overlaps && stable_producers.contains(other) {
                         if let Some(mut proof) = namespace_state::scope_preservation(
                             &inputs[*other],
@@ -504,7 +514,9 @@ fn new_input(
         pending_resolution: true,
         cwd_dependent: false,
         directory_anchor: None,
+        declared_namespace_effect: None,
         namespace_effect: None,
+        directory_file_selection: None,
         move_from_dot_search: false,
         relocation_scope: None,
     }
@@ -565,8 +577,12 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             target.cwd_dependent,
                             case,
                         );
-                        let mut spelling =
-                            target_spelling(record, &target.slot_name, &lexical, base, home);
+                        let mut spelling = target.spelling.as_ref()
+                            .filter(|spelling| lexical.concrete_path().is_some_and(|path| {
+                                normalize_shell_path(spelling) == path
+                            }))
+                            .cloned()
+                            .or_else(|| target_spelling(record, &target.slot_name, &lexical, base, home));
                         let mut not_applicable = false;
                         if access == PathTargetAccess::Follow
                             && lexical.concrete_path().is_some_and(|p| {
@@ -626,6 +642,8 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             };
                         }
                         input.fact.metadata_mutation = target.metadata_mutation.clone();
+                        input.declared_namespace_effect = effect.namespace_effect;
+                        input.directory_file_selection = effect.directory_file_selection.clone();
                         // A plugin/config/wrapper may execute arbitrary logic;
                         // its declaration is not a closed namespace transformer.
                         if matches!(

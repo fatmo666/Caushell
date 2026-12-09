@@ -10,6 +10,7 @@ use super::normalize::{join_shell_path, normalize_shell_path};
 
 pub(crate) struct ConfiguredPathResolution {
     pub resolution: PathResolution,
+    pub spelling: Option<String>,
     pub cwd_dependent: bool,
     pub implicit_incidental_cache: bool,
 }
@@ -83,6 +84,14 @@ fn expand_path_text(
     Ok(text.into())
 }
 
+fn absolute_spelling(path: &str, cwd: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", cwd.trim_end_matches('/'))
+    }
+}
+
 fn concrete(text: &str, cwd: &str) -> (PathResolution, bool) {
     let relative = !text.starts_with('/');
     let path = if relative {
@@ -120,6 +129,7 @@ fn input_parent_family(
             };
             let Some(SemanticValueResolution::Known(text)) = selected else {
                 return Some(ConfiguredPathResolution {
+                    spelling: None,
                     resolution: unknown("input-parent output family has an unresolved input"),
                     cwd_dependent: true,
                     implicit_incidental_cache: false,
@@ -150,12 +160,14 @@ fn input_parent_family(
     }
     if roots.is_empty() {
         return Some(ConfiguredPathResolution {
+            spelling: None,
             resolution: unknown("input-parent output family has no statically known input"),
             cwd_dependent: false,
             implicit_incidental_cache: false,
         });
     }
     Some(ConfiguredPathResolution {
+        spelling: None,
         resolution: PathResolution::BoundedPathSet {
             roots: roots.into_iter().collect(),
             may_escape: false,
@@ -182,6 +194,7 @@ pub(crate) fn resolve_configured_path(
         }
         if invocation.operation_semantics_unresolved || !invocation.residuals.is_empty() {
             return Some(ConfiguredPathResolution {
+                spelling: None,
                 resolution: unknown("source absence cannot be proved for an incomplete invocation"),
                 cwd_dependent: true,
                 implicit_incidental_cache: false,
@@ -208,6 +221,7 @@ pub(crate) fn resolve_configured_path(
         });
         if !unchanged {
             return Some(ConfiguredPathResolution {
+                spelling: None,
                 resolution: unknown("effective HOME may redirect the default cache"),
                 cwd_dependent: true,
                 implicit_incidental_cache: false,
@@ -245,6 +259,7 @@ pub(crate) fn resolve_configured_path(
         return match target.missing {
             ConfiguredPathMissing::Skip => None,
             missing => Some(ConfiguredPathResolution {
+                spelling: None,
                 resolution: unknown(
                     "configured path depends on undiscovered configuration/defaults",
                 ),
@@ -255,6 +270,7 @@ pub(crate) fn resolve_configured_path(
     };
     let SemanticValueResolution::Known(text) = selected else {
         return Some(ConfiguredPathResolution {
+            spelling: None,
             resolution: unknown(format!(
                 "explicit configured path is unresolved: {selected:?}"
             )),
@@ -276,7 +292,7 @@ pub(crate) fn resolve_configured_path(
             }
             // An absolute destination is independent of rootdir and cwd.
             if text.starts_with('/') || target.relative_to.is_none() {
-                return Ok(concrete(&text, cwd));
+                return Ok((absolute_spelling(&text, cwd), !text.starts_with('/')));
             }
             let anchor = target.relative_to.as_ref().unwrap();
             let (root, parent) =
@@ -314,25 +330,28 @@ pub(crate) fn resolve_configured_path(
                 )));
             };
             let root = expand_path_text(&root, !parent && anchor.expand_environment, false, home)?;
-            let (root_resolution, cwd_dependent) = concrete(&root, cwd);
-            let root = root_resolution.concrete_path().unwrap();
+            let cwd_dependent = !root.starts_with('/');
+            let spelling = absolute_spelling(&root, cwd);
             let root = if parent {
-                root.rsplit_once('/')
+                spelling.rsplit_once('/')
                     .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
                     .unwrap_or("/")
             } else {
-                root
+                &spelling
             };
-            Ok((
-                PathResolution::Concrete {
-                    path: join_shell_path(root, &text),
-                },
-                cwd_dependent,
-            ))
+            Ok((absolute_spelling(&text, root), cwd_dependent))
         });
-    let (resolution, cwd_dependent) = result.unwrap_or_else(|unknown| (unknown, true));
+    let (resolution, spelling, cwd_dependent) = match result {
+        Ok((spelling, cwd_dependent)) => (
+            PathResolution::Concrete { path: normalize_shell_path(&spelling) },
+            Some(spelling),
+            cwd_dependent,
+        ),
+        Err(unknown) => (unknown, None, true),
+    };
     Some(ConfiguredPathResolution {
         resolution,
+        spelling,
         cwd_dependent,
         implicit_incidental_cache: false,
     })

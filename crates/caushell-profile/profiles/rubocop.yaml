@@ -6,16 +6,6 @@ option_scope: permuted_options
 opaque_on_unresolved: true
 native_configuration: rubocop
 
-environment_inputs:
-  - name: rubocop_options
-    environment: {name: RUBOCOP_OPTS, empty_is_unset: true}
-    require_observation: true
-    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
-implicit_config_files:
-  - id: rubocop_options
-    before_command_effects: true
-    sources: [{kind: working_directory, suffix: .rubocop}]
-
 forms:
   - id: information
     selector: &info {kind: has_modifier, modifier: information}
@@ -28,9 +18,15 @@ forms:
       - &config {kind: load_config, target: {kind: none}}
     stream_contract: &stream {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
   - id: autocorrect
-    selector: {kind: all, items: [*running, *correct, {kind: has_positional_at, index: 0}]}
+    selector: {kind: all, items: [*running, *correct]}
     parameters: *inputs
-    effects: [*read_inputs, *config, {kind: write_path, target: {kind: slot, name: input_paths}}]
+    effects:
+      - *read_inputs
+      - *config
+      - {kind: write_path, namespace_effect: file_or_directory_tree_write, target: {kind: slot, name: input_paths}}
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: [{slot: input_paths, projection: {kind: identity}}], default_value: '.', only_when_sources_absent: true, purpose: generic_operand}
     stream_contract: *stream
 
 modifiers:

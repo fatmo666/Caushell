@@ -13,6 +13,58 @@ pub(super) type Baseline = (
     Vec<FilesystemObservation>,
 );
 
+pub(super) fn same_invocation_regular_writes(
+    writer: &Input,
+    writer_state: &Baseline,
+    consumer: &Input,
+    consumer_state: &Baseline,
+) -> Option<PathNamespaceProof> {
+    if writer.fact.source_node_id != consumer.fact.source_node_id {
+        return None;
+    }
+    let (effect, roots) = ordinary_write_scope(writer, writer_state)?;
+    ordinary_write_scope(consumer, consumer_state)?;
+    // These declared native writes cannot introduce pathname redirection.
+    Some(PathNamespaceProof {
+        producer_node_id: writer.fact.source_node_id.clone(),
+        producer_effect_key: writer.fact.effect_key.clone(),
+        path: roots.first()?.clone(),
+        effect,
+        additional_paths: roots.iter().skip(1).cloned().collect(),
+        same_iteration_success: false,
+    })
+}
+
+fn ordinary_write_scope<'a>(
+    input: &Input,
+    state: &'a Baseline,
+) -> Option<(PathNamespaceEffect, &'a [String])> {
+    let effect = input.declared_namespace_effect?;
+    if input.fact.operation != PathTargetOperation::Write {
+        return None;
+    }
+    if effect == PathNamespaceEffect::RegularFileWrite
+        && let SemanticResolution::Resolved { value: PathResolution::Concrete { path } } = &state.0
+        && regular_write_leaf(input, path, &state.1)
+    {
+        return Some((effect, std::slice::from_ref(path)));
+    }
+    if !matches!(effect, PathNamespaceEffect::DirectoryTreeWrite | PathNamespaceEffect::FileOrDirectoryTreeWrite)
+        || state.1.is_empty()
+        || !state.1.iter().all(|observation| {
+            matches!(observation.entry, FilesystemEntry::Directory | FilesystemEntry::File | FilesystemEntry::Missing)
+        })
+    {
+        return None;
+    }
+    let SemanticResolution::Resolved {
+        value: PathResolution::BoundedPathSet { roots, may_escape: false },
+    } = &state.0 else {
+        return None;
+    };
+    (!roots.is_empty()).then_some((effect, roots))
+}
+
 pub(super) fn overlaps(
     input: &Input,
     baseline: &Baseline,

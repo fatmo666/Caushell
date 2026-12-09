@@ -1,0 +1,135 @@
+use std::path::Path;
+
+use caushell_profile::{
+    CommandProfile, ExecutionEnvironment, ProfileRegistry, ResolveInvocationArtifactResult,
+    mark_configuration_pending, root_option_ownership,
+};
+use caushell_runner::{EffectiveCwd, RunnerContext, SessionView};
+use caushell_types::{CheckRequest, FilesystemEntry};
+
+use super::{
+    ExpandedFrontierEntry, NamespaceResolver, ProgramSourceContext, StaticFileContent,
+    decoded_task_arguments, existing_path, program_command_index, program_scope_bindings,
+    source_scope_observations, source_visible_file_content,
+};
+
+const PROCESSOR_SERVICE: &str = "META-INF/services/javax.annotation.processing.Processor";
+
+pub(super) fn resolve(
+    profile: &CommandProfile,
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    ctx: &RunnerContext,
+) {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+        return;
+    };
+    if resolved.bound.form_id.as_str() != "compile" {
+        return;
+    }
+
+    let processing_mode = root_option_ownership(
+        profile,
+        &resolved.materialized_projection.invocation,
+    )
+    .and_then(|options| {
+        options
+            .flags
+            .into_iter()
+            .rev()
+            .map(|(_, flag)| flag)
+            .find(|flag| matches!(flag.as_str(), "-proc:none" | "-proc:only" | "-proc:full"))
+    });
+    if processing_mode
+        .as_ref()
+        .is_some_and(|flag| flag.as_str() == "-proc:none")
+    {
+        return;
+    }
+    let explicit_processors = processing_mode.is_some()
+        || resolved
+            .bound
+            .applied_modifiers
+            .iter()
+            .any(|id| id.as_str() == "processors");
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
+    let class_path = match decoded_task_arguments(&resolved.bound, "class_path") {
+        Some(paths) if !paths.is_empty() => paths.last().cloned(),
+        Some(_) => environment
+            .scalar("CLASSPATH")
+            .ok()
+            .map(|path| path.unwrap_or(".").to_owned()),
+        None => None,
+    };
+    let no_processors = !explicit_processors
+        && class_path.as_deref().is_some_and(|paths| {
+            let observations = source_scope_observations(
+                registry,
+                request,
+                parsed,
+                index,
+                program_scope_bindings(entry),
+            );
+            let (_, cwds) = crate::passes::compute_effective_cwd::source_scope_execution_cwds(
+                parsed,
+                request,
+                &context.entry_cwd,
+                &observations,
+            );
+            let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+                return false;
+            };
+            let view = ctx.filesystem_view();
+            let mut namespace = NamespaceResolver::new(view.clone());
+            paths.split(':').all(|path| {
+                if path.contains('*') {
+                    return false;
+                }
+                let directory = Path::new(cwd).join(path);
+                let Some(spelling) = directory.to_str() else {
+                    return false;
+                };
+                let Ok(Some(resolved)) = existing_path(&mut namespace, spelling) else {
+                    return false;
+                };
+                if view.entry(&resolved) != FilesystemEntry::Directory {
+                    return false;
+                }
+                let service = Path::new(&resolved).join(PROCESSOR_SERVICE);
+                let Some(service) = service.to_str() else {
+                    return false;
+                };
+                matches!(existing_path(&mut namespace, service), Ok(None))
+                    && ((index == 0 && context.source_scopes.is_empty())
+                        || matches!(
+                            source_visible_file_content(
+                                registry,
+                                session,
+                                request,
+                                parsed,
+                                index,
+                                service,
+                                &observations,
+                                &cwds,
+                                &context.source_scopes,
+                                Some(StaticFileContent::Unobserved),
+                            ),
+                            StaticFileContent::Unobserved
+                        ))
+            })
+        });
+    if !no_processors && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
+    {
+        let reason = if explicit_processors {
+            "javac is configured to run annotation processors"
+        } else {
+            "javac annotation processor discovery is unresolved for its effective class path"
+        };
+        mark_configuration_pending(&mut resolved.bound, reason);
+    }
+}

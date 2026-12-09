@@ -869,6 +869,7 @@ mod tests {
             kind: EffectKind::DispatchCommand,
             path_access: None,
             namespace_effect: None,
+            directory_file_selection: None,
             path_scope: None,
             target: EffectTarget::Dispatch(DispatchTarget {
                 lookup_domain: crate::CommandLookupDomain::External,

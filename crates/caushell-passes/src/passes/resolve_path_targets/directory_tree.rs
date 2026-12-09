@@ -14,7 +14,7 @@ pub(super) fn resolve(
     entry_directory: &str,
 ) -> (Baseline, DirectoryTreeEvidence) {
     let roots = match &input.fact.lexical {
-        PathResolution::Concrete { path } => vec![path.clone()],
+        PathResolution::Concrete { path } => vec![input.fact.spelling.as_ref().unwrap_or(path).clone()],
         PathResolution::BoundedPathSet {
             roots,
             may_escape: false,
@@ -32,11 +32,12 @@ pub(super) fn resolve(
     // Explicit directory creation contracts can describe prospective roots.
     // Other bounded mutations need a directory observation to anchor absence
     // in the command's execution namespace.
+    let namespace_effect = input.declared_namespace_effect.or(input.namespace_effect);
     let can_create_root = matches!(
-        input.namespace_effect,
+        namespace_effect,
         Some(PathNamespaceEffect::DirectoryCreate | PathNamespaceEffect::DirectoryTreeWrite)
     );
-    let accepts_file = input.namespace_effect == Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
+    let accepts_file = namespace_effect == Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
     let mut file_only = accepts_file;
     let mut observations = Vec::new();
     let result = (|| {
@@ -143,6 +144,14 @@ pub(super) fn resolve(
                 );
             };
             for child in children {
+                if child.kind != DirectoryEntryKind::Directory
+                    && input.directory_file_selection.as_ref().is_some_and(|selection| {
+                        !child.name.ends_with(&selection.suffix)
+                            || (!selection.include_hidden && child.name.starts_with('.'))
+                    })
+                {
+                    continue;
+                }
                 entries += 1;
                 if entries > MAX_DIRECTORY_ENTRIES {
                     return Err("directory write family entry budget exceeded".into());

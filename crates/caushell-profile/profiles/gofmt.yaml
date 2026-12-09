@@ -5,6 +5,7 @@ trust: {tier: tier_a, source: built_in}
 option_scope: leading_options
 option_matching: exact_names
 opaque_on_unresolved: true
+native_configuration: go
 
 forms:
   - id: information
@@ -31,9 +32,8 @@ modifiers:
       - {name: rule, semantic: *plain, binding: &arg {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
   - id: write_back
     matcher: {kind: any_flag, flags: [-w, --w]}
-    effects_when: {unless_forms: [information, stdin]}
-    effects:
-      - {kind: write_path, namespace_effect: file_or_directory_tree_write, target: {kind: slot, name: inputs}}
+    parameters:
+      - {name: write_value, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
   - id: cpu_profile
     matcher: {kind: any_flag, flags: [-cpuprofile, --cpuprofile]}
     parameters:

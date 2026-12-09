@@ -5,18 +5,13 @@ trust: {tier: tier_a, source: built_in}
 option_scope: permuted_options
 opaque_on_unresolved: true
 
-environment_inputs:
-  - name: spec_options
-    environment: {name: SPEC_OPTS, empty_is_unset: true}
-    require_observation: true
-    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
 configuration_files: {syntax: rspec, modifier: options_file, operand: options_path}
 
 forms:
   - id: information
     selector: &info {kind: has_modifier, modifier: information}
   - id: run_specs
-    selector: {kind: all, items: [{kind: not, item: *info}, {kind: has_positional_at, index: 0}]}
+    selector: {kind: all, items: [&run {kind: not, item: *info}, {kind: has_positional_at, index: 0}]}
     parameters:
       - name: spec_arguments
         semantic: &plain {kind: plain_value}
@@ -32,7 +27,10 @@ forms:
     effects:
       - {kind: read_path, target: {kind: slot, name: spec_paths}}
       - {kind: load_in_process_code, target: {kind: slot, name: spec_paths}}
-    stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
+    stream_contract: &stream {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
+  - id: run_default_specs
+    selector: {kind: all, items: [*run, {kind: no_positional_args}]}
+    stream_contract: *stream
 
 modifiers:
   - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version]}}
@@ -50,9 +48,6 @@ modifiers:
     matcher: {kind: any_flag, flags: [--default-path]}
     parameters:
       - {name: default_path, semantic: {kind: path, role: read, purpose: in_process_code}, binding: *operand, cardinality: required_many}
-    effects:
-      - {kind: read_path, target: {kind: slot, name: default_path}}
-      - {kind: load_in_process_code, target: {kind: slot, name: default_path}}
   - id: runtime_load_path
     matcher: {kind: any_flag, flags: [-I]}
     parameters:

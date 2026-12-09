@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use caushell_profile::{
-    ArgumentBindingSource, CommandProfile, ExecutionEnvironment, InvocationRuntimeContext,
-    ResolveInvocationArtifactResult, argument_structure, bind_invocation, project_invocation,
-    select_invocation,
+    ArgumentBindingSource, CommandProfile, DirectoryFileSelection, Effect, EffectKind, ExecutionEnvironment,
+    InvocationRuntimeContext, ResolveInvocationArtifactResult, argument_structure, bind_invocation,
+    mark_configuration_pending, project_invocation, root_option_ownership, select_invocation,
 };
 use caushell_types::PathNamespaceEffect;
 
@@ -13,6 +13,10 @@ use super::{
 use crate::passes::resolve_tool_configuration::runtime_token;
 
 pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntry) {
+    if profile.primary_name() == "gofmt" {
+        resolve_formatting(profile, entry);
+        return;
+    }
     let index = program_command_index(entry);
     let command = &entry.parsed_scope.commands[index];
     let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
@@ -144,6 +148,38 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
                 );
             }
         }
+    }
+}
+
+fn resolve_formatting(profile: &CommandProfile, entry: &mut ExpandedFrontierEntry) {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
+        return;
+    };
+    if resolved.bound.form_id.as_str() != "file_arguments" {
+        return;
+    }
+    let invocation = &resolved.materialized_projection.invocation;
+    let Some(options) = root_option_ownership(profile, invocation) else {
+        return;
+    };
+    let Some((index, _)) = options.flags.iter().rev().find(|(_, flag)| {
+        matches!(flag.as_str(), "-w" | "--w")
+    }) else {
+        return;
+    };
+    let argument = argument_structure(&invocation.args[*index]);
+    match argument.exact_value().map(|word| word.split_once('=').map(|(_, v)| v)) {
+        Some(None | Some("1" | "t" | "T" | "true" | "TRUE" | "True")) => {
+            let mut effect = Effect::new(EffectKind::WritePath).for_slot("inputs");
+            effect.namespace_effect = Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
+            effect.directory_file_selection = Some(DirectoryFileSelection {
+                suffix: ".go".into(),
+                include_hidden: false,
+            });
+            resolved.bound.effects.push(effect);
+        }
+        Some(Some(_)) => {}
+        None => mark_configuration_pending(&mut resolved.bound, "gofmt write option is unresolved"),
     }
 }
 

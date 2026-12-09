@@ -4,6 +4,7 @@ identity: {canonical_name: cucumber}
 trust: {tier: tier_a, source: built_in}
 option_scope: permuted_options
 opaque_on_unresolved: true
+native_configuration: cucumber
 
 argument_files:
   - {prefix: '@', possible_effects: [read_path, write_path]}
@@ -32,13 +33,13 @@ forms:
   - id: information
     selector: &info {kind: has_modifier, modifier: information}
   - id: run_features
-    selector: {kind: all, items: [{kind: not, item: *info}, {kind: has_positional_at, index: 0}]}
+    selector: {kind: not, item: *info}
     remaining_selector: {kind: no_positional_args}
     parameters:
       - name: feature_arguments
         semantic: &plain {kind: plain_value}
         binding: {kind: remaining_positionals}
-        cardinality: required_many
+        cardinality: optional_many
         value_constraints: [{kind: require_match, pattern: '^(?:/[^:]*|[^:@][^:]*)(?::[0-9]+)*$'}]
         structured_projection:
           branches:

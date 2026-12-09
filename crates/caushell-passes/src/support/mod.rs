@@ -38,6 +38,7 @@ mod payload_hard_deny;
 mod pipeline;
 mod redirection;
 pub(crate) mod resource;
+pub(crate) mod ruby_shell_words;
 mod runtime_variable_overlay;
 mod source_state;
 mod state_capture;

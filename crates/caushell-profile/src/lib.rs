@@ -97,6 +97,7 @@ pub use structured_parameters::{
 mod types;
 pub use raw::RawDispatchOverride;
 pub use types::DispatchOverride;
+pub use types::DirectoryFileSelection;
 pub use types::{
     FirstArgumentDisable, ImplicitConfigFile, ImplicitConfigSource, ProtectedAccountDefaults,
 };

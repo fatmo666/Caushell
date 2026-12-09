@@ -1,19 +1,23 @@
 use std::path::{Path, PathBuf};
 
 use caushell_profile::{
-    ExecutionEnvironment, ProfileRegistry, ResolveInvocationArtifactResult, RubocopCacheSettings,
-    parse_rubocop_cache_settings,
+    CommandProfile, ExecutionEnvironment, InvocationRuntimeContext, ProfileRegistry,
+    ResolveInvocationArtifactResult, RubocopCacheSettings, bind_invocation, mark_configuration_pending,
+    parse_rubocop_cache_settings, project_invocation, select_invocation,
 };
 use caushell_runner::{EffectiveCwd, RunnerContext, SessionView};
-use caushell_types::CheckRequest;
+use caushell_types::{CheckRequest, FilesystemEntry, PathNamespaceEffect};
 
 use super::{
     ExpandedFrontierEntry, NamespaceResolver, ProgramSourceContext, StaticFileContent,
     append_write_path, decoded_task_arguments, existing_path, program_command_index,
     program_scope_bindings, source_scope_observations, source_visible_file_content,
 };
+use crate::passes::resolve_tool_configuration::runtime_token;
+use crate::support::ruby_shell_words::ruby_shell_words;
 
 pub(super) fn resolve(
+    profile: &CommandProfile,
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
@@ -21,6 +25,7 @@ pub(super) fn resolve(
     context: &ProgramSourceContext,
     ctx: &RunnerContext,
 ) {
+    resolve_options(profile, registry, session, request, entry, context, ctx);
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
         return;
     };
@@ -117,7 +122,89 @@ pub(super) fn resolve(
         } else {
             format!("{}/rubocop_cache", root.trim_end_matches('/'))
         };
-        append_write_path(&mut resolved.bound, Some(cache), None);
+        append_write_path(&mut resolved.bound, Some(cache), Some(PathNamespaceEffect::DirectoryTreeWrite));
+    }
+}
+
+fn resolve_options(
+    profile: &CommandProfile,
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    ctx: &RunnerContext,
+) {
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let command = &parsed.commands[index];
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
+    let observations = source_scope_observations(
+        registry, request, parsed, index, program_scope_bindings(entry),
+    );
+    let (_, cwds) = crate::passes::compute_effective_cwd::source_scope_execution_cwds(
+        parsed, request, &context.entry_cwd, &observations,
+    );
+    let defaults = (|| {
+        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+            return None;
+        };
+        let view = ctx.filesystem_view();
+        let mut namespace = NamespaceResolver::new(view.clone());
+        let path = Path::new(cwd).join(".rubocop");
+        let path = path.to_str()?;
+        let content = if index == 0 && context.source_scopes.is_empty() {
+            StaticFileContent::Unobserved
+        } else {
+            source_visible_file_content(
+                registry, session, request, parsed, index, path,
+                &observations, &cwds, &context.source_scopes, Some(StaticFileContent::Unobserved),
+            )
+        };
+        let mut words = match content {
+            StaticFileContent::Known(text) => ruby_shell_words(&text).ok()?,
+            StaticFileContent::Unobserved => match existing_path(&mut namespace, path).ok()? {
+                Some(file) if view.entry(&file) != FilesystemEntry::Directory => {
+                    let limit = caushell_runner::MAX_FILE_CONTENT_BYTES;
+                    let read = view.read_file(&file, limit);
+                    ruby_shell_words(std::str::from_utf8(read.complete_bytes(&file, limit)?).ok()?).ok()?
+                }
+                _ => Vec::new(),
+            },
+            StaticFileContent::Unknown => return None,
+        };
+        if let Some(options) = environment.scalar("RUBOCOP_OPTS").ok()? {
+            words.extend(ruby_shell_words(options).ok()?);
+        }
+        Some(words)
+    })();
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
+        return;
+    };
+    let Some(words) = defaults else {
+        mark_configuration_pending(&mut resolved.bound, "RuboCop default arguments are unresolved");
+        return;
+    };
+    if words.is_empty() {
+        return;
+    }
+    let mut input = command.clone();
+    input.tokens = words.iter().map(|word| runtime_token(word, &command.span)).collect();
+    let defaults = project_invocation(&input, InvocationRuntimeContext::default());
+    let mut combined = resolved.materialized_projection.invocation.clone();
+    combined.args.splice(0..0, defaults.args);
+    match select_invocation(profile, &combined) {
+        Ok(selection) => {
+            let mut bound = bind_invocation(profile, &combined, &selection);
+            bound.retain_native_lookup_from(&resolved.bound);
+            if resolved.bound.operation_semantics_unresolved {
+                bound.operation_semantics_unresolved = true;
+                bound.residuals.extend(std::mem::take(&mut resolved.bound.residuals));
+            }
+            resolved.bound = bound;
+            resolved.materialized_projection.invocation = combined;
+        }
+        Err(error) => mark_configuration_pending(&mut resolved.bound, error.to_string()),
     }
 }
 

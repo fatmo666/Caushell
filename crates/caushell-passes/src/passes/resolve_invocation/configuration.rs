@@ -1,13 +1,15 @@
 mod go;
+mod javac;
 mod rubocop;
 
 use std::path::Path;
 
 use caushell_profile::{
-    CommandProfile, ConfiguredPathMissing, ConfiguredPathTarget, Effect, EffectKind, EffectTarget,
-    EnvironmentValueRef, ExecutionEnvironment, NativeConfigurationSyntax, PathPurpose,
+    ArgumentBindingSource, BoundParameter, BoundValue, CommandProfile, ConfiguredPathMissing,
+    ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef, ExecutionEnvironment,
+    NativeConfigurationSyntax, PathPurpose, PathRole, PathSemantic,
     ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
-    ResolveInvocationArtifactResult, SessionValue,
+    ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
 };
 use caushell_runner::{
     EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
@@ -25,6 +27,7 @@ use crate::passes::configuration_policy::observe_stock_initialization;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{expand_home_path_spelling, join_shell_path, normalize_shell_path};
 use crate::support::StaticFileContent;
+use crate::support::ruby_shell_words::ruby_shell_words;
 
 /// Dispatch the native loader declared by the selected Profile.
 pub(super) fn resolve_native_configuration(
@@ -47,11 +50,16 @@ pub(super) fn resolve_native_configuration(
             super::git::refresh(registry, session, request, entry, context, records, ctx);
         }
         Some(syntax @ (NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake)) => {
-            resolve_workspace_project_file(syntax, registry, session, request, entry, context, ctx);
+            resolve_workspace_project_file(
+                syntax, profile, registry, session, request, entry, context, ctx,
+            );
         }
         Some(NativeConfigurationSyntax::Go) => go::resolve(profile, entry),
+        Some(NativeConfigurationSyntax::Javac) => {
+            javac::resolve(profile, registry, session, request, entry, context, ctx);
+        }
         Some(NativeConfigurationSyntax::Rubocop) => {
-            rubocop::resolve(registry, session, request, entry, context, ctx);
+            rubocop::resolve(profile, registry, session, request, entry, context, ctx);
         }
         Some(NativeConfigurationSyntax::Maven) => {
             resolve_maven_launcher_configuration(registry, session, request, entry, context, ctx);
@@ -59,11 +67,33 @@ pub(super) fn resolve_native_configuration(
         Some(NativeConfigurationSyntax::CTest) => {
             resolve_ctest_configuration(registry, session, request, entry, context, ctx);
         }
+        Some(NativeConfigurationSyntax::Cucumber) => resolve_cucumber_default(entry),
         _ => {}
     }
     if !profile.implicit_config_files.is_empty() {
         resolve_stock_initialization(profile, entry, ctx);
     }
+}
+
+fn resolve_cucumber_default(entry: &mut ExpandedFrontierEntry) {
+    let index = program_command_index(entry);
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
+        return;
+    };
+    let bound = &mut resolved.bound;
+    if bound.form_id.as_str() != "run_features"
+        || bound.operation_semantics_unresolved
+        || !decoded_task_arguments(bound, "feature_arguments").is_some_and(|args| args.is_empty())
+    {
+        return;
+    }
+    let path = SemanticType::Path(PathSemantic {
+        role: PathRole::Read,
+        purpose: Some(PathPurpose::InProcessCode),
+    });
+    let span = entry.parsed_scope.commands[index].span.clone();
+    let value = BoundValue::argument("features", true, span, ArgumentBindingSource::RemainingArg);
+    bound.bound_parameters.push(BoundParameter::new(SlotName::new("feature_paths"), path).with_value(value));
 }
 
 fn resolve_maven_launcher_configuration(
@@ -93,6 +123,11 @@ fn resolve_maven_launcher_configuration(
         &observations,
     );
     let pending = (|| {
+        if !environment.scalar("MAVEN_OPTS").is_ok_and(|value| {
+            value.is_none_or(|text| jvm_memory_options(text, [' ', '\t']))
+        }) {
+            return Some("Maven JVM arguments may supply unbound options");
+        }
         let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
             return Some("Maven launcher working directory is unknown");
         };
@@ -138,7 +173,14 @@ fn resolve_maven_launcher_configuration(
                             view.read_file(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES);
                         if read
                             .complete_bytes(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES)
-                            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace))
+                            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                            .is_some_and(|text| {
+                                if name == "jvm.config" {
+                                    jvm_memory_options(text, [' ', '\t', '\n', '\r'])
+                                } else {
+                                    text.trim().is_empty()
+                                }
+                            })
                         {
                             continue;
                         }
@@ -163,6 +205,20 @@ fn resolve_maven_launcher_configuration(
     {
         caushell_profile::mark_configuration_pending(&mut resolved.bound, reason);
     }
+}
+
+fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
+    text.split(separators.as_slice()).filter(|word| !word.is_empty()).all(|word| {
+        ["-Xms", "-Xmx", "-Xmn", "-Xss"]
+            .iter()
+            .find_map(|prefix| word.strip_prefix(prefix))
+            .is_some_and(|size| {
+                let digits = size.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
+                size.len() - digits.len() <= 1
+                    && !digits.is_empty()
+                    && digits.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    })
 }
 
 fn resolve_ctest_configuration(
@@ -230,7 +286,14 @@ fn resolve_ctest_configuration(
             }
             match existing_path(&mut namespace, path) {
                 Ok(None) => continue,
-                Ok(Some(_)) | Err(()) => return false,
+                Ok(Some(resolved)) => {
+                    let read = view.read_file(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES);
+                    return read
+                        .complete_bytes(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .is_some_and(ctest_metadata_only);
+                }
+                Err(()) => return false,
             }
         }
         true
@@ -243,8 +306,19 @@ fn resolve_ctest_configuration(
     }
 }
 
+fn ctest_metadata_only(text: &str) -> bool {
+    text.lines().all(|line| {
+        let line = line.trim_ascii();
+        !line.ends_with('\\')
+            && (line.is_empty()
+                || line.starts_with('#')
+                || line.split_once(':').is_some_and(|(name, _)| matches!(name, "Site" | "BuildName")))
+    })
+}
+
 fn resolve_workspace_project_file(
     syntax: NativeConfigurationSyntax,
+    profile: &CommandProfile,
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
@@ -286,10 +360,20 @@ fn resolve_workspace_project_file(
             _ => return,
         }
     } else {
-        if !environment
-            .scalar("RAKEOPT")
-            .is_ok_and(|value| value.is_none_or(str::is_empty))
-        {
+        let display_flags = profile.modifiers.iter()
+            .find(|modifier| modifier.id.as_str() == "task_display")
+            .map(|modifier| modifier.matcher.flag_names());
+        if !environment.scalar("RAKEOPT").is_ok_and(|value| {
+            value.is_none_or(|text| {
+                ruby_shell_words(text).is_ok_and(|words| {
+                    words.iter().all(|word| {
+                        display_flags.as_ref().is_some_and(|flags| {
+                            flags.iter().any(|flag| flag.as_str() == word)
+                        })
+                    })
+                })
+            })
+        }) {
             return;
         }
         None

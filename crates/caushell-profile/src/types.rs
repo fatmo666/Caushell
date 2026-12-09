@@ -113,6 +113,7 @@ impl OptionEnvironment {
 pub enum OptionEnvironmentSyntax {
     GnuTar,
     Bzip2,
+    Javac,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -1613,6 +1614,12 @@ pub struct HostRiskEffectMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryFileSelection {
+    pub suffix: String,
+    pub include_hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effect {
     pub resource_namespace: Option<ResourceNamespaceTransfer>,
     pub resource_unless_modifiers: Vec<String>,
@@ -1629,6 +1636,7 @@ pub struct Effect {
     pub target: EffectTarget,
     pub path_access: Option<PathAccessKind>,
     pub namespace_effect: Option<caushell_types::PathNamespaceEffect>,
+    pub directory_file_selection: Option<DirectoryFileSelection>,
     /// Opt-in root-inclusive traversal domain, distinct from a single entry.
     pub path_scope: Option<PathScope>,
     pub interactive_escape_surface: Option<InteractiveEscapeSurface>,
@@ -1655,6 +1663,7 @@ impl Effect {
             target: EffectTarget::None,
             path_access: None,
             namespace_effect: None,
+            directory_file_selection: None,
             path_scope: None,
             interactive_escape_surface: None,
             catastrophic: CatastrophicEffectMetadata::default(),
@@ -2602,7 +2611,9 @@ pub enum NativeConfigurationSyntax {
     Rake,
     Maven,
     Go,
+    Javac,
     Rubocop,
+    Cucumber,
     #[serde(rename = "ctest")]
     CTest,
 }
