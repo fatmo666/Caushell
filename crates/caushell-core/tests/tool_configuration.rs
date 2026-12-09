@@ -351,9 +351,9 @@ fn native_project_tools_use_known_content_from_a_preceding_command() {
         ] {
             state = state.with_environment_observation(name, ShellEnvironmentValue::Absent);
         }
-        let query = |input: &str| {
+        let query = |input: &str, separator: &str| {
             ShellQueryCore::new().check(CheckRequest {
-                command: format!("{input} >{config}; {invocation}"),
+                command: format!("{input} >{config}{separator} {invocation}"),
                 session_id: SessionId::new(directory),
                 sequence_no: CommandSequenceNo(1),
                 shell_kind: ShellKind::Bash,
@@ -367,20 +367,20 @@ fn native_project_tools_use_known_content_from_a_preceding_command() {
                 },
             })
         };
-        let known = query(&format!("printf '%s\\n' '{content}'"));
-        let unknown = query("cat input.txt");
-        assert_eq!(
-            known.decision,
-            Decision::Allow,
-            "{invocation}: {:?}",
-            known.reasons
-        );
-        assert_eq!(
-            unknown.decision,
-            Decision::NeedApproval,
-            "{invocation}: {:?}",
-            unknown.reasons,
-        );
+        let known = format!("printf '%s\\n' '{content}'");
+        for (input, separator, expected) in [
+            (known.as_str(), ";", Decision::Allow),
+            (known.as_str(), " &&", Decision::Allow),
+            (known.as_str(), " ||", Decision::NeedApproval),
+            ("cat input.txt", " &&", Decision::NeedApproval),
+        ] {
+            let result = query(input, separator);
+            assert_eq!(
+                result.decision, expected,
+                "{input} >{config}{separator} {invocation}: {:?}",
+                result.reasons
+            );
+        }
     }
     fs::remove_dir_all(root).unwrap();
 }

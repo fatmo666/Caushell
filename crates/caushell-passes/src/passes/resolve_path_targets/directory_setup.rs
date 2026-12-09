@@ -30,7 +30,7 @@ pub(super) fn guarded_by_success(
     ) else {
         return false;
     };
-    has_success_guard(parsed, setup, successor)
+    parsed.success_required_before(setup, successor)
 }
 
 /// Prove a local ordering between occurrences, not between all executions of
@@ -71,21 +71,7 @@ pub(super) fn guarded_in_same_iteration(
             .map(|(index, _)| index)
     };
     enclosing_iteration(setup).is_some_and(|i| enclosing_iteration(successor) == Some(i))
-        && has_success_guard(parsed, setup, successor)
-}
-
-fn has_success_guard(
-    parsed: &ParsedCommandArtifact,
-    setup: &CommandFact,
-    successor: &CommandFact,
-) -> bool {
-    parsed.status_conditions.iter().any(|condition| {
-        condition.success
-            && condition.shell_scope_span.is_none()
-            && condition.command_span == setup.span
-            && setup.span.end_byte <= successor.span.start_byte
-            && contains(&condition.guarded_region, &successor.span)
-    })
+        && parsed.success_required_before(setup, successor)
 }
 
 fn contains(outer: &SourceSpan, inner: &SourceSpan) -> bool {

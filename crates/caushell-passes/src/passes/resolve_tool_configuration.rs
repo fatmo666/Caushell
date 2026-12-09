@@ -12,7 +12,7 @@ use caushell_profile::{
     ResolveInvocationArtifactResult, argument_structure, mark_configuration_pending,
     parse_configuration, resolve_invocation_artifact_with_bindings, root_option_ownership,
 };
-use caushell_query::QuerySession;
+use caushell_query::{IoTarget, IoTargetQuery, QuerySession};
 use caushell_runner::{
     EffectiveCwd, FileContentRead, FilesystemView, MAX_FILE_CONTENT_BYTES, RunnerContext,
     SessionTransformPass, SessionView, content_sha256,
@@ -589,7 +589,18 @@ impl Expansion<'_> {
                 concrete,
             );
         }
-        let content = (self.static_content)(&concrete);
+        let content = if matches!(
+            IoTargetQuery::content_path(
+                &caushell_types::PathResolution::Concrete { path: concrete.clone() },
+                false,
+                &BTreeMap::new(),
+            ),
+            IoTarget::Discard
+        ) {
+            StaticFileContent::Known(String::new())
+        } else {
+            (self.static_content)(&concrete)
+        };
         let read = match content {
             StaticFileContent::Known(content) => FileContentRead::complete(
                 FileContentSource::Graph,
@@ -733,7 +744,7 @@ pub(super) fn known_content(
         ctx.request(),
         record.parsed_scope(),
         record.command_index(),
-        path,
+        &[path],
         &observations,
         &cwds,
         None,

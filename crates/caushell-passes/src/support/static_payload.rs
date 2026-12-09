@@ -90,7 +90,7 @@ pub(crate) fn static_file_content_before_scoped_command(
     request: &caushell_types::CheckRequest,
     parsed: &ParsedCommandArtifact,
     before_command_index: usize,
-    path: &str,
+    paths: &[&str],
     observations: &[(
         caushell_profile::ResolveInvocationArtifactResult,
         SessionBindings,
@@ -102,7 +102,7 @@ pub(crate) fn static_file_content_before_scoped_command(
         return StaticFileContent::Unknown;
     }
     let mut state =
-        initial.unwrap_or_else(|| historical_static_file_content(session, registry, request, path));
+        initial.unwrap_or_else(|| historical_static_file_content(session, registry, request, paths));
     for index in 0..before_command_index {
         let Some((result, bindings)) = observations.get(index) else {
             return StaticFileContent::Unknown;
@@ -111,16 +111,20 @@ pub(crate) fn static_file_content_before_scoped_command(
             caushell_runner::EffectiveCwd::Known(path) => Some(path.as_str()),
             _ => None,
         });
+        let required_success = parsed.commands.get(before_command_index).is_some_and(|consumer| {
+            parsed.success_required_before(&parsed.commands[index], consumer)
+        });
         update_static_file_content(
             session,
             parsed,
             index,
             request.sequence_no,
-            path,
+            paths,
             result,
             bindings,
             cwd,
             request.home.as_deref(),
+            required_success,
             &mut state,
         );
     }
@@ -131,7 +135,7 @@ fn historical_static_file_content(
     session: QuerySession<'_>,
     registry: &caushell_profile::ProfileRegistry,
     request: &caushell_types::CheckRequest,
-    path: &str,
+    paths: &[&str],
 ) -> StaticFileContent {
     let history = ExecutionUnitHistoryQuery::new()
         .before_sequence(request.sequence_no)
@@ -162,11 +166,12 @@ fn historical_static_file_content(
                 &previous,
                 index,
                 unit.root_command_sequence_no(),
-                path,
+                paths,
                 &result,
                 &bindings,
                 cwd,
                 request.home.as_deref(),
+                false,
                 &mut state,
             );
         }
@@ -179,11 +184,12 @@ fn update_static_file_content(
     parsed: &ParsedCommandArtifact,
     command_index: usize,
     sequence: CommandSequenceNo,
-    path: &str,
+    paths: &[&str],
     result: &caushell_profile::ResolveInvocationArtifactResult,
     bindings: &SessionBindings,
     cwd: Option<&str>,
     home: Option<&str>,
+    required_success: bool,
     state: &mut StaticFileContent,
 ) {
     use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
@@ -230,10 +236,12 @@ fn update_static_file_content(
         .any(|t| {
             (t.cwd_dependent && cwd.is_none())
                 || t.resolution.concrete_path().is_none_or(|target| {
-                    target == path
-                        || path
-                            .strip_prefix(target)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    paths.iter().any(|path| {
+                        target == *path
+                            || path
+                                .strip_prefix(target)
+                                .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
                 })
         })
     {
@@ -268,7 +276,7 @@ fn update_static_file_content(
             *state = StaticFileContent::Unknown;
             return;
         }
-        if target.as_deref() == Some(path) {
+        if target.as_deref().is_some_and(|target| paths.contains(&target)) {
             matching.push(*redirection);
         }
     }
@@ -284,9 +292,10 @@ fn update_static_file_content(
         .all(|r| r.operator.as_deref().is_none_or(|op| !op.contains('&')))
         && !opaque
         && !command.in_pipeline
-        && !command.guarded
-        && !command.conditional_execution
-        && command.control_flow_span.is_none()
+        && (required_success
+            || (!command.guarded
+                && !command.conditional_execution
+                && command.control_flow_span.is_none()))
         && command.terminator != Some(caushell_parse::StatementTerminator::Background);
     if !simple {
         *state = StaticFileContent::Unknown;
@@ -736,7 +745,8 @@ fn static_pipeline_input_evidence(
         // ambient stdin, which is not evidence of an empty stream.
         return StaticStreamEvidence::unknown();
     };
-    if remaining_depth == 0 {
+    let upstream = &parsed.commands[upstream_index];
+    if remaining_depth == 0 || upstream.control_flow_span.is_some() || upstream.guarded {
         return StaticStreamEvidence::unknown();
     }
     scoped_stdout_evidence(
@@ -795,13 +805,10 @@ fn scoped_stdout_evidence(
         visible
     };
     let cwd_reliable = cwd_reliable && !scope_has_prior_directory_transition(parsed, command_index);
-    if command.control_flow_span.is_some()
-        || command.guarded
-        || parsed.redirections.iter().any(|redirection| {
-            redirection_parent_command_index(parsed, redirection) == Some(command_index)
-                && !redirection_targets_stdin_payload(redirection)
-        })
-    {
+    if parsed.redirections.iter().any(|redirection| {
+        redirection_parent_command_index(parsed, redirection) == Some(command_index)
+            && !redirection_targets_stdin_payload(redirection)
+    }) {
         return StaticStreamEvidence::unknown();
     }
 

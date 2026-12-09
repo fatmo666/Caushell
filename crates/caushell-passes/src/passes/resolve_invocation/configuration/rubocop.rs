@@ -86,7 +86,7 @@ pub(super) fn resolve(
                         request,
                         parsed,
                         index,
-                        &path,
+                        &[&path],
                         &observations,
                         &cwds,
                         &context.source_scopes,
@@ -157,7 +157,7 @@ fn resolve_options(
             StaticFileContent::Unobserved
         } else {
             source_visible_file_content(
-                registry, session, request, parsed, index, path,
+                registry, session, request, parsed, index, &[path],
                 &observations, &cwds, &context.source_scopes, Some(StaticFileContent::Unobserved),
             )
         };

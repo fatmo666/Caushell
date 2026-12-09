@@ -7,9 +7,10 @@ use std::path::Path;
 use caushell_profile::{
     ArgumentBindingSource, BoundParameter, BoundValue, CommandProfile, ConfiguredPathMissing,
     ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef,
-    ExecutionEnvironment, NativeConfigurationSyntax, PathPurpose, PathRole, PathSemantic,
-    ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
-    ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
+    ExecutionEnvironment, InvocationRuntimeContext, NativeConfigurationSyntax, PathPurpose,
+    PathRole, PathSemantic, ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults,
+    ResidualKind, ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
+    bind_invocation, project_invocation, select_invocation,
 };
 use caushell_runner::{
     EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, FilesystemView,
@@ -25,6 +26,7 @@ use super::{
     program_scope_bindings, source_scope_observations, source_visible_file_content,
 };
 use crate::passes::configuration_policy::observe_stock_initialization;
+use crate::passes::resolve_tool_configuration::runtime_token;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{expand_home_path_spelling, join_shell_path, normalize_shell_path};
 use crate::support::StaticFileContent;
@@ -121,7 +123,7 @@ fn resolve_cucumber_default(entry: &mut ExpandedFrontierEntry) {
 struct ConfigurationFiles<'a> {
     view: &'a dyn FilesystemView,
     namespace: NamespaceResolver,
-    source_content: &'a dyn Fn(&str) -> StaticFileContent,
+    source_content: &'a dyn Fn(&[&str]) -> StaticFileContent,
 }
 
 struct ConfigurationFile {
@@ -137,16 +139,24 @@ impl ConfigurationFiles<'_> {
         };
         let target = value.concrete_path().ok_or(())?;
         let spelling = normalize_shell_path(path);
-        let mut content = (self.source_content)(&spelling);
-        if spelling != target {
-            let resolved_content = (self.source_content)(target);
-            content = match (content, resolved_content) {
-                (StaticFileContent::Unobserved, content)
-                | (content, StaticFileContent::Unobserved) => content,
-                (content, resolved) if content == resolved => content,
+        let content = if spelling == target {
+            (self.source_content)(&[target])
+        } else if Path::new(path)
+            .components()
+            .any(|item| item == std::path::Component::ParentDir)
+            && !matches!(
+                self.namespace.resolve(&spelling, PathTargetAccess::Follow).0,
+                SemanticResolution::Resolved { value } if value.concrete_path() == Some(target)
+            )
+        {
+            // A physical parent lookup can select a different file than lexical normalization.
+            match (self.source_content)(&[&spelling]) {
+                StaticFileContent::Unobserved => (self.source_content)(&[target]),
                 _ => StaticFileContent::Unknown,
-            };
-        }
+            }
+        } else {
+            (self.source_content)(&[&spelling, target])
+        };
         let known = match content {
             StaticFileContent::Known(text) => {
                 let leaf = observations
@@ -225,7 +235,15 @@ fn resolve_project_configuration(
     }
     let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
+    let command = &parsed.commands[index];
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
+    if syntax == NativeConfigurationSyntax::Rake
+        && !environment.scalar("RAKEOPT").is_ok_and(|options| {
+            options.is_none_or(|options| rake_uses_default_file(profile, command, options))
+        })
+    {
+        return;
+    }
     let observations = source_scope_observations(
         registry,
         request,
@@ -239,7 +257,7 @@ fn resolve_project_configuration(
         &context.entry_cwd,
         &observations,
     );
-    let source_content = |path: &str| {
+    let source_content = |paths: &[&str]| {
         if index == 0 && context.source_scopes.is_empty() {
             StaticFileContent::Unobserved
         } else {
@@ -249,7 +267,7 @@ fn resolve_project_configuration(
                 request,
                 parsed,
                 index,
-                path,
+                paths,
                 &observations,
                 &cwds,
                 &context.source_scopes,
@@ -286,7 +304,6 @@ fn resolve_project_configuration(
         NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake => {
             resolve_workspace_project_file(
                 syntax,
-                profile,
                 &environment,
                 request.workspace_root.as_deref(),
                 cwd,
@@ -450,9 +467,29 @@ fn ctest_metadata_only(text: &str) -> bool {
     })
 }
 
+fn rake_uses_default_file(
+    profile: &CommandProfile,
+    command: &caushell_parse::CommandFact,
+    options: &str,
+) -> bool {
+    let Ok(words) = ruby_shell_words(options) else {
+        return false;
+    };
+    let mut command = command.clone();
+    command.tokens = words
+        .iter()
+        .map(|word| runtime_token(word, &command.span))
+        .collect();
+    let invocation = project_invocation(&command, InvocationRuntimeContext::default());
+    let Ok(selection) = select_invocation(profile, &invocation) else {
+        return false;
+    };
+    let bound = bind_invocation(profile, &invocation, &selection);
+    bound.form_id.as_str() == "project_tasks" && !bound.operation_semantics_unresolved
+}
+
 fn resolve_workspace_project_file(
     syntax: NativeConfigurationSyntax,
-    profile: &CommandProfile,
     environment: &ExecutionEnvironment<'_>,
     root: Option<&str>,
     cwd: Option<&str>,
@@ -480,24 +517,6 @@ fn resolve_workspace_project_file(
             _ => return,
         }
     } else {
-        let display_flags = profile
-            .modifiers
-            .iter()
-            .find(|modifier| modifier.id.as_str() == "task_display")
-            .map(|modifier| modifier.matcher.flag_names());
-        if !environment.scalar("RAKEOPT").is_ok_and(|value| {
-            value.is_none_or(|text| {
-                ruby_shell_words(text).is_ok_and(|words| {
-                    words.iter().all(|word| {
-                        display_flags
-                            .as_ref()
-                            .is_some_and(|flags| flags.iter().any(|flag| flag.as_str() == word))
-                    })
-                })
-            })
-        }) {
-            return;
-        }
         None
     };
     let Ok(Some(root)) = existing_path(&mut files.namespace, root) else {

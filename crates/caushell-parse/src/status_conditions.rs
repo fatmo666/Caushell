@@ -45,8 +45,8 @@ fn implied(
     match n.kind() {
         "command" | "test_command" => out.push((span(n), success)),
         "redirected_statement" => {
-            if let Some(n) = c.iter().find(|n| n.kind() == "command") {
-                implied(*n, success, source, depth - 1, out);
+            if c.iter().any(|n| n.kind() == "command") {
+                out.push((span(n), success));
             }
         }
         // Consumers must distinguish an invocation's status from the status

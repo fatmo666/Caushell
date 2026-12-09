@@ -122,7 +122,7 @@ pub(super) fn resolve(
                                 request,
                                 parsed,
                                 index,
-                                service,
+                                &[service],
                                 &observations,
                                 &cwds,
                                 &context.source_scopes,
