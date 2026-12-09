@@ -6,13 +6,14 @@ use std::path::Path;
 
 use caushell_profile::{
     ArgumentBindingSource, BoundParameter, BoundValue, CommandProfile, ConfiguredPathMissing,
-    ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef, ExecutionEnvironment,
-    NativeConfigurationSyntax, PathPurpose, PathRole, PathSemantic,
+    ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef,
+    ExecutionEnvironment, NativeConfigurationSyntax, PathPurpose, PathRole, PathSemantic,
     ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
     ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
 };
 use caushell_runner::{
-    EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
+    EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, FilesystemView,
+    RunnerContext, SessionView,
 };
 use caushell_types::{
     CheckRequest, Evidence, EvidenceKind, FilesystemEntry, PathTargetAccess, RuleId,
@@ -49,8 +50,13 @@ pub(super) fn resolve_native_configuration(
         Some(NativeConfigurationSyntax::Git) => {
             super::git::refresh(registry, session, request, entry, context, records, ctx);
         }
-        Some(syntax @ (NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake)) => {
-            resolve_workspace_project_file(
+        Some(
+            syntax @ (NativeConfigurationSyntax::Bundler
+            | NativeConfigurationSyntax::Rake
+            | NativeConfigurationSyntax::Maven
+            | NativeConfigurationSyntax::CTest),
+        ) => {
+            resolve_project_configuration(
                 syntax, profile, registry, session, request, entry, context, ctx,
             );
         }
@@ -60,14 +66,6 @@ pub(super) fn resolve_native_configuration(
         }
         Some(NativeConfigurationSyntax::Rubocop) => {
             rubocop::resolve(profile, registry, session, request, entry, context, ctx);
-        }
-        Some(NativeConfigurationSyntax::Maven) => {
-            resolve_maven_launcher_configuration(
-                profile, registry, session, request, entry, context, ctx,
-            );
-        }
-        Some(NativeConfigurationSyntax::CTest) => {
-            resolve_ctest_configuration(registry, session, request, entry, context, ctx);
         }
         Some(NativeConfigurationSyntax::Cucumber) => resolve_cucumber_default(entry),
         _ => {}
@@ -120,7 +118,91 @@ fn resolve_cucumber_default(entry: &mut ExpandedFrontierEntry) {
     bound.bound_parameters.push(BoundParameter::new(SlotName::new("feature_paths"), path).with_value(value));
 }
 
-fn resolve_maven_launcher_configuration(
+struct ConfigurationFiles<'a> {
+    view: &'a dyn FilesystemView,
+    namespace: NamespaceResolver,
+    source_content: &'a dyn Fn(&str) -> StaticFileContent,
+}
+
+struct ConfigurationFile {
+    target: String,
+    known: Option<String>,
+}
+
+impl ConfigurationFiles<'_> {
+    fn find(&mut self, path: &str) -> Result<Option<ConfigurationFile>, ()> {
+        let (resolution, observations) = self.namespace.resolve(path, PathTargetAccess::Follow);
+        let SemanticResolution::Resolved { value } = resolution else {
+            return Err(());
+        };
+        let target = value.concrete_path().ok_or(())?;
+        let spelling = normalize_shell_path(path);
+        let mut content = (self.source_content)(&spelling);
+        if spelling != target {
+            let resolved_content = (self.source_content)(target);
+            content = match (content, resolved_content) {
+                (StaticFileContent::Unobserved, content)
+                | (content, StaticFileContent::Unobserved) => content,
+                (content, resolved) if content == resolved => content,
+                _ => StaticFileContent::Unknown,
+            };
+        }
+        let known = match content {
+            StaticFileContent::Known(text) => {
+                let leaf = observations
+                    .iter()
+                    .find(|observation| observation.path == target);
+                let regular_or_created = leaf.is_some_and(|observation| match observation.entry {
+                    FilesystemEntry::Missing => true,
+                    FilesystemEntry::File => self.view.is_regular_file(target),
+                    _ => false,
+                });
+                if !regular_or_created
+                    || observations.iter().any(|observation| {
+                        observation.path != target && observation.entry == FilesystemEntry::Missing
+                    })
+                {
+                    return Err(());
+                }
+                Some(text)
+            }
+            StaticFileContent::Unknown => return Err(()),
+            StaticFileContent::Unobserved => {
+                if observations
+                    .iter()
+                    .any(|item| item.entry == FilesystemEntry::Missing)
+                {
+                    return Ok(None);
+                }
+                None
+            }
+        };
+        Ok(Some(ConfigurationFile {
+            target: target.to_owned(),
+            known,
+        }))
+    }
+}
+
+impl ConfigurationFile {
+    fn is_regular(&self, view: &dyn FilesystemView) -> bool {
+        self.known.is_some() || view.is_regular_file(&self.target)
+    }
+
+    fn matches_text(&self, view: &dyn FilesystemView, check: impl FnOnce(&str) -> bool) -> bool {
+        let cap = caushell_runner::MAX_FILE_CONTENT_BYTES;
+        if let Some(text) = &self.known {
+            return text.len() <= cap && check(text);
+        }
+        let read = view.read_file(&self.target, cap);
+        read.complete_bytes(&self.target, cap)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .is_some_and(check)
+    }
+}
+
+fn resolve_project_configuration(
+    syntax: NativeConfigurationSyntax,
     profile: &CommandProfile,
     registry: &ProfileRegistry,
     session: SessionView<'_>,
@@ -129,11 +211,21 @@ fn resolve_maven_launcher_configuration(
     context: &ProgramSourceContext,
     ctx: &RunnerContext,
 ) {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+        return;
+    };
+    let form = resolved.bound.form_id.as_str();
+    if matches!(
+        (syntax, form),
+        (NativeConfigurationSyntax::CTest, "information")
+    ) || (syntax == NativeConfigurationSyntax::Bundler && form != "exec_child")
+        || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
+    {
+        return;
+    }
     let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
     let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
-    let view = ctx.filesystem_view();
-    let mut namespace = NamespaceResolver::new(view.clone());
     let observations = source_scope_observations(
         registry,
         request,
@@ -147,18 +239,85 @@ fn resolve_maven_launcher_configuration(
         &context.entry_cwd,
         &observations,
     );
+    let source_content = |path: &str| {
+        if index == 0 && context.source_scopes.is_empty() {
+            StaticFileContent::Unobserved
+        } else {
+            source_visible_file_content(
+                registry,
+                session,
+                request,
+                parsed,
+                index,
+                path,
+                &observations,
+                &cwds,
+                &context.source_scopes,
+                Some(StaticFileContent::Unobserved),
+            )
+        }
+    };
+    let view = ctx.filesystem_view();
+    let mut files = ConfigurationFiles {
+        namespace: NamespaceResolver::new(view.clone()),
+        view: view.as_ref(),
+        source_content: &source_content,
+    };
+    let cwd = match cwds.get(index) {
+        Some(EffectiveCwd::Known(cwd)) => Some(cwd.as_str()),
+        _ => None,
+    };
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
+        return;
+    };
+    match syntax {
+        NativeConfigurationSyntax::Maven => {
+            resolve_maven_launcher_configuration(
+                profile,
+                &environment,
+                cwd,
+                &mut files,
+                &mut resolved.bound,
+            );
+        }
+        NativeConfigurationSyntax::CTest => {
+            resolve_ctest_configuration(cwd, &mut files, &mut resolved.bound);
+        }
+        NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake => {
+            resolve_workspace_project_file(
+                syntax,
+                profile,
+                &environment,
+                request.workspace_root.as_deref(),
+                cwd,
+                &mut files,
+                &mut resolved.bound,
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn resolve_maven_launcher_configuration(
+    profile: &CommandProfile,
+    environment: &ExecutionEnvironment<'_>,
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut caushell_profile::BoundInvocation,
+) {
     let pending = (|| {
         if !environment.scalar("MAVEN_ARGS").is_ok_and(|value| {
             value.is_none_or(|text| maven_switches(profile, text.split([' ', '\t', '\n'])))
         }) {
             return Some("Maven launcher arguments may supply unbound options");
         }
-        if !environment.scalar("MAVEN_OPTS").is_ok_and(|value| {
-            value.is_none_or(|text| jvm_memory_options(text, [' ', '\t']))
-        }) {
+        if !environment
+            .scalar("MAVEN_OPTS")
+            .is_ok_and(|value| value.is_none_or(|text| jvm_memory_options(text, [' ', '\t'])))
+        {
             return Some("Maven JVM arguments may supply unbound options");
         }
-        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+        let Some(cwd) = cwd else {
             return Some("Maven launcher working directory is unknown");
         };
         let basedir = match environment.scalar("MAVEN_BASEDIR") {
@@ -177,68 +336,43 @@ fn resolve_maven_launcher_configuration(
                 let Some(path) = file.to_str() else {
                     return Some("Maven launcher configuration path is unknown");
                 };
-                if (index != 0 || !context.source_scopes.is_empty())
-                    && !matches!(
-                        source_visible_file_content(
-                            registry,
-                            session,
-                            request,
-                            parsed,
-                            index,
-                            path,
-                            &observations,
-                            &cwds,
-                            &context.source_scopes,
-                            Some(StaticFileContent::Unobserved),
-                        ),
-                        StaticFileContent::Unobserved
-                    )
-                {
-                    return Some("Maven launcher configuration may supply unbound options");
-                }
-                match existing_path(&mut namespace, path) {
+                match files.find(path) {
                     Ok(None) => continue,
-                    Ok(Some(resolved)) => {
-                        let read =
-                            view.read_file(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES);
-                        if read
-                            .complete_bytes(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES)
-                            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                            .is_some_and(|text| {
-                                if name == "jvm.config" {
-                                    jvm_memory_options(text, [' ', '\t', '\n', '\r'])
-                                } else {
-                                    maven_switches(
-                                        profile,
-                                        text.lines()
-                                            .filter(|line| !line.starts_with('#'))
-                                            .flat_map(|line| line.split([' ', '\t'])),
-                                    )
-                                }
-                            })
-                        {
-                            continue;
-                        }
+                    Ok(Some(file))
+                        if file.matches_text(files.view, |text| {
+                            if name == "jvm.config" {
+                                jvm_memory_options(text, [' ', '\t', '\n', '\r'])
+                            } else {
+                                maven_switches(
+                                    profile,
+                                    text.lines()
+                                        .filter(|line| !line.starts_with('#'))
+                                        .flat_map(|line| line.split([' ', '\t'])),
+                                )
+                            }
+                        }) =>
+                    {
+                        continue;
                     }
-                    Err(()) => {}
+                    _ => {}
                 }
                 return Some("Maven launcher configuration may supply unbound options");
             }
             let Some(path) = directory.to_str() else {
                 return Some("Maven launcher configuration path is unknown");
             };
-            match existing_path(&mut namespace, path) {
-                Ok(Some(concrete)) if view.entry(&concrete) == FilesystemEntry::Directory => break,
+            match existing_path(&mut files.namespace, path) {
+                Ok(Some(concrete)) if files.view.entry(&concrete) == FilesystemEntry::Directory => {
+                    break;
+                }
                 Ok(_) => {}
                 Err(()) => return Some("Maven launcher configuration directory is unresolved"),
             }
         }
         None
     })();
-    if let Some(reason) = pending
-        && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
-    {
-        caushell_profile::mark_configuration_pending(&mut resolved.bound, reason);
+    if let Some(reason) = pending {
+        caushell_profile::mark_configuration_pending(bound, reason);
     }
 }
 
@@ -273,41 +407,15 @@ fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool
 }
 
 fn resolve_ctest_configuration(
-    registry: &ProfileRegistry,
-    session: SessionView<'_>,
-    request: &CheckRequest,
-    entry: &mut ExpandedFrontierEntry,
-    context: &ProgramSourceContext,
-    ctx: &RunnerContext,
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut caushell_profile::BoundInvocation,
 ) {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
-        return;
-    };
-    if resolved.bound.form_id.as_str() == "information" {
-        return;
-    }
-    let index = program_command_index(entry);
-    let parsed = &entry.parsed_scope;
-    let observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        index,
-        program_scope_bindings(entry),
-    );
-    let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
-        parsed,
-        request,
-        &context.entry_cwd,
-        &observations,
-    );
-    let view = ctx.filesystem_view();
-    let mut namespace = NamespaceResolver::new(view.clone());
     let checked = (|| {
-        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+        let Some(cwd) = cwd else {
             return false;
         };
-        let Some(arguments) = decoded_task_arguments(&resolved.bound, "test_tree") else {
+        let Some(arguments) = decoded_task_arguments(bound, "test_tree") else {
             return false;
         };
         let directory = Path::new(cwd).join(arguments.last().map_or(".", String::as_str));
@@ -316,42 +424,17 @@ fn resolve_ctest_configuration(
             let Some(path) = file.to_str() else {
                 return false;
             };
-            if (index != 0 || !context.source_scopes.is_empty())
-                && !matches!(
-                    source_visible_file_content(
-                        registry,
-                        session,
-                        request,
-                        parsed,
-                        index,
-                        path,
-                        &observations,
-                        &cwds,
-                        &context.source_scopes,
-                        Some(StaticFileContent::Unobserved),
-                    ),
-                    StaticFileContent::Unobserved
-                )
-            {
-                return false;
-            }
-            match existing_path(&mut namespace, path) {
+            match files.find(path) {
                 Ok(None) => continue,
-                Ok(Some(resolved)) => {
-                    let read = view.read_file(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES);
-                    return read
-                        .complete_bytes(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES)
-                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                        .is_some_and(ctest_metadata_only);
-                }
+                Ok(Some(file)) => return file.matches_text(files.view, ctest_metadata_only),
                 Err(()) => return false,
             }
         }
         true
     })();
-    if !checked && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+    if !checked {
         caushell_profile::mark_configuration_pending(
-            &mut resolved.bound,
+            bound,
             "CTest configuration may override the build directory or report paths",
         );
     }
@@ -370,38 +453,24 @@ fn ctest_metadata_only(text: &str) -> bool {
 fn resolve_workspace_project_file(
     syntax: NativeConfigurationSyntax,
     profile: &CommandProfile,
-    registry: &ProfileRegistry,
-    session: SessionView<'_>,
-    request: &CheckRequest,
-    entry: &mut ExpandedFrontierEntry,
-    context: &ProgramSourceContext,
-    ctx: &RunnerContext,
+    environment: &ExecutionEnvironment<'_>,
+    root: Option<&str>,
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut caushell_profile::BoundInvocation,
 ) {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
-        return;
-    };
     let bundle = syntax == NativeConfigurationSyntax::Bundler;
-    let (form, names): (&str, &[&str]) = if bundle {
-        ("exec_child", &["gems.rb", "Gemfile"])
+    let names: &[&str] = if bundle {
+        &["gems.rb", "Gemfile"]
     } else {
-        (
-            "project_tasks",
-            &["rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"],
-        )
+        &["rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"]
     };
-    if resolved.bound.form_id.as_str() != form {
-        return;
-    }
-    let Some(root) = request.workspace_root.as_deref() else {
+    let Some(root) = root else {
         return;
     };
-    let index = program_command_index(entry);
-    let parsed = &entry.parsed_scope;
-    let command = &parsed.commands[index];
-    let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
     let arguments;
     let explicit = if bundle {
-        let Some(values) = decoded_task_arguments(&resolved.bound, "gemfile_argument") else {
+        let Some(values) = decoded_task_arguments(bound, "gemfile_argument") else {
             return;
         };
         arguments = values;
@@ -411,16 +480,18 @@ fn resolve_workspace_project_file(
             _ => return,
         }
     } else {
-        let display_flags = profile.modifiers.iter()
+        let display_flags = profile
+            .modifiers
+            .iter()
             .find(|modifier| modifier.id.as_str() == "task_display")
             .map(|modifier| modifier.matcher.flag_names());
         if !environment.scalar("RAKEOPT").is_ok_and(|value| {
             value.is_none_or(|text| {
                 ruby_shell_words(text).is_ok_and(|words| {
                     words.iter().all(|word| {
-                        display_flags.as_ref().is_some_and(|flags| {
-                            flags.iter().any(|flag| flag.as_str() == word)
-                        })
+                        display_flags
+                            .as_ref()
+                            .is_some_and(|flags| flags.iter().any(|flag| flag.as_str() == word))
                     })
                 })
             })
@@ -429,31 +500,16 @@ fn resolve_workspace_project_file(
         }
         None
     };
-    let view = ctx.filesystem_view();
-    let mut namespace = NamespaceResolver::new(view.clone());
-    let Ok(Some(root)) = existing_path(&mut namespace, root) else {
+    let Ok(Some(root)) = existing_path(&mut files.namespace, root) else {
         return;
     };
     let path = if let Some(path) = explicit.filter(|path| path.starts_with('/')) {
         normalize_shell_path(path)
     } else {
-        let observations = source_scope_observations(
-            registry,
-            request,
-            parsed,
-            index,
-            program_scope_bindings(entry),
-        );
-        let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
-            parsed,
-            request,
-            &context.entry_cwd,
-            &observations,
-        );
-        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+        let Some(cwd) = cwd else {
             return;
         };
-        let Ok(Some(cwd)) = existing_path(&mut namespace, cwd) else {
+        let Ok(Some(cwd)) = existing_path(&mut files.namespace, cwd) else {
             return;
         };
         if let Some(path) = explicit {
@@ -487,33 +543,14 @@ fn resolve_workspace_project_file(
                 let Some(spelling) = candidate.to_str() else {
                     return;
                 };
-                if (index != 0 || !context.source_scopes.is_empty())
-                    && !matches!(
-                        source_visible_file_content(
-                            registry,
-                            session,
-                            request,
-                            parsed,
-                            index,
-                            spelling,
-                            &observations,
-                            &cwds,
-                            &context.source_scopes,
-                            Some(StaticFileContent::Unobserved),
-                        ),
-                        StaticFileContent::Unobserved
-                    )
-                {
-                    return;
-                }
-                let target = match existing_path(&mut namespace, spelling) {
-                    Ok(Some(target)) => target,
+                match files.find(spelling) {
+                    Ok(Some(file)) if file.is_regular(files.view) => {
+                        selected = Some(spelling.to_owned());
+                        break;
+                    }
                     Ok(None) => continue,
                     Err(()) => return,
-                };
-                if view.is_regular_file(&target) {
-                    selected = Some(spelling.to_owned());
-                    break;
+                    Ok(Some(_)) => {}
                 }
                 if !bundle {
                     return;
@@ -543,14 +580,12 @@ fn resolve_workspace_project_file(
         }
         _ => Some(format!("{path}.lock")),
     });
-    let in_workspace = existing_path(&mut namespace, &path)
+    let in_workspace = existing_path(&mut files.namespace, &path)
         .ok()
         .flatten()
+        .or_else(|| files.find(&path).ok().flatten().map(|file| file.target))
         .is_some_and(|target| Path::new(&target).starts_with(&root));
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
-        return;
-    };
-    resolved.bound.effects.retain_mut(|effect| {
+    bound.effects.retain_mut(|effect| {
         let EffectTarget::ConfiguredPath(target) = &mut effect.target else {
             return true;
         };
@@ -567,7 +602,7 @@ fn resolve_workspace_project_file(
         effect.kind != EffectKind::ExecutePayload || !in_workspace
     });
     if let Some(lockfile) = lockfile {
-        append_write_path(&mut resolved.bound, lockfile, None);
+        append_write_path(bound, lockfile, None);
     }
 }
 

@@ -294,6 +294,98 @@ fn known_graph_content_precedes_filesystem_bytes() {
 }
 
 #[test]
+fn native_project_tools_use_known_content_from_a_preceding_command() {
+    use std::fs;
+
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("native-config-content-{}", std::process::id()));
+    for (directory, config, old, content, invocation) in [
+        (
+            "maven",
+            ".mvn/maven.config",
+            "--unmodeled",
+            "-q",
+            "mvn -version",
+        ),
+        (
+            "ctest",
+            "build/DartConfiguration.tcl",
+            "TimeOut: 60",
+            "Site: audit",
+            "ctest --test-dir build -N",
+        ),
+        (
+            "bundler",
+            "Gemfile",
+            "# old",
+            "# new",
+            "bundle exec printf OK",
+        ),
+        (
+            "rake",
+            "rakefile",
+            "# old",
+            "task :demo do; end",
+            "rake demo",
+        ),
+    ] {
+        let cwd = root.join(directory);
+        let config_path = cwd.join(config);
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(config_path, format!("{old}\n")).unwrap();
+        fs::write(cwd.join("input.txt"), content).unwrap();
+        if directory == "ctest" {
+            fs::write(cwd.join("build/CTestTestfile.cmake"), "").unwrap();
+        }
+        let cwd = cwd.to_str().unwrap();
+        let mut state = ShellStateSnapshot::new(cwd);
+        for name in [
+            "MAVEN_ARGS",
+            "MAVEN_OPTS",
+            "MAVEN_BASEDIR",
+            "BUNDLE_GEMFILE",
+            "BUNDLE_LOCKFILE",
+            "RAKEOPT",
+        ] {
+            state = state.with_environment_observation(name, ShellEnvironmentValue::Absent);
+        }
+        let query = |input: &str| {
+            ShellQueryCore::new().check(CheckRequest {
+                command: format!("{input} >{config}; {invocation}"),
+                session_id: SessionId::new(directory),
+                sequence_no: CommandSequenceNo(1),
+                shell_kind: ShellKind::Bash,
+                shell_state_before: state.clone(),
+                workspace_root: Some(cwd.into()),
+                home: Some(cwd.into()),
+                runtime: RuntimeMetadata {
+                    runtime_name: "test".into(),
+                    tool_name: None,
+                    shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
+                },
+            })
+        };
+        let known = query(&format!("printf '%s\\n' '{content}'"));
+        let unknown = query("cat input.txt");
+        assert_eq!(
+            known.decision,
+            Decision::Allow,
+            "{invocation}: {:?}",
+            known.reasons
+        );
+        assert_eq!(
+            unknown.decision,
+            Decision::NeedApproval,
+            "{invocation}: {:?}",
+            unknown.reasons,
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unknown_overwrites_and_namespace_mutations_cannot_use_stale_bytes() {
     for prefix in [
         "printf '%s' \"$(cat source.txt)\" > settings.rc;",
