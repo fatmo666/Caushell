@@ -2,6 +2,7 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: permuted_options
 opaque_on_unresolved: true
+native_configuration: rake
 identity:
   canonical_name: rake
   aliases: []
@@ -86,6 +87,22 @@ forms:
     target:
       kind: slot
       name: ruby_code
+- id: project_tasks
+  selector:
+    kind: all
+    items:
+    - {kind: not, item: {kind: has_modifier, modifier: information}}
+    - {kind: not, item: {kind: has_modifier, modifier: eval_flag}}
+    - {kind: not, item: {kind: has_modifier, modifier: rakefile_flag}}
+  parameters:
+  - name: tasks
+    semantic: {kind: plain_value}
+    binding: {kind: remaining_positionals}
+    cardinality: optional_many
+  effects:
+  - {kind: load_config, target: &project_rakefile {kind: configured_path, sources: [], missing: unknown, purpose: script_source}}
+  - {kind: execute_payload, target: *project_rakefile}
+  stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
 modifiers:
 - id: rakefile_flag
   matcher:
@@ -103,10 +120,13 @@ modifiers:
     flags:
     - "--help"
   ends_option_scope: true
+- id: task_display
+  matcher: {kind: any_flag, flags: [-q, --quiet, -s, --silent, -v, --verbose]}
 subcommands:
 extensions:
   caushell.profile/source_research:
   - https://gtfobins.org/gtfobins/rake/
+  - https://github.com/ruby/rake/blob/master/lib/rake/application.rb
   caushell.profile/known_limitations:
   - A -f Rakefile is parsed as Ruby, while the documented -p inheritance form delegates
     to Ruby's code semantics. Error leakage content is version/source dependent.

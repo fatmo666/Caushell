@@ -2,6 +2,7 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: leading_options
 opaque_on_unresolved: true
+native_configuration: go
 identity:
   canonical_name: go
   aliases: []
@@ -78,11 +79,15 @@ subcommands:
             - {kind: load_in_process_code, target: {kind: slot, name: package_paths}}
       modifiers:
         - {id: pass_test_arguments, matcher: {kind: any_flag, flags: [-args, --args]}, ends_option_scope: true}
+        - id: compile_only
+          matcher: {kind: any_flag, flags: [-c, --c]}
+          parameters:
+            - {name: compile_only, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
         - id: switches
           matcher:
             kind: any_flag
             flags: [
-              -a, --a, -c, --c, -cover, --cover, -json, --json, -linkshared, --linkshared, -msan, --msan, -asan,
+              -a, --a, -cover, --cover, -json, --json, -linkshared, --linkshared, -msan, --msan, -asan,
               --asan, -race, --race, -modcacherw, --modcacherw, -n, --n, -trimpath, --trimpath, -work, --work, -x,
               --x, -artifacts, --artifacts, -benchmem, --benchmem, -failfast, --failfast, -fullpath, --fullpath,
               -short, --short, -v, --v, -test.artifacts, --test.artifacts, -test.benchmem, --test.benchmem,

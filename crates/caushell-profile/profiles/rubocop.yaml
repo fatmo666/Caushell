@@ -1,0 +1,76 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: rubocop}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+opaque_on_unresolved: true
+native_configuration: rubocop
+
+environment_inputs:
+  - name: rubocop_options
+    environment: {name: RUBOCOP_OPTS, empty_is_unset: true}
+    require_observation: true
+    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+implicit_config_files:
+  - id: rubocop_options
+    before_command_effects: true
+    sources: [{kind: working_directory, suffix: .rubocop}]
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: check
+    selector: {kind: all, items: [&running {kind: not, item: *info}, {kind: not, item: &correct {kind: has_modifier, modifier: autocorrect}}]}
+    parameters: &inputs
+      - {name: input_paths, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects:
+      - &read_inputs {kind: read_path, target: {kind: slot, name: input_paths}}
+      - &config {kind: load_config, target: {kind: none}}
+    stream_contract: &stream {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+  - id: autocorrect
+    selector: {kind: all, items: [*running, *correct, {kind: has_positional_at, index: 0}]}
+    parameters: *inputs
+    effects: [*read_inputs, *config, {kind: write_path, target: {kind: slot, name: input_paths}}]
+    stream_contract: *stream
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version, -V, --verbose-version]}}
+  - {id: autocorrect, matcher: {kind: any_flag, flags: [-a, -A, -x, --autocorrect, --autocorrect-all, --auto-correct, --auto-correct-all, --safe-auto-correct, --fix-layout]}}
+  - id: switches
+    matcher: {kind: any_flag, flags: [--color, --no-color, --force-exclusion, --parallel, --no-parallel, --lint, -l, --display-cop-names, -D, --debug, -d, --safe]}
+  - id: filter
+    matcher: {kind: any_flag, flags: [--only, --except, --fail-level]}
+    parameters:
+      - {name: filters, semantic: &plain {kind: plain_value}, binding: &operand {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: formatter
+    matcher: {kind: any_flag, flags: [-f, --format]}
+    parameters:
+      - {name: formats, semantic: *plain, binding: *operand, cardinality: required_many, value_constraints: [{kind: require_match, pattern: '^(progress|simple|clang|emacs|fuubar|pacman|quiet|files|offenses|json|html|markdown|github|junit|tap|worst|sarif|p|s|c|e|fu|pa|q|fi|o|j|h|m|g|ju|t|w|sa)$'}]}
+  - id: config
+    matcher: {kind: any_flag, flags: [-c, --config]}
+    parameters:
+      - {name: config_paths, semantic: {kind: path, role: config, purpose: in_process_code}, binding: *operand, cardinality: required_many}
+    effects:
+      - {kind: load_config, target: {kind: slot, name: config_paths}}
+      - {kind: load_in_process_code, target: {kind: slot, name: config_paths}}
+  - id: require
+    matcher: {kind: any_flag, flags: [-r, --require, --plugin]}
+    parameters:
+      - {name: extensions, semantic: {kind: in_process_code_load, load_kind: unknown}, binding: *operand, cardinality: required_many}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: extensions}}]
+  - id: cache_root
+    matcher: {kind: any_flag, flags: [--cache-root]}
+    parameters:
+      - {name: cache_root, semantic: *plain, binding: *operand, cardinality: required_many}
+  - id: cache_enabled
+    matcher: {kind: any_flag, flags: [--cache]}
+    parameters:
+      - {name: cache_enabled, semantic: *plain, binding: *operand, cardinality: required_many}
+  - id: output
+    matcher: {kind: any_flag, flags: [-o, --out]}
+    parameters:
+      - {name: output_paths, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *operand, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: slot, name: output_paths}}]
+
+extensions:
+  caushell.profile/source_research: [https://docs.rubocop.org/rubocop/latest/usage/cli_reference.html]

@@ -1,0 +1,118 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: mvn}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+native_configuration: maven
+
+environment_inputs:
+  - name: launcher_arguments
+    environment: {name: MAVEN_ARGS, empty_is_unset: true}
+    require_observation: true
+    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+
+  - name: jvm_arguments
+    environment: {name: MAVEN_OPTS, empty_is_unset: true}
+    require_observation: true
+    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+
+forms:
+  - id: information
+    selector: &information {kind: has_modifier, modifier: information}
+    parameters:
+      - {name: ignored_goals, semantic: &plain {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+  - id: project_lifecycle
+    selector: {kind: all, items: [&run {kind: not, item: *information}, {kind: not, item: &alternate {kind: any, items: [{kind: has_modifier, modifier: project_file}, {kind: has_modifier, modifier: alternate_settings}]}}]}
+    parameters:
+      - name: phases
+        semantic: *plain
+        binding: {kind: remaining_positionals}
+        cardinality: required_many
+        value_constraints:
+          - {kind: require_match, pattern: '^(?:validate|initialize|generate-sources|process-sources|generate-resources|process-resources|compile|process-classes|generate-test-sources|process-test-sources|generate-test-resources|process-test-resources|test-compile|process-test-classes|test|prepare-package|package|pre-integration-test|integration-test|post-integration-test|verify)$'}
+    effects:
+      - {kind: load_config, target: {kind: tool_convention_path, path: pom.xml, convention: maven.project_definition, purpose: task_config}}
+      - &run_task {kind: execute_config_defined_task, target: {kind: none}}
+  - id: alternate_project
+    selector: {kind: all, items: [*run, *alternate]}
+    operation_semantics_unresolved: true
+    parameters:
+      - {name: goals, semantic: *plain, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects: [*run_task]
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -help, -v, --version, -version]}}
+  - id: switches
+    matcher: {kind: any_flag, flags: [-am, --also-make, -amd, --also-make-dependents, -o, --offline, -q, --quiet, -e, --errors, -X, --debug, -B, --batch-mode, -N, --non-recursive, -U, --update-snapshots, -ntp, --no-transfer-progress, -V, --show-version, -ff, --fail-fast, -fae, --fail-at-end, -fn, --fail-never]}
+  - id: projects
+    matcher: {kind: any_flag, flags: [-pl, --projects]}
+    parameters:
+      - name: selected_projects
+        semantic: *plain
+        binding: &next {kind: following_matched_flag, operand_mode: equals_or_next_arg}
+        cardinality: required_many
+        structured_projection:
+          separator: ','
+          branches:
+            - {matcher: {kind: regex_capture, pattern: '^[?!+]?[-A-Za-z0-9_.]*:[-A-Za-z0-9_.]+$', group: 0}}
+            - matcher: {kind: regex_capture, pattern: '^[?!+]?(.+)$', group: 1}
+              target: {name: project_paths, semantic: {kind: path, role: read, purpose: in_process_code}}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: project_paths}}]
+  - id: profiles_and_threads
+    matcher: {kind: any_flag, flags: [-P, --activate-profiles, -T, --threads]}
+    parameters:
+      - {name: values, semantic: *plain, binding: *next, cardinality: required_many}
+  - id: short_properties
+    matcher: {kind: any_flag, flags: [-D]}
+    parameters:
+      - name: short_properties
+        semantic: *plain
+        binding: {kind: following_matched_flag, operand_mode: word_attached_or_next_arg}
+        cardinality: required_many
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^maven\.repo\.local=(.*)$', group: 1}
+              target: {name: repository, semantic: {kind: path, role: write, purpose: generic_operand}}
+            - matcher: {kind: regex_capture, pattern: '^maven\.ext\.class\.path=(.*)$', group: 1}
+              target: {name: extensions, semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: write_path, target: {kind: slot, name: repository}}, {kind: execute_payload, target: {kind: slot, name: extensions}}]
+  - id: long_properties
+    matcher: {kind: any_flag, flags: [--define]}
+    parameters:
+      - name: long_properties
+        semantic: *plain
+        binding: *next
+        cardinality: required_many
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^maven\.repo\.local=(.*)$', group: 1}
+              target: {name: long_repository, semantic: {kind: path, role: write, purpose: generic_operand}}
+            - matcher: {kind: regex_capture, pattern: '^maven\.ext\.class\.path=(.*)$', group: 1}
+              target: {name: long_extensions, semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: write_path, target: {kind: slot, name: long_repository}}, {kind: execute_payload, target: {kind: slot, name: long_extensions}}]
+  - id: project_file
+    matcher: {kind: any_flag, flags: [-f, --file]}
+    parameters:
+      - {name: pom, semantic: {kind: path, role: read, purpose: in_process_code}, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: pom}}]
+  - id: alternate_settings
+    matcher: {kind: any_flag, flags: [-s, --settings, -gs, --global-settings, -t, --toolchains, -gt, --global-toolchains]}
+    parameters:
+      - {name: settings, semantic: {kind: path, role: config, purpose: tool_config}, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: load_config, target: {kind: slot, name: settings}}]
+  - id: log_file
+    matcher: {kind: any_flag, flags: [-l, --log-file]}
+    parameters:
+      - {name: log, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: write_path, target: {kind: slot, name: log}}]
+
+extensions:
+  caushell.profile/source_research: [https://maven.apache.org/ref/current/maven-embedder/cli.html, https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html]

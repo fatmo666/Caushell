@@ -74,6 +74,39 @@ fn file_and_directory_links_use_observed_targets() {
 }
 
 #[test]
+fn gofmt_write_checks_both_the_opened_file_and_its_directory_entry() {
+    let view = Arc::new(MemoryFilesystem::default());
+    view.0.lock().unwrap().extend([
+        ("/workspace/input.go".into(), FilesystemEntry::File),
+        ("/outside/input.go".into(), FilesystemEntry::File),
+    ]);
+    view.link("/workspace/link.go", "/outside/input.go");
+    view.link("/outside/link.go", "/workspace/input.go");
+
+    for (command, expected) in [
+        ("gofmt -l link.go", Decision::Allow),
+        ("gofmt -w input.go", Decision::Allow),
+        ("gofmt -w link.go", Decision::NeedApproval),
+        ("gofmt -w /outside/link.go", Decision::NeedApproval),
+    ] {
+        let response = core(view.clone()).check(request(1, command));
+        assert_eq!(
+            response.decision, expected, "{command}: {:?}", response.reasons
+        );
+        assert_eq!(
+            response
+                .decision_trace
+                .path_targets
+                .iter()
+                .any(|fact| fact.operation == PathTargetOperation::Write),
+            command.starts_with("gofmt -w "),
+            "{command}: {:?}",
+            response.decision_trace.path_targets
+        );
+    }
+}
+
+#[test]
 fn dotdot_is_resolved_after_links_for_argv_and_redirections() {
     for command in [
         "printf x > link/../result",

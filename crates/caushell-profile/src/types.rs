@@ -2590,6 +2590,7 @@ pub struct ConfigurationFileContract {
 pub enum ConfigurationSyntax {
     Curl,
     Apt,
+    Rspec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -2597,6 +2598,13 @@ pub enum ConfigurationSyntax {
 pub enum NativeConfigurationSyntax {
     Pip,
     Git,
+    Bundler,
+    Rake,
+    Maven,
+    Go,
+    Rubocop,
+    #[serde(rename = "ctest")]
+    CTest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]

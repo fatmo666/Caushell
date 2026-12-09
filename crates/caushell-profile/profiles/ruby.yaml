@@ -38,8 +38,20 @@ modifiers:
     matcher: {kind: any_flag, flags: ['-r']}
     parameters: [{name: module_name, semantic: {kind: in_process_code_load, load_kind: module_name}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]
     effects: [{kind: load_in_process_code, target: {kind: slot, name: module_name}}]
+  - id: include_path
+    matcher: {kind: any_flag, flags: ['-I']}
+    parameters:
+      - name: include_path_list
+        semantic: {kind: plain_value}
+        binding: {kind: following_matched_flag, operand_mode: next_arg}
+        cardinality: required_many
+        structured_projection:
+          separator: ':'
+          branches: [{matcher: {kind: regex_capture, pattern: '^$', group: 0}}]
+          fallback: {name: include_paths, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects: [{kind: read_path, target: {kind: slot, name: include_paths}}]
   - {id: information, matcher: {kind: any_flag, flags: ['-v', '--version', '--help', '-h']}}
-  - {id: switches, matcher: {kind: any_flag, flags: ['-w', '-W', '-d', '-s', '-T', '-U', '-E', '-K', '-I', '-S']}}
+  - {id: switches, matcher: {kind: any_flag, flags: ['-w', '-W', '-d', '-s', '-T', '-U', '-E', '-K', '-S']}}
 extensions:
   caushell.profile/source_research: [https://ruby-doc.org/3.4/ruby/options_md.html]
   caushell.profile/known_limitations:

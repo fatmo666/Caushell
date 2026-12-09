@@ -1,0 +1,74 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: ctest}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+native_configuration: ctest
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: default_build_tree
+    selector: {kind: all, items: [&run {kind: not, item: *info}, {kind: not, item: &selected {kind: has_modifier, modifier: test_directory}}]}
+    effects:
+      - {kind: load_config, target: {kind: tool_convention_path, path: CTestTestfile.cmake, convention: ctest.test_manifest, purpose: task_config}}
+      - {kind: write_path, namespace_effect: directory_tree_write, target: {kind: configured_path, sources: [], default_value: Testing/Temporary}}
+      - &task {kind: execute_config_defined_task, target: {kind: none}}
+  - id: selected_build_tree
+    selector: {kind: all, items: [*run, *selected]}
+    effects:
+      - {kind: load_config, target: {kind: derived_path, source: {kind: slot, name: test_tree}, rule: {kind: child_under, relative_path: CTestTestfile.cmake}, purpose: task_config}}
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target:
+          kind: configured_path
+          sources: []
+          default_value: Testing/Temporary
+          relative_to: {slot: test_tree}
+      - *task
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, --version]}}
+  - id: report_switches
+    matcher: {kind: any_flag, flags: [--output-on-failure, --stop-on-failure, -V, --verbose, -VV, --extra-verbose, -Q, --quiet, --progress]}
+  - id: list
+    matcher: {kind: any_flag, flags: [-N, --show-only]}
+    parameters:
+      - {name: listing_format, semantic: &plain {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+  - id: jobs_short
+    matcher: {kind: any_flag, flags: [-j]}
+    parameters:
+      - {name: jobs_short, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: word_attached_or_next_arg}, cardinality: required_many}
+  - id: values
+    matcher: {kind: any_flag, flags: [--parallel, -C, --build-config, -R, --tests-regex, -E, --exclude-regex, -L, --label-regex, -LE, --label-exclude, --timeout, --repeat, --no-tests]}
+    parameters:
+      - {name: values, semantic: *plain, binding: &next {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: test_directory
+    matcher: {kind: any_flag, flags: [--test-dir]}
+    parameters:
+      - {name: test_tree, semantic: {kind: path, role: read, purpose: in_process_code}, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: test_tree}}]
+  - id: output_log
+    matcher: {kind: any_flag, flags: [-O, --output-log]}
+    parameters:
+      - {name: output, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *next, cardinality: required_many}
+    effects: [{kind: write_path, namespace_effect: regular_file_write, target: {kind: slot, name: output}}]
+  - id: junit_report
+    matcher: {kind: any_flag, flags: [--output-junit]}
+    parameters:
+      - {name: junit_file, semantic: *plain, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects:
+      - kind: write_path
+        namespace_effect: regular_file_write
+        target:
+          kind: configured_path
+          sources: [{slot: junit_file, projection: {kind: identity}}]
+          relative_to: {slot: test_tree, default_value: '.'}
+          missing: unknown
+
+extensions:
+  caushell.profile/source_research: [https://cmake.org/cmake/help/latest/manual/ctest.1.html]

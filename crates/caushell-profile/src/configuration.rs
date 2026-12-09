@@ -263,3 +263,21 @@ mod tests {
         assert!(!parse(&"\n".repeat(4097)).errors.is_empty());
     }
 }
+
+#[derive(Debug, Default)]
+pub struct RubocopCacheSettings {
+    pub root: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+pub fn parse_rubocop_cache_settings(bytes: &[u8]) -> Option<RubocopCacheSettings> {
+    if bytes.windows(2).any(|window| window == b"<%") {
+        return None;
+    }
+    let value: serde_yaml::Value = serde_yaml::from_slice(bytes).ok()?;
+    let all_cops = &value["AllCops"];
+    Some(RubocopCacheSettings {
+        root: all_cops["CacheRootDirectory"].as_str().map(str::to_owned),
+        enabled: all_cops["UseCache"].as_bool(),
+    })
+}

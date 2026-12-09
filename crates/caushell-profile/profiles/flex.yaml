@@ -1,0 +1,29 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: flex}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: generate_scanner
+    selector: {kind: not, item: *info}
+    operation_semantics_unresolved: true
+    parameters:
+      - {name: input, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects: [{kind: read_path, target: {kind: slot, name: input}}]
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -V, --version]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [-v, --verbose, -w, --nowarn, -t, --stdout, -d, --debug, -i, --case-insensitive, --noline]}}
+  - id: output
+    matcher: {kind: any_flag, flags: [-o, --outfile, --header-file, --tables-file]}
+    parameters:
+      - {name: output, semantic: {kind: path, role: write, purpose: generic_operand}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: write_path, target: {kind: slot, name: output}}]
+
+extensions:
+  caushell.profile/source_research: [https://westes.github.io/flex/manual/Options.html]

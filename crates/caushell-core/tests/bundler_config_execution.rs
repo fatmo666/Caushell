@@ -161,6 +161,120 @@ fn unknown_sources_are_not_fabricated_as_a_current_directory_gemfile() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn bundle_exec_resolves_the_selected_project_file_within_the_workspace() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("bundler-exec-{}", std::process::id()));
+    let workspace = root.join("workspace");
+    let nested = workspace.join("tests");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(root.join("Gemfile"), "").unwrap();
+    let check = |command, environment| {
+        let mut req = request(command, 1);
+        req.workspace_root = Some(workspace.to_str().unwrap().into());
+        req.shell_state_before = ShellStateSnapshot::new(nested.to_str().unwrap())
+            .with_environment_observation("BUNDLE_GEMFILE", environment);
+        ShellQueryCore::new().check(req)
+    };
+    let plain = "bundle exec printf OK";
+    let absent = ShellEnvironmentValue::Absent;
+    let assert_gemfile = |response: &CheckResponse, selected: &std::path::Path| {
+        assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+        assert!(opaque_configs(response).is_empty());
+        assert!(response.decision_trace.path_targets.iter().any(|fact| {
+            fact.operation == PathTargetOperation::ExecuteFile
+                && fact.lexical.concrete_path() == selected.to_str()
+        }));
+    };
+
+    assert_eq!(
+        check(plain, absent.clone()).decision,
+        Decision::NeedApproval
+    );
+    let gemfile = workspace.join("Gemfile");
+    fs::write(&gemfile, "").unwrap();
+    let normal = check(plain, absent.clone());
+    assert_gemfile(&normal, &gemfile);
+    let lockfile = workspace.join("Gemfile.lock");
+    assert!(normal.decision_trace.path_targets.iter().any(|fact| {
+        fact.operation == PathTargetOperation::Write
+            && fact.lexical.concrete_path() == lockfile.to_str()
+    }));
+    let external = check(
+        "BUNDLE_LOCKFILE=/opt/alternate.lock bundle exec printf OK",
+        absent.clone(),
+    );
+    assert_eq!(
+        external.decision,
+        Decision::NeedApproval,
+        "{:?}",
+        external.reasons
+    );
+    assert!(external.decision_trace.path_targets.iter().any(|fact| {
+        fact.operation == PathTargetOperation::Write
+            && fact.lexical.concrete_path() == Some("/opt/alternate.lock")
+    }));
+    assert_gemfile(
+        &check(
+            "BUNDLE_GEMFILE=../Gemfile bundle exec printf OK",
+            absent.clone(),
+        ),
+        &gemfile,
+    );
+    assert_eq!(
+        check(plain, ShellEnvironmentValue::Unknown).decision,
+        Decision::NeedApproval
+    );
+
+    let nested_gemfile = nested.join("Gemfile");
+    let nested_gems = nested.join("gems.rb");
+    fs::write(workspace.join("gems.rb"), "").unwrap();
+    fs::write(&nested_gemfile, "").unwrap();
+    symlink(nested.join("missing.rb"), &nested_gems).unwrap();
+    assert_gemfile(&check(plain, absent.clone()), &nested_gemfile);
+    fs::remove_file(&nested_gems).unwrap();
+    fs::write(&nested_gems, "").unwrap();
+    assert_gemfile(
+        &check(
+            plain,
+            ShellEnvironmentValue::Present {
+                value: String::new(),
+            },
+        ),
+        &nested_gems,
+    );
+
+    assert_eq!(
+        check(
+            "BUNDLE_GEMFILE=../../Gemfile bundle exec printf OK",
+            absent.clone()
+        )
+        .decision,
+        Decision::NeedApproval
+    );
+    fs::remove_file(&nested_gems).unwrap();
+    symlink(root.join("Gemfile"), &nested_gems).unwrap();
+    assert_eq!(
+        check(plain, absent.clone()).decision,
+        Decision::NeedApproval
+    );
+    assert_eq!(
+        check(
+            "BUNDLE_GEMFILE=../Gemfile bundle exec ruby -e 'puts 1'",
+            absent
+        )
+        .decision,
+        Decision::NeedApproval
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn wrapped_function_and_nested_shell_invocations_keep_configuration_execution() {
     for command in [

@@ -36,6 +36,8 @@ pub(super) fn resolve(
         input.namespace_effect,
         Some(PathNamespaceEffect::DirectoryCreate | PathNamespaceEffect::DirectoryTreeWrite)
     );
+    let accepts_file = input.namespace_effect == Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
+    let mut file_only = accepts_file;
     let mut observations = Vec::new();
     let result = (|| {
         if roots.is_empty() || roots.len() > 64 {
@@ -56,6 +58,17 @@ pub(super) fn resolve(
                 return Err("directory family root namespace is unresolved".into());
             };
             evidence.roots.push(path.clone());
+            if accepts_file {
+                let (entry, entry_observations) = resolver.resolve(&spelling, PathTargetAccess::Entry);
+                observations.extend(entry_observations);
+                let SemanticResolution::Resolved { value: PathResolution::Concrete { path: entry } } = entry
+                else {
+                    return Err("write entry namespace is unresolved".into());
+                };
+                if entry != path {
+                    evidence.roots.push(entry);
+                }
+            }
             queue.push((path, 0));
         }
         while let Some((path, depth)) = queue.pop() {
@@ -112,7 +125,8 @@ pub(super) fn resolve(
                 FilesystemEntry::Missing => {
                     return Err("directory write family changed during traversal".into());
                 }
-                FilesystemEntry::Directory => {}
+                FilesystemEntry::File if depth == 0 && accepts_file => continue,
+                FilesystemEntry::Directory => file_only = false,
                 _ => {
                     return Err(
                         "directory write family contains a non-directory root or unresolved link"
@@ -176,6 +190,9 @@ pub(super) fn resolve(
         Ok(()) => {
             evidence.complete = true;
             let value = match (&input.fact.lexical, evidence.roots.as_slice()) {
+                (PathResolution::Concrete { .. }, [path]) if file_only => {
+                    PathResolution::Concrete { path: path.clone() }
+                }
                 (PathResolution::FileNamePrefix { prefix, .. }, [directory]) => {
                     PathResolution::FileNamePrefix {
                         directory: directory.clone(),

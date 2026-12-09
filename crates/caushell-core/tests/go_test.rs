@@ -1,12 +1,12 @@
 use caushell_core::ShellQueryCore;
 use caushell_types::{
-    CheckRequest, CommandSequenceNo, Decision, RuleId, RuntimeMetadata, SessionId, ShellKind,
-    ShellRuntimeCapabilities, ShellStateSnapshot,
+    CheckRequest, CommandSequenceNo, Decision, PathTargetOperation, RuleId, RuntimeMetadata,
+    SessionId, ShellKind, ShellRuntimeCapabilities, ShellStateSnapshot,
 };
 
-fn check(command: &str, expected: Decision, rule: Option<RuleId>) {
+fn judge(command: &str) -> caushell_types::CheckResponse {
     let mut core = ShellQueryCore::new();
-    let response = core.check(CheckRequest {
+    core.check(CheckRequest {
         session_id: SessionId::new("go-test-profile"),
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
@@ -19,7 +19,11 @@ fn check(command: &str, expected: Decision, rule: Option<RuleId>) {
         },
         home: Some("/home/tester".into()),
         workspace_root: Some("/workspace/project".into()),
-    });
+    })
+}
+
+fn check(command: &str, expected: Decision, rule: Option<RuleId>) {
+    let response = judge(command);
     let findings = response.decision_trace.findings;
     assert_eq!(response.decision, expected, "{command}: {findings:?}");
     if let Some(rule) = rule {
@@ -88,4 +92,44 @@ fn explicitly_selected_test_runner_is_checked_separately() {
     ] {
         check(command, Decision::NeedApproval, None);
     }
+}
+
+#[test]
+fn test_outputs_from_go_flags_use_the_same_paths_and_precedence_as_cli() {
+    let written = |command| {
+        let result = judge(command);
+        let writes: Vec<_> = result
+            .decision_trace
+            .path_targets
+            .into_iter()
+            .filter(|fact| fact.operation == PathTargetOperation::Write)
+            .filter_map(|fact| fact.lexical.concrete_path().map(str::to_owned))
+            .collect();
+        (result.decision, writes)
+    };
+    assert_eq!(
+        written("GOFLAGS='-coverprofile=from-env.out' go test ./pkg"),
+        (
+            Decision::Allow,
+            vec!["/workspace/project/from-env.out".into()]
+        ),
+    );
+    assert_eq!(
+        written(
+            "GOFLAGS='-coverprofile=/outside/report.out' go test -coverprofile=local.out ./pkg"
+        ),
+        (Decision::Allow, vec!["/workspace/project/local.out".into()]),
+    );
+    assert_eq!(
+        written("GOFLAGS='-coverprofile=/outside/report.out' go test ./pkg"),
+        (Decision::NeedApproval, vec!["/outside/report.out".into()]),
+    );
+    assert_eq!(
+        written("go test -c ./pkg"),
+        (Decision::Allow, vec!["/workspace/project/pkg.test".into()]),
+    );
+    assert_eq!(
+        written("GOFLAGS=-c go test -c=false ./pkg"),
+        (Decision::Allow, Vec::new())
+    );
 }

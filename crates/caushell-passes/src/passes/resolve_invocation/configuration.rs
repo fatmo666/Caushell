@@ -1,15 +1,30 @@
+mod go;
+mod rubocop;
+
+use std::path::Path;
+
 use caushell_profile::{
-    CommandProfile, Effect, EffectKind, EffectTarget, ExecutionEnvironment, NativeConfigurationSyntax,
+    CommandProfile, ConfiguredPathMissing, ConfiguredPathTarget, Effect, EffectKind, EffectTarget,
+    EnvironmentValueRef, ExecutionEnvironment, NativeConfigurationSyntax, PathPurpose,
     ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
-    ResolveInvocationArtifactResult,
+    ResolveInvocationArtifactResult, SessionValue,
 };
 use caushell_runner::{
-    ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
+    EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
 };
-use caushell_types::{CheckRequest, Evidence, EvidenceKind, RuleId, ShellKind};
+use caushell_types::{
+    CheckRequest, Evidence, EvidenceKind, FilesystemEntry, PathTargetAccess, RuleId,
+    SemanticResolution, ShellKind,
+};
 
-use super::{ExpandedFrontierEntry, ProgramSourceContext};
+use super::{
+    ExpandedFrontierEntry, ProgramSourceContext, decoded_task_arguments, program_command_index,
+    program_scope_bindings, source_scope_observations, source_visible_file_content,
+};
 use crate::passes::configuration_policy::observe_stock_initialization;
+use crate::path::namespace::NamespaceResolver;
+use crate::path::{expand_home_path_spelling, join_shell_path, normalize_shell_path};
+use crate::support::StaticFileContent;
 
 /// Dispatch the native loader declared by the selected Profile.
 pub(super) fn resolve_native_configuration(
@@ -27,12 +42,439 @@ pub(super) fn resolve_native_configuration(
     let Some(profile) = registry.lookup(&resolved.normalized_command_name).profile else {
         return;
     };
-    if profile.native_configuration == Some(NativeConfigurationSyntax::Git) {
-        super::git::refresh(registry, session, request, entry, context, records, ctx);
+    match profile.native_configuration {
+        Some(NativeConfigurationSyntax::Git) => {
+            super::git::refresh(registry, session, request, entry, context, records, ctx);
+        }
+        Some(syntax @ (NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake)) => {
+            resolve_workspace_project_file(syntax, registry, session, request, entry, context, ctx);
+        }
+        Some(NativeConfigurationSyntax::Go) => go::resolve(profile, entry),
+        Some(NativeConfigurationSyntax::Rubocop) => {
+            rubocop::resolve(registry, session, request, entry, context, ctx);
+        }
+        Some(NativeConfigurationSyntax::Maven) => {
+            resolve_maven_launcher_configuration(registry, session, request, entry, context, ctx);
+        }
+        Some(NativeConfigurationSyntax::CTest) => {
+            resolve_ctest_configuration(registry, session, request, entry, context, ctx);
+        }
+        _ => {}
     }
     if !profile.implicit_config_files.is_empty() {
         resolve_stock_initialization(profile, entry, ctx);
     }
+}
+
+fn resolve_maven_launcher_configuration(
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    ctx: &RunnerContext,
+) {
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
+    let view = ctx.filesystem_view();
+    let mut namespace = NamespaceResolver::new(view.clone());
+    let observations = source_scope_observations(
+        registry,
+        request,
+        parsed,
+        index,
+        program_scope_bindings(entry),
+    );
+    let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
+        parsed,
+        request,
+        &context.entry_cwd,
+        &observations,
+    );
+    let pending = (|| {
+        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+            return Some("Maven launcher working directory is unknown");
+        };
+        let basedir = match environment.scalar("MAVEN_BASEDIR") {
+            Ok(Some(path)) if !path.is_empty() => Some(Path::new(cwd).join(path)),
+            Ok(_) => None,
+            Err(_) => return Some("Maven launcher project directory is unknown"),
+        };
+        let candidates = basedir
+            .as_deref()
+            .map(|dir| vec![dir])
+            .unwrap_or_else(|| Path::new(cwd).ancestors().collect());
+        for directory in candidates {
+            let directory = directory.join(".mvn");
+            for name in ["jvm.config", "maven.config"] {
+                let file = directory.join(name);
+                let Some(path) = file.to_str() else {
+                    return Some("Maven launcher configuration path is unknown");
+                };
+                if (index != 0 || !context.source_scopes.is_empty())
+                    && !matches!(
+                        source_visible_file_content(
+                            registry,
+                            session,
+                            request,
+                            parsed,
+                            index,
+                            path,
+                            &observations,
+                            &cwds,
+                            &context.source_scopes,
+                            Some(StaticFileContent::Unobserved),
+                        ),
+                        StaticFileContent::Unobserved
+                    )
+                {
+                    return Some("Maven launcher configuration may supply unbound options");
+                }
+                match existing_path(&mut namespace, path) {
+                    Ok(None) => continue,
+                    Ok(Some(resolved)) => {
+                        let read =
+                            view.read_file(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES);
+                        if read
+                            .complete_bytes(&resolved, caushell_runner::MAX_FILE_CONTENT_BYTES)
+                            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_whitespace))
+                        {
+                            continue;
+                        }
+                    }
+                    Err(()) => {}
+                }
+                return Some("Maven launcher configuration may supply unbound options");
+            }
+            let Some(path) = directory.to_str() else {
+                return Some("Maven launcher configuration path is unknown");
+            };
+            match existing_path(&mut namespace, path) {
+                Ok(Some(concrete)) if view.entry(&concrete) == FilesystemEntry::Directory => break,
+                Ok(_) => {}
+                Err(()) => return Some("Maven launcher configuration directory is unresolved"),
+            }
+        }
+        None
+    })();
+    if let Some(reason) = pending
+        && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
+    {
+        caushell_profile::mark_configuration_pending(&mut resolved.bound, reason);
+    }
+}
+
+fn resolve_ctest_configuration(
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    ctx: &RunnerContext,
+) {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+        return;
+    };
+    if resolved.bound.form_id.as_str() == "information" {
+        return;
+    }
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let observations = source_scope_observations(
+        registry,
+        request,
+        parsed,
+        index,
+        program_scope_bindings(entry),
+    );
+    let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
+        parsed,
+        request,
+        &context.entry_cwd,
+        &observations,
+    );
+    let view = ctx.filesystem_view();
+    let mut namespace = NamespaceResolver::new(view.clone());
+    let checked = (|| {
+        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+            return false;
+        };
+        let Some(arguments) = decoded_task_arguments(&resolved.bound, "test_tree") else {
+            return false;
+        };
+        let directory = Path::new(cwd).join(arguments.last().map_or(".", String::as_str));
+        for name in ["CTestConfiguration.ini", "DartConfiguration.tcl"] {
+            let file = directory.join(name);
+            let Some(path) = file.to_str() else {
+                return false;
+            };
+            if (index != 0 || !context.source_scopes.is_empty())
+                && !matches!(
+                    source_visible_file_content(
+                        registry,
+                        session,
+                        request,
+                        parsed,
+                        index,
+                        path,
+                        &observations,
+                        &cwds,
+                        &context.source_scopes,
+                        Some(StaticFileContent::Unobserved),
+                    ),
+                    StaticFileContent::Unobserved
+                )
+            {
+                return false;
+            }
+            match existing_path(&mut namespace, path) {
+                Ok(None) => continue,
+                Ok(Some(_)) | Err(()) => return false,
+            }
+        }
+        true
+    })();
+    if !checked && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        caushell_profile::mark_configuration_pending(
+            &mut resolved.bound,
+            "CTest configuration may override the build directory or report paths",
+        );
+    }
+}
+
+fn resolve_workspace_project_file(
+    syntax: NativeConfigurationSyntax,
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    ctx: &RunnerContext,
+) {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+        return;
+    };
+    let bundle = syntax == NativeConfigurationSyntax::Bundler;
+    let (form, names): (&str, &[&str]) = if bundle {
+        ("exec_child", &["gems.rb", "Gemfile"])
+    } else {
+        (
+            "project_tasks",
+            &["rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"],
+        )
+    };
+    if resolved.bound.form_id.as_str() != form {
+        return;
+    }
+    let Some(root) = request.workspace_root.as_deref() else {
+        return;
+    };
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let command = &parsed.commands[index];
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
+    let arguments;
+    let explicit = if bundle {
+        let Some(values) = decoded_task_arguments(&resolved.bound, "gemfile_argument") else {
+            return;
+        };
+        arguments = values;
+        match (arguments.last(), environment.scalar("BUNDLE_GEMFILE")) {
+            (Some(path), _) => Some(path.as_str()),
+            (None, Ok(path)) => path.filter(|path| !path.is_empty()),
+            _ => return,
+        }
+    } else {
+        if !environment
+            .scalar("RAKEOPT")
+            .is_ok_and(|value| value.is_none_or(str::is_empty))
+        {
+            return;
+        }
+        None
+    };
+    let view = ctx.filesystem_view();
+    let mut namespace = NamespaceResolver::new(view.clone());
+    let Ok(Some(root)) = existing_path(&mut namespace, root) else {
+        return;
+    };
+    let path = if let Some(path) = explicit.filter(|path| path.starts_with('/')) {
+        normalize_shell_path(path)
+    } else {
+        let observations = source_scope_observations(
+            registry,
+            request,
+            parsed,
+            index,
+            program_scope_bindings(entry),
+        );
+        let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
+            parsed,
+            request,
+            &context.entry_cwd,
+            &observations,
+        );
+        let Some(EffectiveCwd::Known(cwd)) = cwds.get(index) else {
+            return;
+        };
+        let Ok(Some(cwd)) = existing_path(&mut namespace, cwd) else {
+            return;
+        };
+        if let Some(path) = explicit {
+            if path.is_empty() {
+                return;
+            }
+            if path.starts_with('~') {
+                let EnvironmentValueRef::Present(
+                    SessionValue::ExactScalar(home)
+                    | SessionValue::RuntimeProduced { value: home, .. },
+                ) = environment.value("HOME")
+                else {
+                    return;
+                };
+                let Some(path) = expand_home_path_spelling(path, Some(home))
+                    .filter(|path| path.starts_with('/'))
+                else {
+                    return;
+                };
+                normalize_shell_path(&path)
+            } else {
+                join_shell_path(&cwd, path)
+            }
+        } else {
+            let candidates = Path::new(&cwd)
+                .ancestors()
+                .take_while(|directory| directory.starts_with(&root))
+                .flat_map(|directory| names.iter().map(move |name| directory.join(name)));
+            let mut selected = None;
+            for candidate in candidates {
+                let Some(spelling) = candidate.to_str() else {
+                    return;
+                };
+                if (index != 0 || !context.source_scopes.is_empty())
+                    && !matches!(
+                        source_visible_file_content(
+                            registry,
+                            session,
+                            request,
+                            parsed,
+                            index,
+                            spelling,
+                            &observations,
+                            &cwds,
+                            &context.source_scopes,
+                            Some(StaticFileContent::Unobserved),
+                        ),
+                        StaticFileContent::Unobserved
+                    )
+                {
+                    return;
+                }
+                let target = match existing_path(&mut namespace, spelling) {
+                    Ok(Some(target)) => target,
+                    Ok(None) => continue,
+                    Err(()) => return,
+                };
+                if view.is_regular_file(&target) {
+                    selected = Some(spelling.to_owned());
+                    break;
+                }
+                if !bundle {
+                    return;
+                }
+            }
+            let Some(path) = selected else {
+                return;
+            };
+            path
+        }
+    };
+    let lockfile = bundle.then(|| match environment.scalar("BUNDLE_LOCKFILE") {
+        Ok(Some(value)) if !value.is_empty() => Some(value.to_owned()),
+        _ if environment.prefix_value("BUNDLE_LOCKFILE").is_some()
+            && environment.scalar("BUNDLE_LOCKFILE").is_err() =>
+        {
+            None
+        }
+        _ if Path::new(&path)
+            .file_name()
+            .is_some_and(|name| name == "gems.rb") =>
+        {
+            Path::new(&path)
+                .with_extension("locked")
+                .to_str()
+                .map(str::to_owned)
+        }
+        _ => Some(format!("{path}.lock")),
+    });
+    let in_workspace = existing_path(&mut namespace, &path)
+        .ok()
+        .flatten()
+        .is_some_and(|target| Path::new(&target).starts_with(&root));
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
+        return;
+    };
+    resolved.bound.effects.retain_mut(|effect| {
+        let EffectTarget::ConfiguredPath(target) = &mut effect.target else {
+            return true;
+        };
+        if !matches!(
+            effect.kind,
+            EffectKind::LoadConfig | EffectKind::ExecutePayload
+        ) || target.purpose != Some(PathPurpose::ScriptSource)
+        {
+            return true;
+        }
+        target.sources.clear();
+        target.default_value = Some(path.clone());
+        // LoadConfig with script_source already checks this file as an execution input.
+        effect.kind != EffectKind::ExecutePayload || !in_workspace
+    });
+    if let Some(lockfile) = lockfile {
+        append_write_path(&mut resolved.bound, lockfile, None);
+    }
+}
+
+fn append_write_path(
+    bound: &mut caushell_profile::BoundInvocation,
+    path: Option<String>,
+    namespace_effect: Option<caushell_types::PathNamespaceEffect>,
+) {
+    let mut effect = Effect::new(EffectKind::WritePath);
+    effect.target = EffectTarget::ConfiguredPath(ConfiguredPathTarget {
+        sources: Vec::new(),
+        only_when_sources_absent: false,
+        environment: None,
+        environment_fallbacks: Vec::new(),
+        require_stable_home_for_fallback: false,
+        shell_variable: None,
+        relative_to: None,
+        unresolved_relative_base: false,
+        expand_environment: false,
+        expand_user: false,
+        missing: ConfiguredPathMissing::Unknown,
+        default_value: path,
+        fallback_parent_slots: Vec::new(),
+        fallback_parent_suffix: None,
+        purpose: Some(PathPurpose::GenericOperand),
+    });
+    effect.namespace_effect = namespace_effect;
+    bound.effects.push(effect);
+}
+
+fn existing_path(namespace: &mut NamespaceResolver, path: &str) -> Result<Option<String>, ()> {
+    let (resolution, observations) = namespace.resolve(path, PathTargetAccess::Follow);
+    let SemanticResolution::Resolved { value } = resolution else {
+        return Err(());
+    };
+    if observations
+        .iter()
+        .any(|item| item.entry == FilesystemEntry::Missing)
+    {
+        return Ok(None);
+    }
+    value.concrete_path().map(str::to_owned).map(Some).ok_or(())
 }
 
 /// Close a reviewed stock initializer only after observing its selected

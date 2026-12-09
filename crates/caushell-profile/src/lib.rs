@@ -26,6 +26,7 @@ pub use filesystem_impact::FilesystemNamespaceImpact;
 pub use environment_snapshot::environment_observations;
 mod option_environment;
 pub use archive::{ArchiveInvocation, gnu_tar_extraction};
+pub use configuration::{RubocopCacheSettings, parse_rubocop_cache_settings};
 pub use configuration::{
     ConfigurationOption, ConfigurationParse, ConfigurationParseError, mark_configuration_pending,
     parse_configuration,

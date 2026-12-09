@@ -105,6 +105,9 @@ pub enum PathNamespaceEffect {
     /// May create directories and regular files beneath declared roots, but
     /// cannot create links, rename directories, or traverse an unobserved link.
     DirectoryTreeWrite,
+    /// Rewrites a file or files reached under a directory argument. Both the
+    /// selected entry and opened content can contribute to the write scope.
+    FileOrDirectoryTreeWrite,
     /// Paired move source/destination effects. Only a complete observed
     /// link-free family closure can preserve containment; never exact entry
     /// identity, content, execution order, or successful relocation.

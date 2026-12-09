@@ -1,0 +1,44 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: gofmt}
+trust: {tier: tier_a, source: built_in}
+option_scope: leading_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &help {kind: has_modifier, modifier: help}
+  - id: file_arguments
+    selector: {kind: all, items: [&run {kind: not, item: *help}, {kind: has_positional_at, index: 0}]}
+    parameters:
+      - {name: inputs, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: remaining_positionals}, cardinality: required_many}
+    effects: [{kind: read_path, target: {kind: slot, name: inputs}}]
+  - id: stdin
+    selector: {kind: all, items: [*run, {kind: no_positional_args}]}
+    effects: [{kind: consume_stdin, target: {kind: none}}, {kind: transform_data, target: {kind: none}}]
+    stream_contract: {stdin_mode: data_required, stdout_mode: data, stderr_mode: data}
+
+modifiers:
+  - {id: help, matcher: {kind: any_flag, flags: [-h, -help, --help]}}
+  - id: display
+    matcher: {kind: any_flag, flags: [-d, --d, -e, --e, -l, --l, -s, --s]}
+    parameters:
+      - {name: switch_values, semantic: &plain {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+  - id: rewrite_rule
+    matcher: {kind: any_flag, flags: [-r, --r]}
+    parameters:
+      - {name: rule, semantic: *plain, binding: &arg {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: write_back
+    matcher: {kind: any_flag, flags: [-w, --w]}
+    effects_when: {unless_forms: [information, stdin]}
+    effects:
+      - {kind: write_path, namespace_effect: file_or_directory_tree_write, target: {kind: slot, name: inputs}}
+  - id: cpu_profile
+    matcher: {kind: any_flag, flags: [-cpuprofile, --cpuprofile]}
+    parameters:
+      - {name: cpu_profile, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *arg, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: slot, name: cpu_profile}}]
+
+extensions:
+  caushell.profile/source_research: [https://pkg.go.dev/cmd/gofmt, https://go.dev/src/cmd/gofmt/gofmt.go]

@@ -4,6 +4,7 @@ option_scope: leading_options
 opaque_on_unresolved: true
 identity: {canonical_name: bundle, aliases: []}
 trust: {tier: tier_a, source: built_in}
+native_configuration: bundler
 environment_inputs:
   - name: gemfile_environment
     environment: {name: BUNDLE_GEMFILE, empty_is_unset: true}
@@ -119,5 +120,4 @@ extensions:
     - https://bundler.io/man/bundle-exec.1.html
     - https://bundler.io/man/bundle-config.1.html
   caushell.profile/known_limitations:
-    - Gemfile evaluation is opaque Ruby execution, distinct from dependency installation. No Ruby program is interpreted as Bash.
-    - Explicit --gemfile and supplied BUNDLE_GEMFILE select the code input. Upward discovery, gems.rb fallback and persistent Bundler settings remain unresolved without filesystem probing.
+    - Bundle exec checks the selected Gemfile as a script source. Dependency installation and console execution retain their separate execution boundaries.

@@ -3935,13 +3935,18 @@ impl<'p, 'm> BindingState<'p, 'm> {
         }
 
         argument_satisfies_value_constraints(arg.text.as_str(), value_constraints).then(|| {
-            BoundValue::argument_with_node_kind(
+            let value = BoundValue::argument_with_node_kind(
                 arg.text.clone(),
                 arg.quoted,
                 arg.node_kind.clone(),
                 arg.span.clone(),
                 binding_source,
-            )
+            );
+            if arg.runtime_data {
+                value.with_materialization(crate::BoundArgumentMaterialization::RuntimeData)
+            } else {
+                value
+            }
         })
     }
 

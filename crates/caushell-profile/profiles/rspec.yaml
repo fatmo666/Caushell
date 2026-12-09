@@ -1,0 +1,84 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: rspec}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+opaque_on_unresolved: true
+
+environment_inputs:
+  - name: spec_options
+    environment: {name: SPEC_OPTS, empty_is_unset: true}
+    require_observation: true
+    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+configuration_files: {syntax: rspec, modifier: options_file, operand: options_path}
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: run_specs
+    selector: {kind: all, items: [{kind: not, item: *info}, {kind: has_positional_at, index: 0}]}
+    parameters:
+      - name: spec_arguments
+        semantic: &plain {kind: plain_value}
+        binding: {kind: remaining_positionals}
+        cardinality: required_many
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^(.+?)(?::[0-9]+)+$', group: 1}
+              target: &spec_path {name: spec_paths, semantic: {kind: path, role: read, purpose: in_process_code}}
+            - matcher: {kind: regex_capture, pattern: '^(.+)\[[0-9:,]+\]$', group: 1}
+              target: *spec_path
+          fallback: *spec_path
+    effects:
+      - {kind: read_path, target: {kind: slot, name: spec_paths}}
+      - {kind: load_in_process_code, target: {kind: slot, name: spec_paths}}
+    stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version]}}
+  - id: switches
+    matcher: {kind: any_flag, flags: [--fail-fast, --no-fail-fast, --dry-run, --no-color, --color, --tty, -b, --backtrace]}
+  - id: selection
+    matcher: {kind: any_flag, flags: [-e, --example, -E, --example-matches, -t, --tag, --seed, --order]}
+    parameters:
+      - {name: selection, semantic: *plain, binding: &operand {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: options_file
+    matcher: {kind: any_flag, flags: [-O, --options]}
+    parameters:
+      - {name: options_path, semantic: *plain, binding: *operand, cardinality: required_many}
+  - id: default_path
+    matcher: {kind: any_flag, flags: [--default-path]}
+    parameters:
+      - {name: default_path, semantic: {kind: path, role: read, purpose: in_process_code}, binding: *operand, cardinality: required_many}
+    effects:
+      - {kind: read_path, target: {kind: slot, name: default_path}}
+      - {kind: load_in_process_code, target: {kind: slot, name: default_path}}
+  - id: runtime_load_path
+    matcher: {kind: any_flag, flags: [-I]}
+    parameters:
+      - name: load_path_list
+        semantic: *plain
+        binding: *operand
+        cardinality: required_many
+        structured_projection:
+          separator: ':'
+          branches: [{matcher: {kind: regex_capture, pattern: '^$', group: 0}}]
+          fallback: {name: load_paths, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects: [{kind: read_path, target: {kind: slot, name: load_paths}}]
+  - id: require
+    matcher: {kind: any_flag, flags: [-r, --require]}
+    parameters:
+      - {name: requires, semantic: {kind: in_process_code_load, load_kind: unknown}, binding: *operand, cardinality: required_many}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: requires}}]
+  - id: formatter
+    matcher: {kind: any_flag, flags: [-f, --format]}
+    parameters:
+      - {name: formats, semantic: *plain, binding: *operand, cardinality: required_many, value_constraints: [{kind: require_match, pattern: '^(p|progress|d|doc|documentation|h|html|j|json|f|failures)$'}]}
+  - id: output
+    matcher: {kind: any_flag, flags: [-o, --out]}
+    parameters:
+      - {name: output_paths, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *operand, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: slot, name: output_paths}}]
+
+extensions:
+  caushell.profile/source_research: [https://github.com/rspec/rspec-core/blob/main/lib/rspec/core/option_parser.rb, https://github.com/rspec/rspec-core/blob/main/lib/rspec/core/configuration_options.rb]

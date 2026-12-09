@@ -1,0 +1,77 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: javac}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+environment_inputs:
+  - name: launcher_arguments
+    environment: {name: JDK_JAVAC_OPTIONS, empty_is_unset: true}
+    require_observation: true
+    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: compile_without_processors
+    selector: {kind: all, items: [&run {kind: not, item: *info}, &no_processing {kind: has_modifier, modifier: no_processing}]}
+    parameters: &sources
+      - name: sources
+        semantic: {kind: path, role: read, purpose: generic_operand}
+        binding: {kind: remaining_positionals}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '^[^@].*\.java$'}]
+    effects: &compile
+      - {kind: read_path, target: {kind: slot, name: sources}}
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target:
+          kind: configured_path
+          sources: [{slot: class_directory, projection: {kind: identity}}]
+          fallback_parent_slots: [sources]
+          missing: unknown
+  - id: compile_with_processor_discovery
+    selector: {kind: all, items: [*run, {kind: not, item: *no_processing}]}
+    operation_semantics_unresolved: true
+    parameters: *sources
+    effects: *compile
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [--help, -help, "-?", --version, -version, --help-extra, -X]}}
+  - {id: no_processing, matcher: {kind: any_flag, flags: ['-proc:none']}}
+  - {id: switches, matcher: {kind: any_flag, flags: [-g, '-g:none', -deprecation, -nowarn, -parameters, -verbose, -Werror, '--enable-preview', '-implicit:none', '-implicit:class']}}
+  - id: output
+    matcher: {kind: any_flag, flags: [-d]}
+    parameters:
+      - {name: class_directory, semantic: &plain {kind: plain_value}, binding: &next {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: class_search
+    matcher: {kind: any_flag, flags: [-cp, -classpath, --class-path, -sourcepath, --source-path, -p, --module-path, --module-source-path, --processor-path, -processorpath, --processor-module-path]}
+    parameters:
+      - name: class_search
+        semantic: *plain
+        binding: *next
+        cardinality: required_many
+        structured_projection:
+          separator: ':'
+          branches: [{matcher: {kind: regex_capture, pattern: '^$', group: 0}}]
+          fallback: {name: class_search_paths, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects_when: {unless_forms: [information]}
+    effects: [{kind: read_path, target: {kind: slot, name: class_search_paths}}]
+  - id: compile_values
+    matcher: {kind: any_flag, flags: [-encoding, -source, --source, -target, --target, --release]}
+    parameters:
+      - {name: values, semantic: *plain, binding: *next, cardinality: required_many}
+  - id: generated_output
+    matcher: {kind: any_flag, flags: [-s, -h]}
+    parameters:
+      - {name: generated_directory, semantic: *plain, binding: *next, cardinality: required_many}
+    effects_when: {unless_forms: [information]}
+    effects:
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: [{slot: generated_directory, projection: {kind: identity}}], missing: unknown}
+
+extensions:
+  caushell.profile/source_research: [https://docs.oracle.com/en/java/javase/25/docs/specs/man/javac.html]

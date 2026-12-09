@@ -107,9 +107,11 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                 && let Some(spelling) = spelling
             {
                 entry_relocation::resolve_backup(spelling, &mut resolver)
-            } else if inputs[index].namespace_effect
-                == Some(caushell_types::PathNamespaceEffect::DirectoryTreeWrite)
-                || matches!(
+            } else if matches!(
+                inputs[index].namespace_effect,
+                Some(caushell_types::PathNamespaceEffect::DirectoryTreeWrite
+                    | caushell_types::PathNamespaceEffect::FileOrDirectoryTreeWrite)
+            ) || matches!(
                     inputs[index].fact.lexical,
                     PathResolution::BoundedPathSet {
                         may_escape: false,
@@ -1005,6 +1007,23 @@ fn target_spelling(
         };
     }
     let bound = bound_invocation(record.result())?;
+    if let Some(index) = slot.strip_prefix("configured_path_").and_then(|s| s.parse::<usize>().ok())
+        && let Some(effect) = bound.effects.get(index)
+        && let EffectTarget::ConfiguredPath(configured) = &effect.target
+        && configured.sources.is_empty()
+        && configured.environment.is_none()
+        && configured.environment_fallbacks.is_empty()
+        && configured.shell_variable.is_none()
+        && configured.relative_to.is_none()
+        && !configured.expand_environment
+        && !configured.expand_user
+        && let Some(default) = &configured.default_value
+    {
+        let spelling = absolute_spelling(default, cwd);
+        if normalize_shell_path(&spelling) == path {
+            return Some(spelling);
+        }
+    }
     if let Some(parameter) = bound
         .bound_parameters
         .iter()

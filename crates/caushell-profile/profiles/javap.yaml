@@ -1,0 +1,48 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: javap}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: inspect_classes
+    selector: {kind: not, item: *info}
+    parameters:
+      - name: class_files
+        semantic: &plain {kind: plain_value}
+        binding: {kind: remaining_positionals}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '^(?:[A-Za-z_$][A-Za-z0-9_.$]*|[^:@]+\.class)$'}]
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^([^:@]+\.class)$', group: 1}
+              target: {name: paths, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects: [{kind: read_path, target: {kind: slot, name: paths}}]
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, -help, --help, "-?", -version, --version]}}
+  - id: switches
+    matcher: {kind: any_flag, flags: [-v, -verbose, -l, -public, -protected, -package, -p, -private, -c, -s, -sysinfo, -constants]}
+  - id: class_search
+    matcher: {kind: any_flag, flags: [-cp, -classpath, --class-path, --module-path]}
+    parameters:
+      - name: class_search
+        semantic: *plain
+        binding: &next {kind: following_matched_flag, operand_mode: equals_or_next_arg}
+        cardinality: required_many
+        structured_projection:
+          separator: ':'
+          branches: [{matcher: {kind: regex_capture, pattern: '^$', group: 0}}]
+          fallback: {name: search_paths, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects: [{kind: read_path, target: {kind: slot, name: search_paths}}]
+  - id: module_selection
+    matcher: {kind: any_flag, flags: [--module, -m, --multi-release]}
+    parameters:
+      - {name: module_selection, semantic: *plain, binding: *next, cardinality: required_many}
+
+extensions:
+  caushell.profile/source_research: [https://docs.oracle.com/en/java/javase/25/docs/specs/man/javap.html]

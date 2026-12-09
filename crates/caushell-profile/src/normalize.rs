@@ -627,8 +627,10 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
                 "APT configuration requires native leading subcommands and config-file options; search order belongs to the native loader",
             ));
         }
-        if contract.syntax == crate::ConfigurationSyntax::Curl
-            && (option_scope != OptionScopePolicy::PermutedOptions
+        if matches!(
+            contract.syntax,
+            crate::ConfigurationSyntax::Curl | crate::ConfigurationSyntax::Rspec
+        ) && (option_scope != OptionScopePolicy::PermutedOptions
                 || subcommands.is_some()
                 || !dispatch_overrides.is_empty())
         {
@@ -3230,6 +3232,9 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
                         && (matches!(target, EffectTarget::ConfiguredPath(_))
                             || matches!(&target, EffectTarget::DerivedPath(path)
                             if path.rule == caushell_types::DerivedPathRule::SiblingFiles))
+                }
+                caushell_types::PathNamespaceEffect::FileOrDirectoryTreeWrite => {
+                    kind == EffectKind::WritePath && matches!(target, EffectTarget::Slot(_))
                 }
                 caushell_types::PathNamespaceEffect::ExistingFileMetadata => {
                     kind == EffectKind::MetadataMutation

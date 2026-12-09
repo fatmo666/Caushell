@@ -174,12 +174,24 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/go.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "gofmt",
+        content: include_str!("../profiles/gofmt.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "jar",
         content: include_str!("../profiles/jar.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "java",
         content: include_str!("../profiles/java.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "javac",
+        content: include_str!("../profiles/javac.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "javap",
+        content: include_str!("../profiles/javap.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "jjs",
@@ -224,6 +236,18 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "rake",
         content: include_str!("../profiles/rake.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "rspec",
+        content: include_str!("../profiles/rspec.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "rubocop",
+        content: include_str!("../profiles/rubocop.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "cucumber",
+        content: include_str!("../profiles/cucumber.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "rustc",
@@ -1926,6 +1950,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/make.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "mvn",
+        content: include_str!("../profiles/mvn.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "ln",
         content: include_str!("../profiles/ln.yaml"),
     },
@@ -2150,6 +2178,14 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/sed.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "bison",
+        content: include_str!("../profiles/bison.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "flex",
+        content: include_str!("../profiles/flex.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "setsid",
         content: include_str!("../profiles/setsid.yaml"),
     },
@@ -2324,6 +2360,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "cmake",
         content: include_str!("../profiles/cmake.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "ctest",
+        content: include_str!("../profiles/ctest.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "deep",

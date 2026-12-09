@@ -8,6 +8,7 @@ use caushell_types::*;
 #[derive(Default)]
 struct Files {
     files: BTreeMap<String, Vec<u8>>,
+    links: BTreeMap<String, String>,
     unavailable: bool,
     tampered: bool,
     forbid_file_reads: bool,
@@ -22,7 +23,11 @@ impl Files {
 
 impl FilesystemView for Files {
     fn entry(&self, path: &str) -> FilesystemEntry {
-        if self.files.contains_key(path) {
+        if let Some(target) = self.links.get(path) {
+            FilesystemEntry::Symlink {
+                target: target.clone(),
+            }
+        } else if self.files.contains_key(path) {
             FilesystemEntry::File
         } else if ["/", "/workspace", "/home", "/home/test", "/certs"].contains(&path)
             || self
@@ -430,4 +435,182 @@ fn explicit_parsing_preserves_a_pending_default_configuration() {
             .iter()
             .any(|s| s.loads_tool_config && s.operation_semantics_unresolved)
     );
+}
+
+fn check_rspec(command: &str, files: Files) -> CheckResponse {
+    ShellQueryCore::new()
+        .with_filesystem_view(Arc::new(files))
+        .check_runtime(RuntimeCheckRequest {
+            intent: CheckIntent::JudgeOnly,
+            session_id: SessionId::new("rspec-configuration"),
+            command: command.into(),
+            shell_kind: ShellKind::Bash,
+            shell_state_before: ShellStateSnapshot::new("/workspace")
+                .with_environment_observation(
+                    "HOME",
+                    ShellEnvironmentValue::Present {
+                        value: "/home/test".into(),
+                    },
+                )
+                .with_environment_observation("XDG_CONFIG_HOME", ShellEnvironmentValue::Absent)
+                .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent)
+                .with_environment_observation("SPEC_OPTS", ShellEnvironmentValue::Absent),
+            home: Some("/home/test".into()),
+            workspace_root: Some("/workspace".into()),
+            runtime: RuntimeMetadata {
+                runtime_name: "test".into(),
+                tool_name: None,
+                shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
+            },
+        })
+}
+
+#[test]
+fn rspec_config_uses_the_same_binding_as_cli_options() {
+    let files = Files::default()
+        .file("/workspace/.rspec", "require 'rspec/core/rake_task'\n\nRSpec::Core::RakeTask.new(:spec)\n--default-path ./\n--require './support files/helper'\n--color\n--format=d\n")
+        .file("/workspace/support files/helper.rb", "")
+        .file("/workspace/spec/demo_spec.rb", "");
+    let response = check_rspec("rspec spec/demo_spec.rb", files);
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    assert!(parse(&response).complete, "{:?}", parse(&response));
+    let trace = format!("{:?}", response.decision_trace.path_targets);
+    assert!(
+        trace.contains("/workspace/support files/helper.rb"),
+        "{trace}"
+    );
+    assert!(!trace.contains("rspec/core/rake_task"));
+}
+
+#[test]
+fn rspec_config_keeps_output_boundaries_and_applies_source_precedence() {
+    for (command, expected) in [
+        ("rspec spec/demo_spec.rb", Decision::NeedApproval),
+        ("rspec --format d spec/demo_spec.rb", Decision::Allow),
+        (
+            "rspec --options ./local-options spec/demo_spec.rb",
+            Decision::Allow,
+        ),
+        (
+            "rspec spec/demo_spec.rb --out /opt/results.txt",
+            Decision::NeedApproval,
+        ),
+    ] {
+        let files = Files::default()
+            .file("/workspace/.rspec", "--out /opt/results.txt\n")
+            .file("/workspace/local-options", "--format d\n")
+            .file("/workspace/spec/demo_spec.rb", "");
+        let response = check_rspec(command, files);
+        assert_eq!(
+            response.decision, expected,
+            "{command}: {:?}",
+            response.reasons
+        );
+        assert!(parse(&response).complete, "{:?}", parse(&response));
+    }
+}
+
+#[test]
+fn rspec_configuration_leaves_unobservable_effects_pending() {
+    for content in ["<%= 'dynamic' %>\n", "--require ./missing\n", "--format\n"] {
+        let files = Files::default()
+            .file("/workspace/.rspec", content)
+            .file("/workspace/spec/demo_spec.rb", "");
+        let response = check_rspec("rspec spec/demo_spec.rb", files);
+        assert_eq!(
+            response.decision,
+            Decision::NeedApproval,
+            "{content:?}: {:?}",
+            response.reasons
+        );
+        assert!(!parse(&response).complete);
+    }
+}
+
+#[test]
+fn rspec_require_checks_the_ruby_file_selected_through_a_symlink() {
+    let mut files = Files::default()
+        .file("/workspace/.rspec", "--require ./support\n")
+        .file("/workspace/spec/demo_spec.rb", "")
+        .file("/opt/library.rb", "");
+    files
+        .links
+        .insert("/workspace/support.rb".into(), "/opt/library.rb".into());
+    let response = check_rspec("rspec spec/demo_spec.rb", files);
+    assert_eq!(
+        response.decision,
+        Decision::NeedApproval,
+        "{:?}",
+        response.reasons
+    );
+    assert!(parse(&response).complete, "{:?}", parse(&response));
+    assert!(
+        response
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("/opt/library.rb")),
+        "{:?}",
+        response.reasons
+    );
+}
+
+#[test]
+fn rspec_comments_and_operands_do_not_turn_into_options() {
+    let files = Files::default()
+        .file(
+            "/workspace/.rspec",
+            "# Example: --out documentation.txt\n--color\n",
+        )
+        .file("/workspace/spec/demo_spec.rb", "");
+    let result = check_rspec("rspec --tty --out '--tty' spec/demo_spec.rb", files);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    let outputs: Vec<_> = result
+        .decision_trace
+        .path_targets
+        .iter()
+        .filter(|fact| fact.operation == PathTargetOperation::Write)
+        .filter_map(|fact| fact.lexical.concrete_path())
+        .collect();
+    assert_eq!(outputs, ["/workspace/--tty"]);
+}
+
+#[test]
+fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
+    for (root, command, expected, output) in [
+        (
+            "cache",
+            "rubocop demo.rb",
+            Decision::Allow,
+            Some("/workspace/cache/rubocop_cache"),
+        ),
+        (
+            "/opt/cache",
+            "rubocop demo.rb",
+            Decision::NeedApproval,
+            Some("/opt/cache/rubocop_cache"),
+        ),
+        (
+            "/opt/cache",
+            "rubocop --cache false demo.rb",
+            Decision::Allow,
+            None,
+        ),
+    ] {
+        let files = Files::default()
+            .file(
+                "/workspace/.rubocop.yml",
+                &format!("AllCops:\n  CacheRootDirectory: {root}\n"),
+            )
+            .file("/workspace/demo.rb", "");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{:?}", result.reasons);
+        let outputs: Vec<_> = result
+            .decision_trace
+            .path_targets
+            .iter()
+            .filter(|fact| fact.operation == PathTargetOperation::Write)
+            .filter_map(|fact| fact.lexical.concrete_path())
+            .collect();
+        assert_eq!(outputs, output.into_iter().collect::<Vec<_>>());
+    }
 }

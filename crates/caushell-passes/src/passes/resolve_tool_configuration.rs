@@ -1,5 +1,6 @@
 mod apt;
 mod pip;
+mod rspec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -91,7 +92,9 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 .iter()
                 .any(|id| id.as_str() == contract.modifier);
             let is_apt = contract.syntax == ConfigurationSyntax::Apt;
+            let is_rspec = contract.syntax == ConfigurationSyntax::Rspec;
             if !is_apt
+                && !is_rspec
                 && !explicit
                 && inputs.iter().all(|input| {
                     matches!(
@@ -111,24 +114,24 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 .flatten();
             // A native loader reads before its own operation, but after shell redirects.
             // Other execution units still invalidate config/content namespace facts.
-            let apt_writes;
-            let apt_namespace_writes;
-            let (input_writes, input_namespace_writes) = if is_apt {
-                apt_writes = possible_writes_excluding_effects(
+            let pre_operation_writes;
+            let pre_operation_namespace_writes;
+            let (input_writes, input_namespace_writes) = if is_apt || is_rspec {
+                pre_operation_writes = possible_writes_excluding_effects(
                     ctx,
                     &records,
                     &mut namespace,
                     record.source_node_id(),
                     true,
                 );
-                apt_namespace_writes = possible_writes_excluding_effects(
+                pre_operation_namespace_writes = possible_writes_excluding_effects(
                     ctx,
                     &records,
                     &mut namespace,
                     record.source_node_id(),
                     false,
                 );
-                (&apt_writes, &apt_namespace_writes)
+                (&pre_operation_writes, &pre_operation_namespace_writes)
             } else {
                 let (writes, namespace_writes) = writes.get_or_insert_with(|| {
                     (
@@ -236,56 +239,19 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
             let ownership = root_option_ownership(profile, invocation);
             let result = if let Some(result) = apt_result {
                 result
-            } else if let (Some(argv), Some(ownership)) = (argv, ownership)
-                && !ownership.ownership_unresolved
-                && ownership.error.is_none()
-                && !original.materialized_projection.shell_expansion_unresolved
-            {
-                let flags = profile
-                    .modifiers
-                    .iter()
-                    .find(|m| m.id.as_str() == contract.modifier)
-                    .map(|m| m.matcher.flag_names())
-                    .unwrap_or_default();
-                let mut index = 0;
-                while index < argv.len() {
-                    let flag = ownership
-                        .flags
-                        .iter()
-                        .find(|(i, f)| *i == index && flags.contains(f));
-                    let span = &invocation.args[index].span;
-                    if let Some((_, flag)) = flag {
-                        let word = &argv[index];
-                        let mut attached = None;
-                        if flag.as_str().starts_with("--") {
-                            attached = word
-                                .strip_prefix(&format!("{}=", flag.as_str()))
-                                .map(str::to_owned);
-                        } else if flag.as_str().len() == 2 {
-                            let letter = flag.as_str().as_bytes()[1] as char;
-                            if let Some(position) = word[1..].find(letter).map(|i| i + 1) {
-                                if position > 1 {
-                                    expansion.push(&word[..position], span);
-                                }
-                                if position + 1 < word.len() {
-                                    attached = Some(word[position + 1..].into());
-                                }
-                            }
-                        }
-                        let path = attached.or_else(|| {
-                            index += 1;
-                            argv.get(index).cloned()
-                        });
-                        if let Some(path) = path {
-                            expansion.file(&path, span, 0, false);
-                        } else {
-                            expansion.error("configuration option has no filename");
-                        }
-                    } else {
-                        expansion.push(&argv[index], span);
-                    }
-                    index += 1;
+            } else if !original.materialized_projection.shell_expansion_unresolved
+                && if is_rspec {
+                    rspec::expand(&mut expansion, *record, invocation, command)
+                } else if let (Some(argv), Some(ownership)) = (argv, ownership)
+                    && !ownership.ownership_unresolved
+                    && ownership.error.is_none()
+                {
+                    expand_explicit_options(&mut expansion, invocation, &argv, &ownership);
+                    true
+                } else {
+                    false
                 }
+            {
                 let mut effective = command.clone();
                 effective.command_name = Some(original.normalized_command_name.clone());
                 effective.command_name_runtime_data = true;
@@ -371,6 +337,81 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
     }
 }
 
+pub(super) fn runtime_token(text: &str, span: &SourceSpan) -> CommandToken {
+    CommandToken {
+        text: text.into(),
+        implicit_input_source: None,
+        runtime_argument_domain: None,
+        runtime_data: true,
+        quoted: false,
+        node_kind: "runtime_word".into(),
+        kind: if text == "--" {
+            CommandTokenKind::DashDash
+        } else if text.starts_with('-') {
+            CommandTokenKind::Flag
+        } else {
+            CommandTokenKind::Arg
+        },
+        span: span.clone(),
+        command_substitutions: Vec::new(),
+    }
+}
+
+fn expand_explicit_options(
+    expansion: &mut Expansion<'_>,
+    invocation: &caushell_profile::ProjectedInvocation,
+    argv: &[String],
+    ownership: &caushell_profile::ScopedOptions,
+) {
+    let contract = expansion.profile.configuration_files.as_ref().unwrap();
+    let flags = expansion
+        .profile
+        .modifiers
+        .iter()
+        .find(|m| m.id.as_str() == contract.modifier)
+        .map(|m| m.matcher.flag_names())
+        .unwrap_or_default();
+    let mut index = 0;
+    while index < argv.len() {
+        let flag = ownership
+            .flags
+            .iter()
+            .find(|(i, f)| *i == index && flags.contains(f));
+        let span = &invocation.args[index].span;
+        if let Some((_, flag)) = flag {
+            let word = &argv[index];
+            let mut attached = None;
+            if flag.as_str().starts_with("--") {
+                attached = word
+                    .strip_prefix(&format!("{}=", flag.as_str()))
+                    .map(str::to_owned);
+            } else if flag.as_str().len() == 2 {
+                let letter = flag.as_str().as_bytes()[1] as char;
+                if let Some(position) = word[1..].find(letter).map(|i| i + 1) {
+                    if position > 1 {
+                        expansion.push(&word[..position], span);
+                    }
+                    if position + 1 < word.len() {
+                        attached = Some(word[position + 1..].into());
+                    }
+                }
+            }
+            let path = attached.or_else(|| {
+                index += 1;
+                argv.get(index).cloned()
+            });
+            if let Some(path) = path {
+                expansion.file(&path, span, 0, false);
+            } else {
+                expansion.error("configuration option has no filename");
+            }
+        } else {
+            expansion.push(&argv[index], span);
+        }
+        index += 1;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputOutcome {
     Loaded,
@@ -407,23 +448,7 @@ impl Expansion<'_> {
             self.error("effective argv budget exceeded");
             return;
         }
-        self.tokens.push(CommandToken {
-            text: text.into(),
-            implicit_input_source: None,
-            runtime_argument_domain: None,
-            runtime_data: true,
-            quoted: false,
-            node_kind: "runtime_word".into(),
-            kind: if text == "--" {
-                CommandTokenKind::DashDash
-            } else if text.starts_with('-') {
-                CommandTokenKind::Flag
-            } else {
-                CommandTokenKind::Arg
-            },
-            span: span.clone(),
-            command_substitutions: Vec::new(),
-        });
+        self.tokens.push(runtime_token(text, span));
     }
 
     fn file(
@@ -433,52 +458,19 @@ impl Expansion<'_> {
         depth: usize,
         missing_ok: bool,
     ) -> InputOutcome {
-        self.requests += 1;
-        if name == "-"
-            || depth >= 8
-            || self.requests > self.request_limit
-            || self.bytes >= self.byte_limit
-        {
-            self.error("configuration input is stdin or exceeds the expansion budget");
+        if depth >= 8 {
+            self.error("configuration nesting exceeds the expansion budget");
             self.paths.push(None);
             return InputOutcome::Unknown;
         }
-        let path = if name.starts_with('/') {
-            Some(name.into())
-        } else {
-            self.cwd
-                .map(|cwd| format!("{}/{name}", cwd.trim_end_matches('/')))
+        let (concrete, bytes) = match self.observe_file(name, missing_ok) {
+            Ok(observation) => observation,
+            Err(outcome) => return outcome,
         };
-        let Some(path) = path else {
-            self.error("configuration working directory is not uniquely known");
-            self.paths.push(None);
-            return InputOutcome::Unknown;
-        };
-        let (read, concrete) = self.read(&path);
-        let bytes = read
-            .complete_bytes(&concrete, MAX_FILE_CONTENT_BYTES)
-            .map(<[u8]>::to_vec);
-        let status = read.observation.status;
-        self.evidence.files.push(read.observation);
-        if status == FileContentStatus::Missing && missing_ok {
-            return InputOutcome::Missing;
-        }
-        self.paths.push(Some(concrete.clone()));
-        let Some(bytes) = bytes else {
-            self.error(format!(
-                "configuration content observation is {status:?}: {path}"
-            ));
-            return InputOutcome::Unknown;
-        };
-        self.bytes += bytes.len();
-        if self.bytes > self.byte_limit || self.stack.contains(&concrete) {
-            self.error("configuration expansion is cyclic or exceeds its byte budget");
-            return InputOutcome::Unknown;
-        }
         self.stack.push(concrete.clone());
         let parsed = parse_configuration(self.profile, &bytes);
         for error in parsed.errors {
-            self.error(format!("{path}:{}: {}", error.line, error.detail));
+            self.error(format!("{concrete}:{}: {}", error.line, error.detail));
         }
         for option in parsed.options {
             if self.evidence.options.len() >= 2048 {
@@ -522,6 +514,52 @@ impl Expansion<'_> {
         }
         self.stack.pop();
         InputOutcome::Loaded
+    }
+
+    fn observe_file(
+        &mut self,
+        name: &str,
+        missing_ok: bool,
+    ) -> Result<(String, Vec<u8>), InputOutcome> {
+        self.requests += 1;
+        if name == "-" || self.requests > self.request_limit || self.bytes >= self.byte_limit {
+            self.error("configuration input is stdin or exceeds the expansion budget");
+            self.paths.push(None);
+            return Err(InputOutcome::Unknown);
+        }
+        let path = if name.starts_with('/') {
+            Some(name.into())
+        } else {
+            self.cwd
+                .map(|cwd| format!("{}/{name}", cwd.trim_end_matches('/')))
+        };
+        let Some(path) = path else {
+            self.error("configuration working directory is not uniquely known");
+            self.paths.push(None);
+            return Err(InputOutcome::Unknown);
+        };
+        let (read, concrete) = self.read(&path);
+        let bytes = read
+            .complete_bytes(&concrete, MAX_FILE_CONTENT_BYTES)
+            .map(<[u8]>::to_vec);
+        let status = read.observation.status;
+        self.evidence.files.push(read.observation);
+        if status == FileContentStatus::Missing && missing_ok {
+            return Err(InputOutcome::Missing);
+        }
+        self.paths.push(Some(concrete.clone()));
+        let Some(bytes) = bytes else {
+            self.error(format!(
+                "configuration content observation is {status:?}: {path}"
+            ));
+            return Err(InputOutcome::Unknown);
+        };
+        self.bytes += bytes.len();
+        if self.bytes > self.byte_limit || self.stack.contains(&concrete) {
+            self.error("configuration expansion is cyclic or exceeds its byte budget");
+            return Err(InputOutcome::Unknown);
+        }
+        Ok((concrete, bytes))
     }
 
     fn read(&mut self, path: &str) -> (FileContentRead, String) {
