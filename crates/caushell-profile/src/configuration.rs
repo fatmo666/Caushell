@@ -281,3 +281,41 @@ pub fn parse_rubocop_cache_settings(bytes: &[u8]) -> Option<RubocopCacheSettings
         enabled: all_cops["UseCache"].as_bool(),
     })
 }
+
+pub enum CucumberProfileArguments {
+    ShellWords(String),
+    Argv(Vec<String>),
+}
+
+pub fn parse_cucumber_default_profile(bytes: &[u8]) -> Option<CucumberProfileArguments> {
+    use serde_yaml::Value;
+    if bytes.windows(2).any(|window| window == b"<%") {
+        return None;
+    }
+    let Value::Mapping(profiles) = serde_yaml::from_slice(bytes).ok()? else {
+        return None;
+    };
+    let mut default = CucumberProfileArguments::Argv(Vec::new());
+    for (key, value) in profiles {
+        let Value::String(name) = key else {
+            return None;
+        };
+        let options = match value {
+            Value::String(text) => CucumberProfileArguments::ShellWords(text),
+            Value::Sequence(items) => CucumberProfileArguments::Argv(
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::String(word) => Some(word),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+            _ => return None,
+        };
+        if name == "default" {
+            default = options;
+        }
+    }
+    Some(default)
+}

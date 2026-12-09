@@ -1614,9 +1614,14 @@ pub struct HostRiskEffectMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectoryFileSelection {
-    pub suffix: String,
-    pub include_hidden: bool,
+pub enum DirectoryFileSelection {
+    Enumerated {
+        suffix: String,
+        include_hidden: bool,
+    },
+    Generated {
+        extension: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,12 +7,6 @@ option_matching: exact_names
 opaque_on_unresolved: true
 native_configuration: maven
 
-environment_inputs:
-  - name: launcher_arguments
-    environment: {name: MAVEN_ARGS, empty_is_unset: true}
-    require_observation: true
-    semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
-
 forms:
   - id: information
     selector: &information {kind: has_modifier, modifier: information}

@@ -62,7 +62,9 @@ pub(super) fn resolve_native_configuration(
             rubocop::resolve(profile, registry, session, request, entry, context, ctx);
         }
         Some(NativeConfigurationSyntax::Maven) => {
-            resolve_maven_launcher_configuration(registry, session, request, entry, context, ctx);
+            resolve_maven_launcher_configuration(
+                profile, registry, session, request, entry, context, ctx,
+            );
         }
         Some(NativeConfigurationSyntax::CTest) => {
             resolve_ctest_configuration(registry, session, request, entry, context, ctx);
@@ -77,12 +79,34 @@ pub(super) fn resolve_native_configuration(
 
 fn resolve_cucumber_default(entry: &mut ExpandedFrontierEntry) {
     let index = program_command_index(entry);
+    let command = &entry.parsed_scope.commands[index];
+    let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
     let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
         return;
     };
     let bound = &mut resolved.bound;
-    if bound.form_id.as_str() != "run_features"
-        || bound.operation_semantics_unresolved
+    if bound.form_id.as_str() != "run_features" {
+        return;
+    }
+    let publish_disabled = environment.scalar("CUCUMBER_PUBLISH_TOKEN") == Ok(None)
+        && environment
+            .scalar("CUCUMBER_PUBLISH_ENABLED")
+            .is_ok_and(|value| {
+                value.is_none_or(|text| {
+                    text.split('\n').any(|line| {
+                        ["false", "no", "0"]
+                            .iter()
+                            .any(|value| line.eq_ignore_ascii_case(value))
+                    })
+                })
+            });
+    if !publish_disabled {
+        caushell_profile::mark_configuration_pending(
+            bound,
+            "Cucumber report publication is enabled or unresolved",
+        );
+    }
+    if bound.operation_semantics_unresolved
         || !decoded_task_arguments(bound, "feature_arguments").is_some_and(|args| args.is_empty())
     {
         return;
@@ -97,6 +121,7 @@ fn resolve_cucumber_default(entry: &mut ExpandedFrontierEntry) {
 }
 
 fn resolve_maven_launcher_configuration(
+    profile: &CommandProfile,
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
@@ -123,6 +148,11 @@ fn resolve_maven_launcher_configuration(
         &observations,
     );
     let pending = (|| {
+        if !environment.scalar("MAVEN_ARGS").is_ok_and(|value| {
+            value.is_none_or(|text| maven_switches(profile, text.split([' ', '\t', '\n'])))
+        }) {
+            return Some("Maven launcher arguments may supply unbound options");
+        }
         if !environment.scalar("MAVEN_OPTS").is_ok_and(|value| {
             value.is_none_or(|text| jvm_memory_options(text, [' ', '\t']))
         }) {
@@ -178,7 +208,12 @@ fn resolve_maven_launcher_configuration(
                                 if name == "jvm.config" {
                                     jvm_memory_options(text, [' ', '\t', '\n', '\r'])
                                 } else {
-                                    text.trim().is_empty()
+                                    maven_switches(
+                                        profile,
+                                        text.lines()
+                                            .filter(|line| !line.starts_with('#'))
+                                            .flat_map(|line| line.split([' ', '\t'])),
+                                    )
                                 }
                             })
                         {
@@ -205,6 +240,22 @@ fn resolve_maven_launcher_configuration(
     {
         caushell_profile::mark_configuration_pending(&mut resolved.bound, reason);
     }
+}
+
+fn maven_switches<'a>(profile: &CommandProfile, words: impl Iterator<Item = &'a str>) -> bool {
+    let switches = profile
+        .modifiers
+        .iter()
+        .find(|modifier| modifier.id.as_str() == "switches");
+    words.filter(|word| !word.is_empty()).all(|word| {
+        switches.is_some_and(|modifier| {
+            modifier
+                .matcher
+                .flag_names()
+                .iter()
+                .any(|flag| flag.as_str() == word)
+        })
+    })
 }
 
 fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool {

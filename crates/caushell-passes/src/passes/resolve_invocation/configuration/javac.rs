@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use caushell_profile::{
-    CommandProfile, ExecutionEnvironment, ProfileRegistry, ResolveInvocationArtifactResult,
-    mark_configuration_pending, root_option_ownership,
+    CommandProfile, DirectoryFileSelection, EffectTarget, ExecutionEnvironment, ProfileRegistry,
+    ResolveInvocationArtifactResult, mark_configuration_pending, root_option_ownership,
 };
 use caushell_runner::{EffectiveCwd, RunnerContext, SessionView};
 use caushell_types::{CheckRequest, FilesystemEntry};
@@ -24,11 +24,21 @@ pub(super) fn resolve(
     context: &ProgramSourceContext,
     ctx: &RunnerContext,
 ) {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+    let index = program_command_index(entry);
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
         return;
     };
     if resolved.bound.form_id.as_str() != "compile" {
         return;
+    }
+    for effect in &mut resolved.bound.effects {
+        if matches!(&effect.target, EffectTarget::ConfiguredPath(path)
+            if path.sources.iter().any(|source| source.slot.as_str() == "class_directory"))
+        {
+            effect.directory_file_selection = Some(DirectoryFileSelection::Generated {
+                extension: "class".into(),
+            });
+        }
     }
 
     let processing_mode = root_option_ownership(
@@ -55,7 +65,6 @@ pub(super) fn resolve(
             .applied_modifiers
             .iter()
             .any(|id| id.as_str() == "processors");
-    let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
     let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
     let class_path = match decoded_task_arguments(&resolved.bound, "class_path") {

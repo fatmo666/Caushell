@@ -172,7 +172,7 @@ fn resolve_formatting(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
         Some(None | Some("1" | "t" | "T" | "true" | "TRUE" | "True")) => {
             let mut effect = Effect::new(EffectKind::WritePath).for_slot("inputs");
             effect.namespace_effect = Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
-            effect.directory_file_selection = Some(DirectoryFileSelection {
+            effect.directory_file_selection = Some(DirectoryFileSelection::Enumerated {
                 suffix: ".go".into(),
                 include_hidden: false,
             });

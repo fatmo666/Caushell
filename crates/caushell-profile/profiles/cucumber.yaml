@@ -8,15 +8,6 @@ native_configuration: cucumber
 
 argument_files:
   - {prefix: '@', possible_effects: [read_path, write_path]}
-environment_inputs:
-  - name: publish_enabled
-    environment: {name: CUCUMBER_PUBLISH_ENABLED, empty_is_unset: true}
-    require_observation: true
-    semantic: &opaque {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
-  - name: publish_token
-    environment: {name: CUCUMBER_PUBLISH_TOKEN, empty_is_unset: true}
-    require_observation: true
-    semantic: *opaque
 implicit_config_files:
   - id: cucumber_profiles
     before_command_effects: true

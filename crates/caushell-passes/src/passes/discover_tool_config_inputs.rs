@@ -1,10 +1,13 @@
 use std::{cell::OnceCell, collections::BTreeSet};
 
 use caushell_profile::{
-    ArgumentFieldCount, BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, Effect,
-    EffectKind, EffectTarget, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource,
-    PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults,
-    ResolveInvocationArtifactResult, SessionValue, argument_structure, materialize_command_name,
+    ArgumentFieldCount, BoundInvocation, CommandProfile, ConfiguredPathMissing,
+    ConfiguredPathTarget, CucumberProfileArguments, Effect, EffectKind, EffectTarget,
+    EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource, InvocationRuntimeContext,
+    NativeConfigurationSyntax, PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults,
+    ResolveInvocationArtifactResult, SessionValue, argument_structure, bind_invocation,
+    materialize_command_name, parse_cucumber_default_profile, project_invocation,
+    root_option_ownership, select_invocation,
 };
 use caushell_runner::{
     CwdPathContext, ExecutionAccountHome, RunnerContext, SessionTransformPass, SessionView,
@@ -14,8 +17,10 @@ use caushell_types::{
     ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
+use super::resolve_tool_configuration::runtime_token;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{collect_effect_mutation_targets, collect_redirection_path_facts};
+use crate::support::ruby_shell_words::ruby_shell_words;
 use crate::support::{ExecutionResolveRecordRef, graph_backed_execution_resolve_records};
 
 pub struct DiscoverToolConfigInputsPass {
@@ -71,7 +76,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             else {
                 continue;
             };
-            let Some(_command) = record.command() else {
+            let Some(command) = record.command() else {
                 continue;
             };
             let environment = record.environment();
@@ -82,7 +87,9 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                 if stock_initialization(input) {
                     continue;
                 }
-                if disabled(input, record) {
+                let cucumber =
+                    profile.native_configuration == Some(NativeConfigurationSyntax::Cucumber);
+                if disabled(input, record) || (cucumber && cucumber_skips_config(profile, record)) {
                     discovered.push(evidence(
                         record,
                         input,
@@ -91,7 +98,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                         None,
                         ToolConfigInputStatus::Disabled,
                         Vec::new(),
-                        "disabled before option parsing",
+                        "tool options skip this configuration",
                     ));
                     continue;
                 }
@@ -108,7 +115,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                 } else {
                     &writes
                 };
-                for (index, source) in input.sources.iter().enumerate() {
+                'sources: for (index, source) in input.sources.iter().enumerate() {
                     let (origin, directory, suffix, suppressed) = match source {
                         ImplicitConfigSource::EnvironmentDirectory {
                             name,
@@ -207,6 +214,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                             })
                             .collect()
                     };
+                    let one_path = paths.len() == 1;
                     for path in paths {
                         let Some(path) = path else {
                             discovered.push(evidence(
@@ -250,6 +258,20 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                                 ToolConfigInputStatus::Absent,
                                 "configuration path is absent".to_owned(),
                             )
+                        } else if cucumber
+                            && concrete.is_some_and(|file| {
+                                let cap = caushell_runner::MAX_FILE_CONTENT_BYTES;
+                                let read = view.read_file(file, cap);
+                                read.complete_bytes(file, cap).is_some_and(|bytes| {
+                                    cucumber_config_has_only_data_options(profile, command, bytes)
+                                })
+                            })
+                        {
+                            (
+                                ToolConfigInputStatus::Resolved,
+                                "Cucumber profile options resolve to data-only arguments"
+                                    .to_owned(),
+                            )
                         } else {
                             (
                                 ToolConfigInputStatus::Opaque,
@@ -270,6 +292,15 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                         );
                         item.resolved_path = resolved_path;
                         discovered.push(item);
+                        if cucumber
+                            && one_path
+                            && matches!(
+                                status,
+                                ToolConfigInputStatus::Resolved | ToolConfigInputStatus::Opaque
+                            )
+                        {
+                            break 'sources;
+                        }
                     }
                 }
             }
@@ -293,6 +324,60 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             });
         }
     }
+}
+
+fn cucumber_skips_config(profile: &CommandProfile, record: ExecutionResolveRecordRef<'_>) -> bool {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
+        return false;
+    };
+    resolved.bound.form_id.as_str() == "information"
+        || root_option_ownership(profile, &resolved.materialized_projection.invocation).is_some_and(
+            |options| {
+                !options.ownership_unresolved
+                    && options.error.is_none()
+                    && options
+                        .flags
+                        .iter()
+                        .any(|(_, flag)| matches!(flag.as_str(), "-P" | "--no-profile"))
+            },
+        )
+}
+
+fn cucumber_config_has_only_data_options(
+    profile: &CommandProfile,
+    command: &caushell_parse::CommandFact,
+    bytes: &[u8],
+) -> bool {
+    let words = match parse_cucumber_default_profile(bytes) {
+        Some(CucumberProfileArguments::Argv(words)) => words,
+        Some(CucumberProfileArguments::ShellWords(text)) => {
+            let Ok(words) = ruby_shell_words(&text) else {
+                return false;
+            };
+            words
+        }
+        None => return false,
+    };
+    let mut command = command.clone();
+    command.tokens = words
+        .iter()
+        .map(|word| runtime_token(word, &command.span))
+        .collect();
+    let invocation = project_invocation(&command, InvocationRuntimeContext::default());
+    let Ok(selection) = select_invocation(profile, &invocation) else {
+        return false;
+    };
+    let bound = bind_invocation(profile, &invocation, &selection);
+    !bound.operation_semantics_unresolved
+        && bound.residuals.is_empty()
+        && bound.form_id.as_str() == "run_features"
+        && bound
+            .applied_modifiers
+            .iter()
+            .all(|id| matches!(id.as_str(), "switches" | "selection" | "formatter"))
+        && bound.bound_parameters.iter().all(|parameter| {
+            parameter.name.as_str() != "feature_paths" || parameter.values.is_empty()
+        })
 }
 
 fn stock_initialization(input: &ImplicitConfigFile) -> bool {
