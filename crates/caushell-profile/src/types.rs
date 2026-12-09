@@ -798,6 +798,8 @@ pub enum FlagOperandMode {
     WordAttachedOrNextArg,
     NextPositional,
     NextArg,
+    /// Accept an exact option followed by a separate argument or `=value`.
+    EqualsOrNextArg,
     /// Zip include/exclude patterns: one attached value, or a separated list.
     ZipPatternList,
     /// Attached/inline value, otherwise the immediate non-option argv value.
@@ -1860,6 +1862,9 @@ pub enum OptionScopePolicy {
     /// Parse declared options even after non-option data, up to the real
     /// terminator. Preserve original argv ordering and argument ownership.
     PermutedOptions,
+    /// One positional list with options before and after it. Unknown flags
+    /// and subsequent positional arguments belong to the invoked program.
+    PermutedOptionsWithForwarding,
 }
 
 /// How option names are recognized, independent of where options may occur.

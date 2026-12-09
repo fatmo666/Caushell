@@ -113,6 +113,7 @@ pub enum RawOptionScopePolicy {
     LeadingOptions,
     LeadingOptionsWithOperand,
     PermutedOptions,
+    PermutedOptionsWithForwarding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -637,6 +638,7 @@ pub enum RawFlagOperandMode {
     WordAttachedOrNextArg,
     NextPositional,
     NextArg,
+    EqualsOrNextArg,
     ZipPatternList,
     OptionalNextArg,
     SecondArg,

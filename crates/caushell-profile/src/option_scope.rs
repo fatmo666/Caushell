@@ -411,6 +411,7 @@ pub(crate) fn scan_leading_options(
     matching: OptionMatchingPolicy,
     prefixes: OptionPrefixPolicy,
     permuted: bool,
+    forwards_unknown_flags: bool,
     positional_prefix: Option<usize>,
     operand_matcher: Option<&crate::OptionOperandMatcher>,
     exact_option_words: &[FlagName],
@@ -439,6 +440,8 @@ pub(crate) fn scan_leading_options(
     };
     let mut index = scope.start_index;
     let mut trailing = false;
+    let mut positional_list_closed = false;
+    let mut forwarded_value_expected = false;
     let ends_scope: BTreeSet<_> = modifiers
         .iter()
         .filter(|m| m.ends_option_scope)
@@ -552,7 +555,7 @@ pub(crate) fn scan_leading_options(
                 continue;
             }
             result.terminator = Some(index);
-            result.scope.end_index = index + 1;
+            result.scope.end_index = if forwards_unknown_flags { scope.end_index } else { index + 1 };
             return result;
         }
         if !prefixes.is_option(token)
@@ -565,6 +568,15 @@ pub(crate) fn scan_leading_options(
                 None => crate::bind::argument_matches_value_matcher(token, &grammar.matcher),
             })
         {
+            if positional_list_closed {
+                if !std::mem::take(&mut forwarded_value_expected) {
+                    result.scope.end_index = scope.end_index;
+                    break;
+                }
+                index += 1;
+                result.scope.end_index = index;
+                continue;
+            }
             if let Some(positionals) = &mut result.positionals {
                 if positional_prefix.is_some_and(|limit| positionals.len() >= limit) {
                     break;
@@ -579,6 +591,9 @@ pub(crate) fn scan_leading_options(
             }
             break;
         }
+        positional_list_closed |= forwards_unknown_flags
+            && result.positionals.as_ref().is_some_and(|items| !items.is_empty());
+        forwarded_value_expected = false;
         let mut token_flags = Vec::new();
         let mode_and_inline = if token.starts_with("--") {
             let (name, inline) = token
@@ -608,7 +623,8 @@ pub(crate) fn scan_leading_options(
                         && matches!(
                             mode,
                             Some(
-                                FlagOperandMode::InlineOnly
+                                FlagOperandMode::EqualsOrNextArg
+                                    | FlagOperandMode::InlineOnly
                                     | FlagOperandMode::OptionalInlineOnly
                                     | FlagOperandMode::InlineOrShortAttached
                                     | FlagOperandMode::OptionalInlineOrShortAttached
@@ -700,6 +716,13 @@ pub(crate) fn scan_leading_options(
         };
         let (mode, inline, short) = match mode_and_inline {
             Ok(parsed) => parsed,
+            Err(_) if forwards_unknown_flags && structure.exact && token_flags.is_empty() => {
+                positional_list_closed = true;
+                forwarded_value_expected = !token.contains('=');
+                index += 1;
+                result.scope.end_index = index;
+                continue;
+            }
             Err(error) => {
                 // Even if the later member's arity is unknown, earlier
                 // decoded members of this cluster are confirmed options.
@@ -777,6 +800,7 @@ pub(crate) fn scan_leading_options(
             match mode {
                 Some(
                     FlagOperandMode::NextArg
+                    | FlagOperandMode::EqualsOrNextArg
                     | FlagOperandMode::NextPositional
                     | FlagOperandMode::WordAttachedOrNextArg,
                 ) => 1,
@@ -844,6 +868,9 @@ pub(crate) fn scan_leading_options(
         };
         result.scope.end_index = index;
         if ends {
+            if forwards_unknown_flags {
+                result.scope.end_index = scope.end_index;
+            }
             return result;
         }
     }

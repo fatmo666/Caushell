@@ -433,7 +433,8 @@ fn scoped_options(
         crate::OptionScopePolicy::AllArguments => None,
         crate::OptionScopePolicy::LeadingOptions
         | crate::OptionScopePolicy::LeadingOptionsWithOperand
-        | crate::OptionScopePolicy::PermutedOptions => {
+        | crate::OptionScopePolicy::PermutedOptions
+        | crate::OptionScopePolicy::PermutedOptionsWithForwarding => {
             Some(crate::option_scope::scan_leading_options(
                 projection,
                 scope,
@@ -442,6 +443,7 @@ fn scoped_options(
                 matching,
                 prefixes,
                 policy != crate::OptionScopePolicy::LeadingOptions,
+                policy == crate::OptionScopePolicy::PermutedOptionsWithForwarding,
                 (policy == crate::OptionScopePolicy::LeadingOptionsWithOperand).then_some(1),
                 operand_matcher,
                 exact_option_words,
@@ -3844,7 +3846,9 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 binding_source,
                 value_constraints,
             ),
-            FlagOperandMode::NextArg | FlagOperandMode::WordAttachedOrNextArg => self
+            FlagOperandMode::NextArg
+            | FlagOperandMode::EqualsOrNextArg
+            | FlagOperandMode::WordAttachedOrNextArg => self
                 .consume_immediate_arg_after(flag_index, scope, binding_source, value_constraints),
             FlagOperandMode::OptionalNextArg => {
                 if self.optional_operand_available(flag_index, scope) {
@@ -5559,6 +5563,12 @@ fn owned_flag_token_binding_match<'a>(
         return Some(FlagTokenMatch::LongInlineOperand(value));
     }
     if matching == OptionMatchingPolicy::ExactNames
+        && mode == FlagOperandMode::EqualsOrNextArg
+        && let Some(value) = token.strip_prefix(flag).and_then(|suffix| suffix.strip_prefix('='))
+    {
+        return Some(FlagTokenMatch::LongInlineOperand(value));
+    }
+    if matching == OptionMatchingPolicy::ExactNames
         && mode_allows_inline_word_operand(mode)
         && let Some(value) = inline_word_flag_operand(token, flag)
     {
@@ -5645,7 +5655,8 @@ fn inline_long_flag_operand<'a>(token_text: &'a str, flag_name: &str) -> Option<
 fn mode_allows_inline_word_operand(mode: FlagOperandMode) -> bool {
     matches!(
         mode,
-        FlagOperandMode::InlineOnly
+        FlagOperandMode::EqualsOrNextArg
+            | FlagOperandMode::InlineOnly
             | FlagOperandMode::OptionalInlineOnly
             | FlagOperandMode::InlineOrShortAttached
             | FlagOperandMode::OptionalInlineOrShortAttached

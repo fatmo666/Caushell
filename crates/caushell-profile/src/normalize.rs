@@ -1129,6 +1129,9 @@ fn normalize_option_scope(raw: RawOptionScopePolicy) -> OptionScopePolicy {
             OptionScopePolicy::LeadingOptionsWithOperand
         }
         RawOptionScopePolicy::PermutedOptions => OptionScopePolicy::PermutedOptions,
+        RawOptionScopePolicy::PermutedOptionsWithForwarding => {
+            OptionScopePolicy::PermutedOptionsWithForwarding
+        }
     }
 }
 
@@ -2802,6 +2805,7 @@ fn normalize_flag_operand_mode(raw: RawFlagOperandMode) -> FlagOperandMode {
         RawFlagOperandMode::WordAttachedOrNextArg => FlagOperandMode::WordAttachedOrNextArg,
         RawFlagOperandMode::NextPositional => FlagOperandMode::NextPositional,
         RawFlagOperandMode::NextArg => FlagOperandMode::NextArg,
+        RawFlagOperandMode::EqualsOrNextArg => FlagOperandMode::EqualsOrNextArg,
         RawFlagOperandMode::ZipPatternList => FlagOperandMode::ZipPatternList,
         RawFlagOperandMode::OptionalNextArg => FlagOperandMode::OptionalNextArg,
         RawFlagOperandMode::SecondArg => FlagOperandMode::SecondArg,

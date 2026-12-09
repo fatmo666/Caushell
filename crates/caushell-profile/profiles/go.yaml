@@ -56,6 +56,179 @@ forms:
       kind: slot
       name: source_program
 subcommands:
+  roots:
+    - name: test
+      option_scope: permuted_options_with_forwarding
+      option_matching: exact_names
+      forms:
+        - id: test_packages
+          selector: {kind: all, items: []}
+          parameters:
+            - name: packages
+              semantic: &plain {kind: plain_value}
+              binding: {kind: remaining_positionals}
+              cardinality: optional_many
+              structured_projection:
+                branches:
+                  - matcher: {kind: regex_capture, pattern: '^((?:/|\.\.?/).*?|\.{1,2}|[^/]+\.go)(?:\.\.\.)?$', group: 1}
+                    target: {name: package_paths, semantic: {kind: path, role: read, purpose: in_process_code}}
+            - {name: forwarded_args, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
+          effects:
+            - {kind: read_path, target: {kind: slot, name: package_paths}}
+            - {kind: load_in_process_code, target: {kind: slot, name: package_paths}}
+      modifiers:
+        - {id: pass_test_arguments, matcher: {kind: any_flag, flags: [-args, --args]}, ends_option_scope: true}
+        - id: switches
+          matcher:
+            kind: any_flag
+            flags: [
+              -a, --a, -c, --c, -cover, --cover, -json, --json, -linkshared, --linkshared, -msan, --msan, -asan,
+              --asan, -race, --race, -modcacherw, --modcacherw, -n, --n, -trimpath, --trimpath, -work, --work, -x,
+              --x, -artifacts, --artifacts, -benchmem, --benchmem, -failfast, --failfast, -fullpath, --fullpath,
+              -short, --short, -v, --v, -test.artifacts, --test.artifacts, -test.benchmem, --test.benchmem,
+              -test.failfast, --test.failfast, -test.fullpath, --test.fullpath, -test.short, --test.short, -test.v,
+              --test.v
+            ]
+          parameters:
+            - {name: switch_values, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+        - id: options
+          matcher:
+            kind: any_flag
+            flags: [
+              -asmflags, --asmflags, -buildmode, --buildmode, -buildvcs, --buildvcs, -compiler, --compiler,
+              -covermode, --covermode, -coverpkg, --coverpkg, -gcflags, --gcflags, -gccgoflags, --gccgoflags,
+              -installsuffix, --installsuffix, -ldflags, --ldflags, -mod, --mod, -modfile, --modfile, -overlay,
+              --overlay, -p, --p, -pgo, --pgo, -pkgdir, --pkgdir, -tags, --tags, -vet, --vet, -bench, --bench,
+              -benchtime, --benchtime, -blockprofilerate, --blockprofilerate, -count, --count, -cpu, --cpu, -fuzz,
+              --fuzz, -fuzzminimizetime, --fuzzminimizetime, -fuzztime, --fuzztime, -list, --list, -memprofilerate,
+              --memprofilerate, -mutexprofilefraction, --mutexprofilefraction, -parallel, --parallel, -run, --run,
+              -shuffle, --shuffle, -skip, --skip, -timeout, --timeout, -test.bench, --test.bench, -test.benchtime,
+              --test.benchtime, -test.blockprofilerate, --test.blockprofilerate, -test.count, --test.count,
+              -test.cpu, --test.cpu, -test.fuzz, --test.fuzz, -test.fuzzminimizetime, --test.fuzzminimizetime,
+              -test.fuzztime, --test.fuzztime, -test.list, --test.list, -test.memprofilerate,
+              --test.memprofilerate, -test.mutexprofilefraction, --test.mutexprofilefraction, -test.parallel,
+              --test.parallel, -test.run, --test.run, -test.shuffle, --test.shuffle, -test.skip, --test.skip,
+              -test.timeout, --test.timeout
+            ]
+          parameters:
+            - {name: option_values, semantic: *plain, binding: &option_value {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+        - id: output_directory
+          matcher: {kind: any_flag, flags: [-outputdir, --outputdir, -test.outputdir, --test.outputdir]}
+          parameters:
+            - {name: output_directory, semantic: *plain, binding: *option_value, cardinality: required_many}
+        - id: test_binary
+          matcher: {kind: any_flag, flags: [-o, --o]}
+          parameters:
+            - {name: test_binary, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: test_binary, projection: {kind: identity}}]
+                missing: skip
+        - id: coverage_profile
+          matcher: {kind: any_flag, flags: [-coverprofile, --coverprofile]}
+          parameters:
+            - {name: coverage_profile, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: coverage_profile, projection: {kind: identity}}]
+                missing: skip
+        - id: block_profile
+          matcher: {kind: any_flag, flags: [-blockprofile, --blockprofile, -test.blockprofile, --test.blockprofile]}
+          parameters:
+            - {name: block_profile, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: block_profile, projection: {kind: identity}}]
+                relative_to: &output_anchor {slot: output_directory}
+                missing: skip
+        - id: cpu_profile
+          matcher: {kind: any_flag, flags: [-cpuprofile, --cpuprofile, -test.cpuprofile, --test.cpuprofile]}
+          parameters:
+            - {name: cpu_profile, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: cpu_profile, projection: {kind: identity}}]
+                relative_to: *output_anchor
+                missing: skip
+        - id: memory_profile
+          matcher: {kind: any_flag, flags: [-memprofile, --memprofile, -test.memprofile, --test.memprofile]}
+          parameters:
+            - {name: memory_profile, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: memory_profile, projection: {kind: identity}}]
+                relative_to: *output_anchor
+                missing: skip
+        - id: mutex_profile
+          matcher: {kind: any_flag, flags: [-mutexprofile, --mutexprofile, -test.mutexprofile, --test.mutexprofile]}
+          parameters:
+            - {name: mutex_profile, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: mutex_profile, projection: {kind: identity}}]
+                relative_to: *output_anchor
+                missing: skip
+        - id: trace_output
+          matcher: {kind: any_flag, flags: [-trace, --trace, -test.trace, --test.trace]}
+          parameters:
+            - {name: trace_output, semantic: *plain, binding: *option_value, cardinality: required_many}
+          effects:
+            - kind: write_path
+              target:
+                kind: configured_path
+                sources: [{slot: trace_output, projection: {kind: identity}}]
+                relative_to: *output_anchor
+                missing: skip
+        - id: exec_wrapper
+          matcher: {kind: any_flag, flags: [-exec, --exec]}
+          parameters:
+            - name: wrapper
+              semantic: *plain
+              binding: *option_value
+              cardinality: required_many
+              structured_projection:
+                last_value_only: true
+                branches:
+                  - {matcher: {kind: regex_capture, pattern: '^$', group: 0}}
+                  - matcher: {kind: regex_capture, pattern: '^[^\s"\x27]+$', group: 0}
+                    target: {name: wrapper_command, semantic: {kind: command_ref, dispatch: command_name}}
+                fallback:
+                  name: wrapper_payload
+                  semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+          effects:
+            - {kind: dispatch_command, target: {kind: dispatch, command: wrapper_command}}
+            - {kind: execute_payload, target: {kind: slot, name: wrapper_payload}}
+        - id: tool_wrapper
+          matcher: {kind: any_flag, flags: [-toolexec, --toolexec]}
+          parameters:
+            - name: tool_wrapper
+              semantic: *plain
+              binding: *option_value
+              cardinality: required_many
+              structured_projection:
+                last_value_only: true
+                branches:
+                  - {matcher: {kind: regex_capture, pattern: '^$', group: 0}}
+                  - matcher: {kind: regex_capture, pattern: '^[^\s"\x27]+$', group: 0}
+                    target: {name: tool_wrapper_command, semantic: {kind: command_ref, dispatch: command_name}}
+                fallback:
+                  name: tool_wrapper_payload
+                  semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}
+          effects:
+            - {kind: dispatch_command, target: {kind: dispatch, command: tool_wrapper_command}}
+            - {kind: execute_payload, target: {kind: slot, name: tool_wrapper_payload}}
 extensions:
   caushell.profile/source_research:
   - https://gtfobins.org/gtfobins/go/
