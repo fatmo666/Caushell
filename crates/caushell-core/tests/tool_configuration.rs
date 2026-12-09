@@ -306,14 +306,14 @@ fn native_project_tools_use_known_content_from_a_preceding_command() {
             "maven",
             ".mvn/maven.config",
             "--unmodeled",
-            "-q",
+            "--threads=2",
             "mvn -version",
         ),
         (
             "ctest",
             "build/DartConfiguration.tcl",
-            "TimeOut: 60",
             "Site: audit",
+            "TimeOut: 60",
             "ctest --test-dir build -N",
         ),
         (
@@ -328,7 +328,7 @@ fn native_project_tools_use_known_content_from_a_preceding_command() {
             "rakefile",
             "# old",
             "task :demo do; end",
-            "rake demo",
+            "RAKEOPT=--trace rake demo",
         ),
     ] {
         let cwd = root.join(directory);
@@ -599,6 +599,35 @@ fn rspec_config_keeps_output_boundaries_and_applies_source_precedence() {
             response.reasons
         );
         assert!(parse(&response).complete, "{:?}", parse(&response));
+    }
+}
+
+#[test]
+fn rspec_reads_the_configuration_at_its_invocation() {
+    for (command, expected) in [
+        (
+            "printf '%s\\n' --color >link.rc && rspec --options link.rc spec/demo_spec.rb",
+            Decision::Allow,
+        ),
+        (
+            "rspec --options options.rc spec/demo_spec.rb; printf '%s\\n' --color >options.rc",
+            Decision::Allow,
+        ),
+        (
+            "rspec --options options.rc spec/demo_spec.rb & printf '%s\\n' --color >options.rc",
+            Decision::NeedApproval,
+        ),
+    ] {
+        let mut files = Files::default()
+            .file("/workspace/options.rc", "--color\n")
+            .file("/workspace/spec/demo_spec.rb", "");
+        files.links.insert("/workspace/link.rc".into(), "options.rc".into());
+        let response = check_rspec(command, files);
+        assert_eq!(
+            response.decision, expected,
+            "{command}: {:?}",
+            response.reasons
+        );
     }
 }
 

@@ -8,9 +8,10 @@ use caushell_profile::{
     ArgumentBindingSource, BoundParameter, BoundValue, CommandProfile, ConfiguredPathMissing,
     ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef,
     ExecutionEnvironment, InvocationRuntimeContext, NativeConfigurationSyntax, PathPurpose,
-    PathRole, PathSemantic, ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults,
-    ResidualKind, ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
-    bind_invocation, project_invocation, select_invocation,
+    PathRole, PathSemantic, ProfileRegistry, ProfileSourceKind, ProjectedInvocation,
+    ProtectedAccountDefaults, ResidualKind, ResolveInvocationArtifactResult,
+    ResolvedInvocationArtifact, SemanticType, SessionValue, SlotName, bind_invocation,
+    project_invocation, root_option_ownership, select_invocation,
 };
 use caushell_runner::{
     EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, FilesystemView,
@@ -29,7 +30,7 @@ use crate::passes::configuration_policy::observe_stock_initialization;
 use crate::passes::resolve_tool_configuration::runtime_token;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{expand_home_path_spelling, join_shell_path, normalize_shell_path};
-use crate::support::StaticFileContent;
+use crate::support::{StaticFileContent, static_file_content_for_resolved_path};
 use crate::support::ruby_shell_words::ruby_shell_words;
 
 /// Dispatch the native loader declared by the selected Profile.
@@ -138,25 +139,12 @@ impl ConfigurationFiles<'_> {
             return Err(());
         };
         let target = value.concrete_path().ok_or(())?;
-        let spelling = normalize_shell_path(path);
-        let content = if spelling == target {
-            (self.source_content)(&[target])
-        } else if Path::new(path)
-            .components()
-            .any(|item| item == std::path::Component::ParentDir)
-            && !matches!(
-                self.namespace.resolve(&spelling, PathTargetAccess::Follow).0,
-                SemanticResolution::Resolved { value } if value.concrete_path() == Some(target)
-            )
-        {
-            // A physical parent lookup can select a different file than lexical normalization.
-            match (self.source_content)(&[&spelling]) {
-                StaticFileContent::Unobserved => (self.source_content)(&[target]),
-                _ => StaticFileContent::Unknown,
-            }
-        } else {
-            (self.source_content)(&[&spelling, target])
-        };
+        let content = static_file_content_for_resolved_path(
+            &mut self.namespace,
+            path,
+            target,
+            self.source_content,
+        );
         let known = match content {
             StaticFileContent::Known(text) => {
                 let leaf = observations
@@ -199,15 +187,15 @@ impl ConfigurationFile {
         self.known.is_some() || view.is_regular_file(&self.target)
     }
 
-    fn matches_text(&self, view: &dyn FilesystemView, check: impl FnOnce(&str) -> bool) -> bool {
+    fn with_text<T>(&self, view: &dyn FilesystemView, read: impl FnOnce(&str) -> T) -> Option<T> {
         let cap = caushell_runner::MAX_FILE_CONTENT_BYTES;
         if let Some(text) = &self.known {
-            return text.len() <= cap && check(text);
+            return (text.len() <= cap).then(|| read(text));
         }
-        let read = view.read_file(&self.target, cap);
-        read.complete_bytes(&self.target, cap)
+        let file = view.read_file(&self.target, cap);
+        file.complete_bytes(&self.target, cap)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .is_some_and(check)
+            .map(read)
     }
 }
 
@@ -292,10 +280,11 @@ fn resolve_project_configuration(
         NativeConfigurationSyntax::Maven => {
             resolve_maven_launcher_configuration(
                 profile,
+                command,
                 &environment,
                 cwd,
                 &mut files,
-                &mut resolved.bound,
+                resolved,
             );
         }
         NativeConfigurationSyntax::CTest => {
@@ -317,16 +306,21 @@ fn resolve_project_configuration(
 
 fn resolve_maven_launcher_configuration(
     profile: &CommandProfile,
+    command: &caushell_parse::CommandFact,
     environment: &ExecutionEnvironment<'_>,
     cwd: Option<&str>,
     files: &mut ConfigurationFiles<'_>,
-    bound: &mut caushell_profile::BoundInvocation,
+    resolved: &mut ResolvedInvocationArtifact,
 ) {
+    let mut defaults = Vec::new();
     let pending = (|| {
-        if !environment.scalar("MAVEN_ARGS").is_ok_and(|value| {
-            value.is_none_or(|text| maven_switches(profile, text.split([' ', '\t', '\n'])))
-        }) {
+        let Ok(maven_args) = environment.scalar("MAVEN_ARGS") else {
             return Some("Maven launcher arguments may supply unbound options");
+        };
+        // The launch script expands MAVEN_ARGS before passing argv to Maven.
+        let maven_args = maven_args.unwrap_or_default();
+        if maven_args.contains(['*', '?', '[', '\0']) {
+            return Some("Maven launcher argument expansion is unresolved");
         }
         if !environment
             .scalar("MAVEN_OPTS")
@@ -353,27 +347,27 @@ fn resolve_maven_launcher_configuration(
                 let Some(path) = file.to_str() else {
                     return Some("Maven launcher configuration path is unknown");
                 };
-                match files.find(path) {
+                let file = match files.find(path) {
                     Ok(None) => continue,
-                    Ok(Some(file))
-                        if file.matches_text(files.view, |text| {
-                            if name == "jvm.config" {
-                                jvm_memory_options(text, [' ', '\t', '\n', '\r'])
-                            } else {
-                                maven_switches(
-                                    profile,
-                                    text.lines()
-                                        .filter(|line| !line.starts_with('#'))
-                                        .flat_map(|line| line.split([' ', '\t'])),
-                                )
-                            }
-                        }) =>
+                    Ok(Some(file)) => file,
+                    Err(()) => return Some("Maven launcher configuration path is unresolved"),
+                };
+                if name == "jvm.config" {
+                    if file.with_text(files.view, |text| {
+                        jvm_memory_options(text, [' ', '\t', '\n', '\r'])
+                    }) != Some(true)
                     {
-                        continue;
+                        return Some("Maven JVM configuration may supply unbound options");
                     }
-                    _ => {}
+                } else {
+                    let options = file
+                        .with_text(files.view, |text| maven_file_options(profile, command, text))
+                        .flatten();
+                    let Some(options) = options else {
+                        return Some("Maven launcher configuration may supply unbound options");
+                    };
+                    defaults.extend(options.args);
                 }
-                return Some("Maven launcher configuration may supply unbound options");
             }
             let Some(path) = directory.to_str() else {
                 return Some("Maven launcher configuration path is unknown");
@@ -386,27 +380,79 @@ fn resolve_maven_launcher_configuration(
                 Err(()) => return Some("Maven launcher configuration directory is unresolved"),
             }
         }
+        let launcher = configured_arguments(
+            command,
+            maven_args.split([' ', '\t', '\n']).filter(|word| !word.is_empty()),
+        );
+        defaults.extend(launcher.args);
         None
     })();
     if let Some(reason) = pending {
-        caushell_profile::mark_configuration_pending(bound, reason);
+        caushell_profile::mark_configuration_pending(&mut resolved.bound, reason);
+        return;
     }
+    if defaults.is_empty() || resolved.bound.operation_semantics_unresolved {
+        return;
+    }
+    let mut invocation = resolved.materialized_projection.invocation.clone();
+    defaults.append(&mut invocation.args);
+    invocation.args = defaults;
+    let Ok(selection) = select_invocation(profile, &invocation) else {
+        caushell_profile::mark_configuration_pending(
+            &mut resolved.bound,
+            "Maven effective options are unresolved",
+        );
+        return;
+    };
+    let mut bound = bind_invocation(profile, &invocation, &selection);
+    bound.retain_native_lookup_from(&resolved.bound);
+    resolved.bound = bound;
+    resolved.materialized_projection.invocation = invocation;
 }
 
-fn maven_switches<'a>(profile: &CommandProfile, words: impl Iterator<Item = &'a str>) -> bool {
-    let switches = profile
-        .modifiers
-        .iter()
-        .find(|modifier| modifier.id.as_str() == "switches");
-    words.filter(|word| !word.is_empty()).all(|word| {
-        switches.is_some_and(|modifier| {
-            modifier
-                .matcher
-                .flag_names()
-                .iter()
-                .any(|flag| flag.as_str() == word)
-        })
+fn maven_file_options(
+    profile: &CommandProfile,
+    command: &caushell_parse::CommandFact,
+    text: &str,
+) -> Option<ProjectedInvocation> {
+    let lines = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    maven_only_options(profile, configured_arguments(command, lines.clone())).or_else(|| {
+        let words = lines.flat_map(str::split_ascii_whitespace);
+        maven_only_options(profile, configured_arguments(command, words))
     })
+}
+
+fn maven_only_options(
+    profile: &CommandProfile,
+    mut invocation: ProjectedInvocation,
+) -> Option<ProjectedInvocation> {
+    let scope = root_option_ownership(profile, &invocation)?;
+    if scope.ownership_unresolved
+        || scope.error.is_some()
+        || scope.positionals.is_some_and(|values| !values.is_empty())
+        || scope
+            .terminator
+            .is_some_and(|index| index + 1 != invocation.args.len())
+    {
+        return None;
+    }
+    if let Some(terminator) = scope.terminator {
+        invocation.args.truncate(terminator);
+    }
+    Some(invocation)
+}
+
+fn configured_arguments<'a>(
+    command: &caushell_parse::CommandFact,
+    words: impl Iterator<Item = &'a str>,
+) -> ProjectedInvocation {
+    let mut command = command.clone();
+    command.tokens = words
+        .map(|word| runtime_token(word, &command.span))
+        .collect();
+    project_invocation(&command, InvocationRuntimeContext::default())
 }
 
 fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
@@ -443,7 +489,9 @@ fn resolve_ctest_configuration(
             };
             match files.find(path) {
                 Ok(None) => continue,
-                Ok(Some(file)) => return file.matches_text(files.view, ctest_metadata_only),
+                Ok(Some(file)) => {
+                    return file.with_text(files.view, ctest_uses_selected_directory) == Some(true)
+                }
                 Err(()) => return false,
             }
         }
@@ -452,19 +500,27 @@ fn resolve_ctest_configuration(
     if !checked {
         caushell_profile::mark_configuration_pending(
             bound,
-            "CTest configuration may override the build directory or report paths",
+            "CTest configuration may override the build directory",
         );
     }
 }
 
-fn ctest_metadata_only(text: &str) -> bool {
-    text.lines().all(|line| {
+fn ctest_uses_selected_directory(text: &str) -> bool {
+    let mut logical_line = String::new();
+    let mut uses_selected_directory = true;
+    for line in text.lines().chain(std::iter::once("")) {
         let line = line.trim_ascii();
-        !line.ends_with('\\')
-            && (line.is_empty()
-                || line.starts_with('#')
-                || line.split_once(':').is_some_and(|(name, _)| matches!(name, "Site" | "BuildName")))
-    })
+        if let Some(prefix) = line.strip_suffix('\\') {
+            logical_line.push_str(prefix);
+            continue;
+        }
+        logical_line.push_str(line);
+        if let Some(("BuildDirectory", value)) = logical_line.split_once(':') {
+            uses_selected_directory = value.trim_ascii().is_empty();
+        }
+        logical_line.clear();
+    }
+    uses_selected_directory
 }
 
 fn rake_uses_default_file(
@@ -475,12 +531,7 @@ fn rake_uses_default_file(
     let Ok(words) = ruby_shell_words(options) else {
         return false;
     };
-    let mut command = command.clone();
-    command.tokens = words
-        .iter()
-        .map(|word| runtime_token(word, &command.span))
-        .collect();
-    let invocation = project_invocation(&command, InvocationRuntimeContext::default());
+    let invocation = configured_arguments(command, words.iter().map(String::as_str));
     let Ok(selection) = select_invocation(profile, &invocation) else {
         return false;
     };

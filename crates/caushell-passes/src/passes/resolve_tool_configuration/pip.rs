@@ -33,21 +33,21 @@ pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mu
             .then(|| cwds[0])
             .flatten();
         let mut namespace = NamespaceResolver::new(ctx.filesystem_view());
-        let writes = possible_writes_excluding_effects(
+        let writes = possible_writes_before_operation(
             ctx,
             &records,
             &mut namespace,
-            record.source_node_id(),
+            *record,
             true,
         );
-        let namespace_writes = possible_writes_excluding_effects(
+        let namespace_writes = possible_writes_before_operation(
             ctx,
             &records,
             &mut namespace,
-            record.source_node_id(),
+            *record,
             false,
         );
-        let content = |path: &str| known_content(session, ctx, registry, *record, &records, path);
+        let content = |paths: &[&str]| known_content(session, ctx, registry, *record, &records, paths);
         let mut exp = Expansion {
             profile,
             view: ctx.filesystem_view(),

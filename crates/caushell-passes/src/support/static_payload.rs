@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
 use caushell_graph::{NodeId, NodeKind};
 use caushell_parse::{CommandFact, CommandTokenKind, ParsedCommandArtifact, RedirectionKind};
@@ -7,10 +8,12 @@ use caushell_query::{
     CommandInvocationRef, ExecutionUnitHistoryQuery, ExecutionUnitRef, IoTarget, IoTargetQuery,
     PathContentProduceQuery, QuerySession,
 };
-use caushell_types::{CommandSequenceNo, ProvenanceProduceKind, SessionId};
+use caushell_types::{
+    CommandSequenceNo, PathTargetAccess, ProvenanceProduceKind, SemanticResolution, SessionId,
+};
 
 use crate::{
-    path::resolve_path_operand,
+    path::{namespace::NamespaceResolver, normalize_shell_path, resolve_path_operand},
     support::{
         EffectiveStdinSource, RebasedBindingReplay, VariableBindingReplay,
         apply_visible_variable_bindings_before_span, effective_stdin_source,
@@ -81,6 +84,33 @@ pub(crate) enum StaticFileContent {
     Unobserved,
     Known(String),
     Unknown,
+}
+
+pub(crate) fn static_file_content_for_resolved_path(
+    namespace: &mut NamespaceResolver,
+    path: &str,
+    target: &str,
+    source_content: &dyn Fn(&[&str]) -> StaticFileContent,
+) -> StaticFileContent {
+    let spelling = normalize_shell_path(path);
+    if spelling == target {
+        return source_content(&[target]);
+    }
+    if Path::new(path)
+        .components()
+        .any(|item| item == Component::ParentDir)
+        && !matches!(
+            namespace.resolve(&spelling, PathTargetAccess::Follow).0,
+            SemanticResolution::Resolved { value } if value.concrete_path() == Some(target)
+        )
+    {
+        // A physical parent lookup can select a different file than lexical normalization.
+        return match source_content(&[&spelling]) {
+            StaticFileContent::Unobserved => source_content(&[target]),
+            _ => StaticFileContent::Unknown,
+        };
+    }
+    source_content(&[&spelling, target])
 }
 
 /// Latest source-visible content, including writes whose bytes are unknown.

@@ -1,5 +1,6 @@
 use std::{cell::OnceCell, collections::BTreeSet};
 
+use caushell_parse::{ParseStatus, StatementTerminator};
 use caushell_profile::{
     ArgumentFieldCount, BoundInvocation, CommandProfile, ConfiguredPathMissing,
     ConfiguredPathTarget, CucumberProfileArguments, Effect, EffectKind, EffectTarget,
@@ -104,11 +105,11 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                 }
                 let writes = if input.before_command_effects {
                     before_effects_writes.get_or_init(|| {
-                        possible_writes_excluding_effects(
+                        possible_writes_before_operation(
                             ctx,
                             &records,
                             &mut namespace,
-                            record.source_node_id(),
+                            record,
                             true,
                         )
                     })
@@ -537,14 +538,14 @@ pub(super) fn possible_namespace_writes(
     possible_writes_with_redirections(ctx, records, namespace, false, None)
 }
 
-pub(super) fn possible_writes_excluding_effects(
+pub(super) fn possible_writes_before_operation(
     ctx: &RunnerContext,
     records: &[ExecutionResolveRecordRef<'_>],
     namespace: &mut NamespaceResolver,
-    excluded: &caushell_graph::NodeId,
+    reader: ExecutionResolveRecordRef<'_>,
     redirections: bool,
 ) -> BTreeSet<Option<String>> {
-    possible_writes_with_redirections(ctx, records, namespace, redirections, Some(excluded))
+    possible_writes_with_redirections(ctx, records, namespace, redirections, Some(reader))
 }
 
 fn possible_writes_with_redirections(
@@ -552,31 +553,64 @@ fn possible_writes_with_redirections(
     records: &[ExecutionResolveRecordRef<'_>],
     namespace: &mut NamespaceResolver,
     redirections: bool,
-    excluded: Option<&caushell_graph::NodeId>,
+    reader: Option<ExecutionResolveRecordRef<'_>>,
 ) -> BTreeSet<Option<String>> {
     let mut writes = BTreeSet::new();
+    let foreground = reader.and_then(|reader| {
+        reader.command().filter(|command| {
+            reader.parsed_scope().status == ParseStatus::Complete
+                && command.shell_scope_span.is_none()
+                && command.control_flow_span.is_none()
+                && !command.in_pipeline
+                && command.terminator != Some(StatementTerminator::Background)
+        })
+    });
     for record in records {
+        let after = foreground
+            .zip(reader)
+            .filter(|(_, reader)| {
+                reader.parsed_scope() == record.parsed_scope()
+                    && reader.variable_frame() == record.variable_frame()
+            })
+            .map(|(command, _)| command.span.end_byte);
+        let mutates_before_read = !reader
+            .is_some_and(|reader| reader.source_node_id() == record.source_node_id())
+            && !after
+                .zip(record.command())
+                .is_some_and(|(end, command)| end <= command.span.start_byte);
         for cwd in record.cwd_options(&ctx.request().shell_state_before.cwd) {
             let base = cwd.unwrap_or(&ctx.request().shell_state_before.cwd);
-            let mut paths = if excluded == Some(record.source_node_id()) {
-                Vec::new()
-            } else {
+            let mut paths = if mutates_before_read {
                 collect_effect_mutation_targets(*record, base, ctx.request().home.as_deref())
+            } else {
+                Vec::new()
             }
             .into_iter()
             .map(|target| (target.resolution, target.cwd_dependent))
             .collect::<Vec<_>>();
-            paths.extend(
-                collect_redirection_path_facts(
-                    record.parsed_scope(),
-                    base,
-                    ctx.request().home.as_deref(),
-                    Some(record.bindings()),
-                )
-                .into_iter()
-                .filter(|target| redirections && target.role == PathRole::Write)
-                .map(|target| (target.resolution, target.cwd_dependent)),
-            );
+            if redirections {
+                paths.extend(
+                    collect_redirection_path_facts(
+                        record.parsed_scope(),
+                        base,
+                        ctx.request().home.as_deref(),
+                        Some(record.bindings()),
+                    )
+                    .into_iter()
+                    .filter(|target| {
+                        target.role == PathRole::Write
+                            && !after.is_some_and(|end| {
+                                let fact = &target.fact;
+                                let opening = fact.opening_statement.as_ref().map(|command| &command.span);
+                                let owner = opening
+                                    .or(fact.parent_command_span.as_ref())
+                                    .unwrap_or(&fact.top_level_span);
+                                end <= owner.start_byte
+                            })
+                    })
+                    .map(|target| (target.resolution, target.cwd_dependent)),
+                );
+            }
             for (resolution, cwd_dependent) in paths {
                 let path = if cwd.is_none() && cwd_dependent {
                     None
