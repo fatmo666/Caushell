@@ -40,7 +40,7 @@ use caushell_types::{
     SessionCheckDetailQueryRequest, SessionCheckDetailQueryResponse, SessionCheckExplain,
     SessionEvent, SessionEventKind, SessionId, SessionListQueryRequest, SessionListQueryResponse,
     SessionOverviewOrder, SessionOverviewQueryRequest, SessionOverviewQueryResponse,
-    SessionSnapshot, SessionStateEffect, StartupConfigProvenanceTraceQueryResponse,
+    SessionSnapshot, SessionStateEffect, ShellStateKnowledge, StartupConfigProvenanceTraceQueryResponse,
     TaintBarrierSelector, TaintSinkSelector, TaintSourceSelector, TaintTraceQueryResponse,
     VariableBindingIntentsQueryResponse,
 };
@@ -733,9 +733,11 @@ impl CliRuntime {
                 // carries forward cwd, not shell variables or exports.
                 check_request.shell_state_before.environment.clear();
                 check_request.shell_state_before.variables.clear();
+                check_request.shell_state_before.observability.variables = ShellStateKnowledge::Unknown;
                 if let SessionStateEffect::PendingApproval(plan) = &mut state_effect {
                     plan.request.shell_state_before.environment.clear();
                     plan.request.shell_state_before.variables.clear();
+                    plan.request.shell_state_before.observability.variables = ShellStateKnowledge::Unknown;
                 }
             }
             let persist_start = Instant::now();
@@ -2844,6 +2846,18 @@ mod tests {
             Some(ClaudeStartupStatus::Reused)
         );
         assert_eq!(second.decision, Decision::Allow);
+        let mut observed = request.clone();
+        assert_eq!(
+            runtime.claude_startups.apply(&mut observed),
+            Some(ClaudeStartupStatus::Reused)
+        );
+        assert_eq!(
+            observed.shell_state_before.observability.variables,
+            super::ShellStateKnowledge::ExportedOnly
+        );
+        assert!(observed.shell_state_before.environment.iter().any(|entry| {
+            entry.name == "PATH" && entry.value == ShellEnvironmentValue::Unknown
+        }));
 
         request.command = format!("printf data > '{}'", outside.display());
         let RuntimeTransportResponse::Check(blocked) = runtime
@@ -2881,6 +2895,10 @@ mod tests {
                 assert_eq!(request.shell_state_before.cwd(), cwd.to_str().unwrap());
                 assert!(request.shell_state_before.environment.is_empty());
                 assert!(request.shell_state_before.variables.is_empty());
+                assert_eq!(
+                    request.shell_state_before.observability.variables,
+                    super::ShellStateKnowledge::Unknown
+                );
                 if let SessionStateEffect::PendingApproval(plan) = state_effect {
                     assert_eq!(&plan.request, request);
                 }

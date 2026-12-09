@@ -12,7 +12,7 @@ use std::{
 use caushell_types::{
     ClaudeSessionRequest, ClaudeStartupEnvironment, ClaudeStartupStatus, RuntimeCheckRequest,
     SessionId, ShellEnvironmentSnapshot, ShellEnvironmentValue, ShellKind,
-    ShellRuntimeCapabilities, ShellValueSnapshot, ShellVariableSnapshot,
+    ShellRuntimeCapabilities, ShellStateKnowledge, ShellValueSnapshot, ShellVariableSnapshot,
 };
 
 const MAX_FIELD_BYTES: usize = 4096;
@@ -163,6 +163,9 @@ impl ClaudeStartupContext {
             Some(BashStartupExports::Literal(values)) => Some(values),
             _ => None,
         };
+        if exports.is_some() && state.observability.variables.is_unknown() {
+            state.observability.variables = ShellStateKnowledge::ExportedOnly;
+        }
         if exports.is_some_and(|values| !values.contains_key("PATH")) {
             state
                 .git_system_config
