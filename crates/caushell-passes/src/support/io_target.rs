@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use caushell_parse::{CommandFact, ParseStatus, ParsedCommandArtifact, PipelinePosition};
 use caushell_profile::{
-    BoundInvocation, EffectKind, EffectTarget, PathAccessKind, ResolveInvocationArtifactResult,
+    BindError, BoundInvocation, EffectKind, EffectTarget, PathAccessKind,
+    ResolveInvocationArtifactResult, collect_dispatch_command_projection,
 };
 use caushell_query::{IoTarget, IoTargetQuery};
-use caushell_runner::{PathOperation, PendingMutation, RunnerContext};
+use caushell_runner::{ExecutionUnitOriginKind, PathOperation, PendingMutation, RunnerContext};
 use caushell_types::{FilesystemEntry, PathResolution, RuleId, SemanticResolution};
 
 use super::{ExecutionResolveRecordRef, redirection_parent_command_index};
@@ -303,8 +304,9 @@ pub(crate) fn stdout_is_proven_nonterminal(
         return false;
     }
     let mut entry = BTreeMap::new();
-    // Earlier shell actions can change the inherited descriptor.
-    if index == 0 && ctx.request().shell_state_before.stdout_is_terminal == Some(false) {
+    if ctx.request().shell_state_before.stdout_is_terminal == Some(false)
+        && (index == 0 || inherits_request_stdout(ctx, index))
+    {
         entry.insert("1".into(), IoTarget::Pipeline);
     }
     if has_stdout_pipeline(command) {
@@ -362,6 +364,94 @@ pub(crate) fn stdout_is_proven_nonterminal(
                 IoTarget::Pipeline | IoTarget::Path { .. }
             )
         })
+}
+
+fn inherits_request_stdout(ctx: &RunnerContext, index: usize) -> bool {
+    let Some(parsed) = ctx.parsed_command() else {
+        return false;
+    };
+    let Some(command) = parsed.commands.get(index) else {
+        return false;
+    };
+    // A later source position in a loop can precede the command on its next iteration.
+    if command.control_flow_span.is_some() {
+        return false;
+    }
+
+    let can_share_stdout = |prior: &CommandFact| {
+        let in_finished_subshell = prior
+            .subshell_span
+            .as_ref()
+            .is_some_and(|scope| command.span.start_byte >= scope.end_byte);
+        let in_finished_pipeline_stage = matches!(
+            prior.pipeline_position,
+            Some(PipelinePosition::First | PipelinePosition::Middle)
+        ) && prior
+            .pipeline_span
+            .as_ref()
+            .is_some_and(|pipeline| command.span.start_byte >= pipeline.end_byte);
+        !in_finished_subshell && !in_finished_pipeline_stage
+    };
+    let expected = parsed.commands[..index]
+        .iter()
+        .filter(|prior| can_share_stdout(prior))
+        .count();
+    // A function call can supply only records for its body. Require a known
+    // invocation for each preceding command that could affect this shell.
+    ctx.execution_unit_resolve_records()
+        .iter()
+        .filter(|prior| {
+            let index_before = prior.command_ref.command_index;
+            prior.origin_kind == ExecutionUnitOriginKind::TopLevel
+                && index_before < index
+                && can_share_stdout(&parsed.commands[index_before])
+        })
+        .try_fold(0, |seen, prior| {
+            let name = match &prior.result {
+                ResolveInvocationArtifactResult::Resolved(resolved) => {
+                    if resolved.normalized_command_name == "command" {
+                        let dispatch = collect_dispatch_command_projection(&resolved.bound);
+                        return (!resolved.bound.operation_semantics_unresolved
+                            && dispatch.unresolved.is_empty()
+                            && dispatch.resolved.iter().all(|child| {
+                                !may_change_shell_stdout(&child.command.text)
+                                    && child.command.text != "command"
+                            }))
+                        .then_some(seen + 1);
+                    }
+                    &resolved.normalized_command_name
+                }
+                ResolveInvocationArtifactResult::SelectionError {
+                    error: BindError::UnresolvedAliasExpansion { .. },
+                    ..
+                }
+                | ResolveInvocationArtifactResult::MissingCommandName { .. } => return None,
+                ResolveInvocationArtifactResult::NoProfile {
+                    normalized_command_name,
+                    ..
+                }
+                | ResolveInvocationArtifactResult::SelectionError {
+                    normalized_command_name,
+                    ..
+                } => {
+                    normalized_command_name
+                }
+            };
+            // Redirections on ordinary commands end with the invocation.
+            // Shell code and exec can change the caller's own descriptors.
+            (!may_change_shell_stdout(name)
+                && name != "command"
+                && prior.bindings.retained_function_binding(name).is_none())
+            .then_some(seen + 1)
+        })
+        == Some(expected)
+}
+
+fn may_change_shell_stdout(name: &str) -> bool {
+    matches!(
+        name,
+        "exec" | "eval" | "source" | "." | "trap" | "builtin" | "enable" | "mapfile" | "readarray"
+    )
 }
 
 fn regular_write_redirect(

@@ -50,6 +50,22 @@ pub(crate) enum ExecutableFileReference {
     Unresolved(String),
 }
 
+pub(crate) fn executable_file_path(
+    record: ExecutionResolveRecordRef<'_>,
+) -> Option<ExecutableFileReference> {
+    match record.result() {
+        ResolveInvocationArtifactResult::Resolved(resolved)
+            if resolved.normalized_command_name.contains('/')
+                && !resolved.normalized_command_name.starts_with('/') =>
+        {
+            Some(ExecutableFileReference::Known(
+                resolved.normalized_command_name.clone(),
+            ))
+        }
+        _ => unmodeled_executable_path(record),
+    }
+}
+
 /// An unmodeled invocation with an explicit executable pathname. Resolved
 /// Profiles own their execution semantics; bare names retain name-lookup policy.
 pub(crate) fn unmodeled_executable_path(
@@ -738,7 +754,7 @@ pub(crate) fn collect_path_facts(
 
     for &record in records {
         let home = record.bindings().tilde_home_with_default(home);
-        let executable = unmodeled_executable_path(record);
+        let executable = executable_file_path(record);
         let bound = match record.result() {
             ResolveInvocationArtifactResult::Resolved(r) => Some(&r.bound),
             ResolveInvocationArtifactResult::SelectionError { partial_bound, .. } => {
@@ -790,43 +806,39 @@ pub(crate) fn collect_path_facts(
                         &mut paths,
                     );
                 }
-                ResolveInvocationArtifactResult::NoProfile {
-                    normalized_command_name,
-                    ..
-                } => {
-                    if let Some(executable) = &executable {
-                        let (resolution, cwd_dependent) = match executable {
-                            ExecutableFileReference::Known(path) => (
-                                PathResolution::Concrete {
-                                    path: lexical_path_from_argv(path, resolution_cwd),
-                                },
-                                !path.starts_with('/'),
-                            ),
-                            ExecutableFileReference::Unresolved(text) => (
-                                PathResolution::UnsupportedDynamicText { text: text.clone() },
-                                true,
-                            ),
-                        };
-                        paths.push(PathFactCandidate {
-                            source_node_id: record.source_node_id().clone(),
-                            command_index: record.command_index(),
-                            slot_name: EXECUTABLE_FILE_SLOT.into(),
-                            semantic_slot: None,
-                            normalized_command_name: normalized_command_name.clone(),
-                            resolution,
-                            content_selector: None,
-                            cwd_dependent,
-                            role: PathRole::Read,
-                            purpose: Some(PathPurpose::ScriptSource),
-                            metadata_mutation: None,
-                        });
-                    }
-                }
-                ResolveInvocationArtifactResult::MissingCommandName { .. }
-                | ResolveInvocationArtifactResult::SelectionError {
-                    partial_bound: None,
-                    ..
-                } => {}
+                _ => {}
+            }
+            if let Some(executable) = &executable {
+                let normalized_command_name = match record.result() {
+                    ResolveInvocationArtifactResult::Resolved(resolved) => &resolved.normalized_command_name,
+                    ResolveInvocationArtifactResult::NoProfile { normalized_command_name, .. } => normalized_command_name,
+                    _ => unreachable!(),
+                };
+                let (resolution, cwd_dependent) = match executable {
+                    ExecutableFileReference::Known(path) => (
+                        PathResolution::Concrete {
+                            path: lexical_path_from_argv(path, resolution_cwd),
+                        },
+                        !path.starts_with('/'),
+                    ),
+                    ExecutableFileReference::Unresolved(text) => (
+                        PathResolution::UnsupportedDynamicText { text: text.clone() },
+                        true,
+                    ),
+                };
+                paths.push(PathFactCandidate {
+                    source_node_id: record.source_node_id().clone(),
+                    command_index: record.command_index(),
+                    slot_name: EXECUTABLE_FILE_SLOT.into(),
+                    semantic_slot: None,
+                    normalized_command_name: normalized_command_name.clone(),
+                    resolution,
+                    content_selector: None,
+                    cwd_dependent,
+                    role: PathRole::Read,
+                    purpose: Some(PathPurpose::ScriptSource),
+                    metadata_mutation: None,
+                });
             }
             // A chdir option is resolved in the caller's entry directory;
             // ordinary operands are resolved after the process-local chdir.

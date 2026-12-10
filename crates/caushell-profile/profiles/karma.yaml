@@ -1,0 +1,38 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: karma}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+    parameters:
+      - {name: topic, semantic: &plain {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+  - id: start
+    selector: {kind: all, items: [{kind: not, item: *info}, {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: start}}]}
+    parameters:
+      - {name: operation, semantic: *plain, binding: {kind: next_positional}, cardinality: required_one}
+      - {name: config, semantic: {kind: path, role: read, purpose: in_process_code}, binding: {kind: next_positional}, cardinality: optional_one}
+    effects:
+      - {kind: load_in_process_code, target: {kind: slot, name: config}}
+      - {kind: execute_config_defined_task, target: {kind: none}}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [--help, -h, --version]}}
+  - {id: execution_mode, matcher: {kind: any_flag, flags: [--single-run, --no-single-run, --auto-watch, --no-auto-watch, --colors, --no-colors]}}
+  - id: test_options
+    matcher: {kind: any_flag, flags: [--grep, --browsers, --reporters, --log-level, --port]}
+    parameters:
+      - {name: test_options, semantic: *plain, binding: &arg {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: base_path
+    matcher: {kind: any_flag, flags: [--base-path]}
+    parameters:
+      - {name: base_path, semantic: {kind: path, role: read}, binding: *arg, cardinality: required_many}
+    effects: [{kind: read_path, target: {kind: slot, name: base_path}}]
+
+extensions:
+  caushell.profile/npm_package_bin: karma
+  caushell.profile/source_research: [https://github.com/karma-runner/karma/blob/master/lib/cli.js]

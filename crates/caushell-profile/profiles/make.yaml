@@ -28,24 +28,11 @@ forms:
     effects: *assignment_effects
     stream_contract: *information_stream
 
-  # Repeated -C is sequential, not last-wins. Do not load a fictitious
-  # caller-relative Makefile or bind relative -f paths to the caller's cwd.
-  - id: unresolved_directory_build
-    selector:
-      kind: all
-      items:
-        - &running {kind: all, items: [{kind: not, item: *help}, {kind: not, item: {kind: has_modifier, modifier: version}}]}
-        - &directory {kind: has_modifier, modifier: directory}
-    operation_semantics_unresolved: true
-    parameters: *build_parameters
-    effects: *assignment_effects
-
   - id: stdin_makefile
     selector:
       kind: all
       items:
-        - *running
-        - &no_directory {kind: not, item: *directory}
+        - &running {kind: all, items: [{kind: not, item: *help}, {kind: not, item: {kind: has_modifier, modifier: version}}]}
         - &stdin_file {kind: has_modifier_parameter_matching, modifier: file, parameter: makefiles, matcher: {kind: literal, value: '-'}}
     parameters: *build_parameters
     implicit_inputs:
@@ -61,7 +48,7 @@ forms:
   - id: run_default
     selector:
       kind: all
-      items: [*running, *no_directory, {kind: not, item: &files {kind: has_modifier, modifier: file}}]
+      items: [*running, {kind: not, item: &files {kind: has_modifier, modifier: file}}]
     parameters: *build_parameters
     stream_contract: &build_stream {stdin_mode: data_optional, stdout_mode: opaque, stderr_mode: opaque}
     effects:
@@ -69,11 +56,15 @@ forms:
       - {kind: load_config, target: {kind: tool_convention_path, path: GNUmakefile, convention: make.makefile, purpose: task_config}}
       - {kind: load_config, target: {kind: tool_convention_path, path: makefile, convention: make.makefile, purpose: task_config}}
       - {kind: load_config, target: {kind: tool_convention_path, path: Makefile, convention: make.makefile, purpose: task_config}}
+      - {kind: read_path, target: {kind: tool_convention_path, path: GNUmakefile, convention: make.makefile, purpose: in_process_code}}
+      - {kind: read_path, target: {kind: tool_convention_path, path: makefile, convention: make.makefile, purpose: in_process_code}}
+      - {kind: read_path, target: {kind: tool_convention_path, path: Makefile, convention: make.makefile, purpose: in_process_code}}
+      - {kind: load_in_process_code, target: {kind: none}}
       - *build
       - {kind: execute_payload, target: {kind: slot, name: assignment_code}}
 
   - id: run_with_file
-    selector: {kind: all, items: [*running, *no_directory, *files, {kind: not, item: *stdin_file}]}
+    selector: {kind: all, items: [*running, *files, {kind: not, item: *stdin_file}]}
     parameters: *build_parameters
     stream_contract: *build_stream
     effects: [*load_files, *execute_files, *build, {kind: execute_payload, target: {kind: slot, name: assignment_code}}]
@@ -109,6 +100,7 @@ modifiers:
     matcher: {kind: any_flag, flags: [-C, --directory]}
     parameters:
       - {name: directories, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+    effects: [{kind: set_execution_working_directory, target: {kind: slot, name: directories}}]
   - id: include_directory
     matcher: {kind: any_flag, flags: [-I, --include-dir]}
     parameters:
@@ -117,7 +109,7 @@ modifiers:
   - id: jobs
     matcher: {kind: any_flag, flags: [-j, --jobs]}
     parameters:
-      - {name: job_counts, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_inline_or_short_attached}, cardinality: optional_many}
+      - {name: job_counts, semantic: {kind: structured_value, context: numeric_quantity}, binding: {kind: following_matched_flag, operand_mode: optional_inline_or_short_attached}, cardinality: optional_many}
   - id: load_average
     matcher: {kind: any_flag, flags: [-l, --load-average, --max-load]}
     parameters:
@@ -151,6 +143,5 @@ extensions:
     - https://www.gnu.org/software/make/manual/html_node/Eval-Function.html
   caushell.profile/known_limitations:
     - Explicit Make evaluation, shell/function-bearing assignments and stdin Makefiles are opaque code, never Bash.
-    - Directory-changing builds retain unresolved semantics rather than pretending -C is last-wins or loading caller-relative configuration.
     - Separate numeric -j/-l values remain plain argv, not path or code operands; their numeric value is not simulated.
     - Includes, inherited Make variables and recipe bodies are not dynamically inspected. Ordinary local project configuration retains the existing build policy.

@@ -1,5 +1,7 @@
 mod go;
 mod javac;
+mod node_package;
+mod phpunit;
 mod rubocop;
 
 use std::path::Path;
@@ -24,7 +26,7 @@ use caushell_types::{
 
 use super::{
     ExpandedFrontierEntry, ProgramSourceContext, decoded_task_arguments, program_command_index,
-    program_scope_bindings, source_scope_observations, source_visible_file_content,
+    program_source_observations, source_visible_file_content,
 };
 use crate::passes::configuration_policy::observe_stock_initialization;
 use crate::passes::resolve_tool_configuration::runtime_token;
@@ -57,18 +59,25 @@ pub(super) fn resolve_native_configuration(
             syntax @ (NativeConfigurationSyntax::Bundler
             | NativeConfigurationSyntax::Rake
             | NativeConfigurationSyntax::Maven
+            | NativeConfigurationSyntax::Phpunit
+            | NativeConfigurationSyntax::Yarn
             | NativeConfigurationSyntax::CTest),
         ) => {
             resolve_project_configuration(
-                syntax, profile, registry, session, request, entry, context, ctx,
+                syntax, profile, registry, session, request, entry, context, records, ctx,
             );
+        }
+        Some(NativeConfigurationSyntax::Npx) => {
+            if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+                node_package::resolve_npx(registry, &mut resolved.bound);
+            }
         }
         Some(NativeConfigurationSyntax::Go) => go::resolve(profile, entry),
         Some(NativeConfigurationSyntax::Javac) => {
-            javac::resolve(profile, registry, session, request, entry, context, ctx);
+            javac::resolve(profile, registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::Rubocop) => {
-            rubocop::resolve(profile, registry, session, request, entry, context, ctx);
+            rubocop::resolve(profile, registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::Cucumber) => resolve_cucumber_default(entry),
         _ => {}
@@ -199,6 +208,26 @@ impl ConfigurationFile {
     }
 }
 
+pub(super) fn project_config_content(
+    ctx: &RunnerContext,
+    path: &str,
+    source_content: &dyn Fn(&[&str]) -> StaticFileContent,
+) -> StaticFileContent {
+    let view = ctx.filesystem_view();
+    let mut files = ConfigurationFiles {
+        namespace: NamespaceResolver::new(view.clone()),
+        view: view.as_ref(),
+        source_content,
+    };
+    match files.find(path) {
+        Ok(Some(file)) if file.is_regular(files.view) => file
+            .with_text(files.view, str::to_owned)
+            .map_or(StaticFileContent::Unobserved, StaticFileContent::Known),
+        Ok(_) => StaticFileContent::Unobserved,
+        Err(()) => StaticFileContent::Unknown,
+    }
+}
+
 fn resolve_project_configuration(
     syntax: NativeConfigurationSyntax,
     profile: &CommandProfile,
@@ -207,6 +236,7 @@ fn resolve_project_configuration(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
@@ -215,9 +245,11 @@ fn resolve_project_configuration(
     let form = resolved.bound.form_id.as_str();
     if matches!(
         (syntax, form),
-        (NativeConfigurationSyntax::CTest, "information")
+        (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit, "information")
     ) || (syntax == NativeConfigurationSyntax::Bundler && form != "exec_child")
         || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
+        || (syntax == NativeConfigurationSyntax::Yarn
+            && node_package::yarn_binary(registry, &resolved.bound).is_none())
     {
         return;
     }
@@ -232,13 +264,7 @@ fn resolve_project_configuration(
     {
         return;
     }
-    let observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        index,
-        program_scope_bindings(entry),
-    );
+    let observations = program_source_observations(registry, request, entry, records);
     let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
         parsed,
         request,
@@ -290,6 +316,10 @@ fn resolve_project_configuration(
         NativeConfigurationSyntax::CTest => {
             resolve_ctest_configuration(cwd, &mut files, &mut resolved.bound);
         }
+        NativeConfigurationSyntax::Phpunit => phpunit::resolve(profile, cwd, &mut files, resolved),
+        NativeConfigurationSyntax::Yarn => {
+            node_package::resolve_yarn(registry, cwd, &mut files, &mut resolved.bound);
+        }
         NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake => {
             resolve_workspace_project_file(
                 syntax,
@@ -324,7 +354,7 @@ fn resolve_maven_launcher_configuration(
         }
         if !environment
             .scalar("MAVEN_OPTS")
-            .is_ok_and(|value| value.is_none_or(|text| jvm_memory_options(text, [' ', '\t'])))
+            .is_ok_and(|value| value.is_none_or(|text| jvm_resource_options(text, [' ', '\t'])))
         {
             return Some("Maven JVM arguments may supply unbound options");
         }
@@ -354,7 +384,7 @@ fn resolve_maven_launcher_configuration(
                 };
                 if name == "jvm.config" {
                     if file.with_text(files.view, |text| {
-                        jvm_memory_options(text, [' ', '\t', '\n', '\r'])
+                        jvm_resource_options(text, [' ', '\t', '\n', '\r'])
                     }) != Some(true)
                     {
                         return Some("Maven JVM configuration may supply unbound options");
@@ -455,9 +485,16 @@ fn configured_arguments<'a>(
     project_invocation(&command, InvocationRuntimeContext::default())
 }
 
-fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
+fn jvm_resource_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
     text.split(separators.as_slice()).filter(|word| !word.is_empty()).all(|word| {
-        ["-Xms", "-Xmx", "-Xmn", "-Xss"]
+        matches!(
+            word.strip_prefix("-XX:+").or_else(|| word.strip_prefix("-XX:-")),
+            Some(
+                "UseSerialGC" | "UseParallelGC" | "UseParallelOldGC" | "UseParNewGC"
+                    | "UseG1GC" | "UseZGC" | "UseShenandoahGC" | "UseEpsilonGC"
+                    | "UseConcMarkSweepGC"
+            )
+        ) || ["-Xms", "-Xmx", "-Xmn", "-Xss"]
             .iter()
             .find_map(|prefix| word.strip_prefix(prefix))
             .is_some_and(|size| {

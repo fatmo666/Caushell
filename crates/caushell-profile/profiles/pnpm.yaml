@@ -1,0 +1,177 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: pnpm}
+trust: {tier: tier_a, source: built_in}
+option_scope: leading_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: {kind: any, items: [{kind: has_modifier, modifier: information}, {kind: no_positional_args}]}
+    parameters:
+      - {name: arguments, semantic: &plain {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version]}}
+  - &cwd
+    id: working_directory
+    matcher: {kind: any_flag, flags: [-C, --dir]}
+    parameters:
+      - {name: execution_directory, semantic: *plain, binding: &operand {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+    effects:
+      - {kind: set_execution_working_directory, target: {kind: configured_path, sources: [{slot: execution_directory, projection: {kind: identity}}]}}
+  - &filter
+    id: filter
+    matcher: {kind: any_flag, flags: [-F, --filter, --filter-prod]}
+    parameters:
+      - {name: selectors, semantic: *plain, binding: *operand, cardinality: required_many}
+  - &recursive {id: recursive, matcher: {kind: any_flag, flags: [-r, --recursive]}}
+  - &reporter
+    id: reporter
+    matcher: {kind: any_flag, flags: [--reporter, --loglevel]}
+    parameters:
+      - {name: reporter, semantic: *plain, binding: *operand, cardinality: required_many}
+  - &task_lifecycle
+    id: task_lifecycle
+    matcher: {kind: any_flag, flags: [--config.enable-pre-post-scripts]}
+    parameters:
+      - {name: task_lifecycle, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+
+subcommands:
+  roots:
+    - name: help
+      option_scope: leading_options
+      forms:
+        - id: subcommand_help
+          parameters:
+            - {name: help_topic, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
+    - name: run
+      aliases: [run-script]
+      option_scope: leading_options
+      modifiers:
+        - *cwd
+        - *filter
+        - *recursive
+        - *reporter
+        - *task_lifecycle
+        - {id: run_flags, matcher: {kind: any_flag, flags: [--if-present, --parallel, --stream, --aggregate-output, --silent]}}
+        - id: task_shell
+          matcher: {kind: any_flag, flags: [--config.script-shell]}
+          parameters:
+            - {name: task_shell, semantic: *plain, binding: *operand, cardinality: required_many}
+      forms:
+        - id: run_script
+          selector: {kind: has_positional_at, index: 0}
+          parameters:
+            - {name: script_name, semantic: *plain, binding: {kind: next_positional}, cardinality: required_one}
+            - &script_args {name: script_args, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
+          effects: &run_script
+            - {kind: load_config, target: {kind: tool_convention_path, path: package.json, convention: pnpm.package_json, purpose: task_config}}
+            - {kind: execute_config_defined_task, target: {kind: none}}
+        - id: list_scripts
+          selector: {kind: no_positional_args}
+          effects: [&read_manifest {kind: load_config, target: {kind: tool_convention_path, path: package.json, convention: pnpm.package_json, purpose: task_config}}]
+    - name: test
+      aliases: [t, tst]
+      option_scope: all_arguments
+      forms:
+        - id: test_script
+          parameters: [*script_args]
+          effects: *run_script
+    - name: start
+      option_scope: all_arguments
+      forms:
+        - id: start_script
+          parameters: [*script_args]
+          effects: *run_script
+    - name: exec
+      option_scope: leading_options
+      modifiers: [*cwd, *filter, *recursive, {id: exec_flags, matcher: {kind: any_flag, flags: [--parallel, --stream, --aggregate-output, --no-bail]}}]
+      forms:
+        - id: exec_child
+          selector: {kind: not, item: &workspace_exec {kind: any, items: [{kind: has_modifier, modifier: filter}, {kind: has_modifier, modifier: recursive}]}}
+          parameters: &exec_args
+            - {name: child, semantic: {kind: command_ref, dispatch: wrapper_command}, binding: {kind: next_positional}, cardinality: required_one}
+            - {name: arguments, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
+          effects: [&dispatch {kind: dispatch_command, target: {kind: dispatch, command: child, argv: [arguments], stdout_to_parent: true}}]
+        - id: workspace_exec
+          selector: *workspace_exec
+          parameters: *exec_args
+          effects:
+            - {kind: set_execution_working_directory, target: {kind: configured_path, sources: [], missing: unknown}}
+            - *dispatch
+    - name: install
+      aliases: [i]
+      option_scope: permuted_options
+      modifiers: &install_options
+        - *cwd
+        - *filter
+        - *recursive
+        - *reporter
+        - {id: install_flags, matcher: {kind: any_flag, flags: [--no-frozen-lockfile, --offline, --prefer-offline, --ignore-scripts, --fix-lockfile, --force, --prod, --dev, --no-optional, --ignore-workspace, --strict-peer-dependencies, -P, -D, -O, -E, --save-dev, --save-prod, --save-optional, --save-exact]}}
+        - id: frozen_lockfile
+          matcher: {kind: any_flag, flags: [--frozen-lockfile]}
+        - id: lockfile_only
+          matcher: {kind: any_flag, flags: [--lockfile-only]}
+          effects_when: {unless_modifiers: [frozen_lockfile]}
+          effects: [{kind: write_path, target: {kind: configured_path, sources: [], relative_to: {slot: lockfile_directory}, default_value: pnpm-lock.yaml}}]
+        - id: dependency_directory
+          matcher: {kind: any_flag, flags: [--modules-dir]}
+          parameters:
+            - {name: dependency_directory, semantic: {kind: path, role: write}, binding: *operand, cardinality: required_many}
+          effects_when: {unless_modifiers: [lockfile_only]}
+          effects: [{kind: write_path, target: {kind: slot, name: dependency_directory}}]
+        - id: lockfile_directory
+          matcher: {kind: any_flag, flags: [--lockfile-dir]}
+          parameters:
+            - {name: lockfile_directory, semantic: *plain, binding: *operand, cardinality: required_many}
+          effects_when: {unless_modifiers: [frozen_lockfile, lockfile_only]}
+          effects: [{kind: write_path, target: {kind: configured_path, sources: [], relative_to: {slot: lockfile_directory}, default_value: pnpm-lock.yaml}}]
+        - id: global
+          matcher: {kind: any_flag, flags: [-g, --global]}
+          effects: [{kind: write_path, target: {kind: configured_path, sources: [], missing: unknown}}]
+        - id: destinations
+          matcher: {kind: any_flag, flags: [--store-dir, --virtual-store-dir, --global-dir, --global-bin-dir]}
+          parameters:
+            - {name: destinations, semantic: {kind: path, role: write}, binding: *operand, cardinality: required_many}
+          effects: [{kind: write_path, target: {kind: slot, name: destinations}}]
+      forms:
+        - id: install_project
+          selector: {kind: no_positional_args}
+          effects:
+            - *read_manifest
+            - {kind: load_config, target: {kind: tool_convention_path, path: pnpm-lock.yaml, convention: pnpm.lockfile, purpose: task_config}}
+            - {kind: execute_config_defined_task, target: {kind: none}}
+        - id: add_from_install
+          selector: {kind: has_positional_at, index: 0}
+          parameters: &package_args
+            - {name: packages, semantic: {kind: package_locator, manager: npm, locator_kinds: [registry_ref, local_path, direct_url, vcs_url, unknown_dynamic]}, binding: {kind: remaining_positionals}, cardinality: required_many}
+          effects: &add
+            - *read_manifest
+            - {kind: import_package, target: {kind: slot, name: packages}}
+            - {kind: execute_config_defined_task, target: {kind: none}}
+    - name: add
+      option_scope: permuted_options
+      modifiers: *install_options
+      forms:
+        - id: add_packages
+          parameters: *package_args
+          effects: *add
+    - name: list
+      aliases: [ls, why]
+      option_scope: permuted_options
+      modifiers:
+        - *cwd
+        - *filter
+        - *recursive
+        - {id: output, matcher: {kind: any_flag, flags: [--json, --long, --parseable, --prod, --dev, --no-optional]}}
+        - id: depth
+          matcher: {kind: any_flag, flags: [--depth]}
+          parameters:
+            - {name: depth, semantic: *plain, binding: *operand, cardinality: required_many}
+      forms:
+        - id: inspect_project
+          parameters:
+            - {name: selectors, semantic: *plain, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          effects: [*read_manifest]

@@ -8,8 +8,10 @@ use caushell_query::{
     CommandInvocationRef, ExecutionUnitHistoryQuery, ExecutionUnitRef, IoTarget, IoTargetQuery,
     PathContentProduceQuery, QuerySession,
 };
+use caushell_runner::FilesystemView;
 use caushell_types::{
-    CommandSequenceNo, PathTargetAccess, ProvenanceProduceKind, SemanticResolution, SessionId,
+    CheckRequest, CommandSequenceNo, PathTargetAccess, ProvenanceProduceKind, SemanticResolution,
+    SessionId,
 };
 
 use crate::{
@@ -84,6 +86,16 @@ pub(crate) enum StaticFileContent {
     Unobserved,
     Known(String),
     Unknown,
+}
+
+pub(crate) fn current_file_content_at_entry(
+    request: &CheckRequest,
+    filesystem: &dyn FilesystemView,
+) -> Option<StaticFileContent> {
+    let execution_filesystem = request.shell_state_before.filesystem_identity.as_ref()?;
+    // Start with the live view before applying earlier operations in this request.
+    (filesystem.execution_filesystem_identity().as_ref() == Some(execution_filesystem))
+        .then_some(StaticFileContent::Unobserved)
 }
 
 pub(crate) fn static_file_content_for_resolved_path(

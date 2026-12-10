@@ -1,0 +1,9 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: mvnd}
+trust: {tier: tier_a, source: built_in}
+
+modifiers:
+  - id: stop_daemons
+    matcher: {kind: any_flag, flags: [--stop]}
+    effects: [{kind: control_process, target: {kind: none}}]

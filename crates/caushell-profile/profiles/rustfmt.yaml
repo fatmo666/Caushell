@@ -19,6 +19,11 @@ forms:
       - {source: stdin_payload, semantic: {kind: payload, language: opaque, source: stdin, recursive: false}}
     stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: data, stdout_dependency: inputs, stderr_dependency: inputs}
     effects: [{kind: consume_stdin, target: {kind: implicit_input, source: stdin_payload}}]
+modifiers:
+  - id: edition
+    matcher: {kind: any_flag, flags: [--edition]}
+    parameters:
+      - {name: edition, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}
 extensions:
   caushell.profile/source_research:
     - https://github.com/rust-lang/rustfmt

@@ -1008,7 +1008,7 @@ fn target_spelling(
                         .is_some_and(|name| name.starts_with('~'))
             }),
         };
-        return match crate::path::unmodeled_executable_path(record)? {
+        return match crate::path::executable_file_path(record)? {
             crate::path::ExecutableFileReference::Known(text) => {
                 let text = if tilde_expansion && text.starts_with('~') {
                     crate::path::expand_home_path_spelling(&text, home)?

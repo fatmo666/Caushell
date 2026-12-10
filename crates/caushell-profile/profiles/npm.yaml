@@ -136,6 +136,24 @@ subcommands:
       default_behavior: reject_unknown
       extensions: {}
 
+    - name: view
+      option_scope: permuted_options
+      aliases: [info, show, v]
+      forms:
+        - id: package_metadata
+          parameters:
+            - {name: package, semantic: {kind: package_locator, manager: npm, locator_kinds: [registry_ref]}, binding: {kind: next_positional}, cardinality: optional_one}
+            - {name: fields, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+          effects:
+            - {kind: load_config, target: {kind: tool_convention_path, path: .npmrc, convention: npm.config, purpose: tool_config}}
+            - {kind: transform_data, target: {kind: none}}
+      modifiers:
+        - {id: metadata_output, matcher: {kind: any_flag, flags: [--json, --parseable, --long]}}
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
     - name: config
       aliases: []
       forms: []

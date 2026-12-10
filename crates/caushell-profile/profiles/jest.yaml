@@ -1,0 +1,82 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: jest}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+    parameters:
+      - {name: ignored_patterns, semantic: &plain {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+  - id: patterns
+    selector: {kind: all, items: [&patterns {kind: all, items: [&run {kind: not, item: *info}, {kind: not, item: &paths {kind: has_modifier, modifier: exact_paths}}]}, &plain_output {kind: not, item: &json {kind: has_modifier, modifier: json}}]}
+    parameters: &pattern_args
+      - {name: patterns, semantic: *plain, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects: &run_project [{kind: execute_config_defined_task, target: {kind: none}}]
+  - id: json_patterns
+    selector: {kind: all, items: [*patterns, *json]}
+    parameters: *pattern_args
+    effects: *run_project
+  - id: paths
+    selector: {kind: all, items: [&explicit_paths {kind: all, items: [*run, *paths]}, *plain_output]}
+    parameters: &path_args
+      - {name: test_paths, semantic: &code_path {kind: path, role: read, purpose: in_process_code}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects: &run_paths
+      - {kind: load_in_process_code, target: {kind: slot, name: test_paths}}
+      - {kind: execute_config_defined_task, target: {kind: none}}
+  - id: json_paths
+    selector: {kind: all, items: [*explicit_paths, *json]}
+    parameters: *path_args
+    effects: *run_paths
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [--silent, --verbose, --runInBand, -i, --ci, --watch, --watchAll, --no-watch, --no-watchAll, --no-cache, --passWithNoTests, --detectOpenHandles, --forceExit, --listTests, --showConfig, --colors, --no-colors]}}
+  - {id: exact_paths, matcher: {kind: any_flag, flags: [--runTestsByPath, --findRelatedTests]}}
+  - {id: json, matcher: {kind: any_flag, flags: [--json]}}
+  - id: selection
+    matcher: {kind: any_flag, flags: [-t, --testNamePattern, --testPathPattern, --testPathPatterns, --testPathIgnorePatterns, --maxWorkers, -w, --testTimeout, --maxConcurrency, --shard, --seed]}
+    parameters:
+      - {name: selection, semantic: *plain, binding: &arg {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: config
+    matcher: {kind: any_flag, flags: [-c, --config]}
+    parameters:
+      - name: configuration
+        semantic: *plain
+        binding: *arg
+        cardinality: required_many
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^(\s*\{[\s\S]*)$', group: 1}
+              target: {name: inline_config, semantic: {kind: payload, language: opaque, source: dynamic_reference, recursive: true}}
+          fallback: {name: configuration_file, semantic: *code_path}
+    effects_when: &running {unless_forms: [information]}
+    effects:
+      - {kind: load_in_process_code, target: {kind: slot, name: configuration_file}}
+      - {kind: execute_payload, target: {kind: slot, name: inline_config}}
+  - id: root
+    matcher: {kind: any_flag, flags: [--rootDir]}
+    parameters:
+      - {name: test_root, semantic: *code_path, binding: *arg, cardinality: required_many}
+    effects_when: *running
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: test_root}}]
+  - id: output
+    matcher: {kind: any_flag, flags: [--outputFile]}
+    parameters:
+      - {name: output, semantic: *plain, binding: *arg, cardinality: required_many}
+    effects_when: {unless_forms: [information, patterns, paths]}
+    effects: [{kind: write_path, target: {kind: configured_path, sources: [{slot: output, projection: {kind: identity}}]}}]
+  - {id: coverage, matcher: {kind: any_flag, flags: [--coverage, --collectCoverage]}}
+  - id: coverage_dir
+    matcher: {kind: any_flag, flags: [--coverageDirectory]}
+    parameters:
+      - {name: coverage_dir, semantic: *plain, binding: *arg, cardinality: required_many}
+    effects_when: *running
+    effects: [{kind: write_path, target: {kind: configured_path, sources: [{slot: coverage_dir, projection: {kind: identity}}]}}]
+
+extensions:
+  caushell.profile/npm_package_bin: jest
+  caushell.profile/source_research: [https://jestjs.io/docs/cli]

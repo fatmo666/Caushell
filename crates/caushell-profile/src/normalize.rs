@@ -1399,13 +1399,13 @@ fn validate_stdout_scalars(forms: &[Form]) -> Result<(), NormalizeError> {
                 "absolute_path requires a path_list stdout contract".into(),
             ));
         }
-        if form.stdout_scalar == Some(crate::StdoutScalarShape::ArithmeticText)
+        if matches!(form.stdout_scalar, Some(crate::StdoutScalarShape::ArithmeticText | crate::StdoutScalarShape::UnsignedDecimal))
             && !form
                 .stream_contract
                 .is_some_and(|s| s.stdout_mode == StreamOutputMode::Data)
         {
             return Err(NormalizeError::InvalidStdoutScalar(
-                "arithmetic_text requires a data stdout contract".into(),
+                "numeric stdout scalar requires a data stdout contract".into(),
             ));
         }
         if form.stdout_scalar_argv_grammar.is_some()
@@ -3259,10 +3259,10 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
         ));
     }
     if kind == EffectKind::SetExecutionWorkingDirectory
-        && !matches!(target, EffectTarget::ConfiguredPath(_))
+        && !matches!(target, EffectTarget::ConfiguredPath(_) | EffectTarget::Slot(_))
     {
         return Err(NormalizeError::InvalidConfiguredPath(
-            "set_execution_working_directory requires a configured_path target".into(),
+            "set_execution_working_directory requires a configured_path or directory slot target".into(),
         ));
     }
     if (kind == EffectKind::ListenNetwork) != matches!(target, EffectTarget::NetworkListener(_)) {

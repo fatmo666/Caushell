@@ -821,8 +821,10 @@ pub fn bind_invocation(
             } => !finite_count_slots.is_empty(),
             _ => true,
         });
-    let audit_scalar =
-        selection.form.stdout_scalar == Some(crate::StdoutScalarShape::ArithmeticText);
+    let audit_scalar = matches!(
+        selection.form.stdout_scalar,
+        Some(crate::StdoutScalarShape::ArithmeticText | crate::StdoutScalarShape::UnsignedDecimal)
+    );
     state.audit_operation_semantics = profile.opaque_on_unresolved || audit_growth || audit_scalar;
     if state.audit_operation_semantics {
         state.flag_operand_indices = vec![false; projection.args.len()];

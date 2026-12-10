@@ -63,6 +63,7 @@ pub(crate) fn decoded_task_arguments(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManifestTaskDialect {
     Npm,
+    Pnpm,
     Yarn,
     Composer,
 }
@@ -85,6 +86,17 @@ impl ManifestTaskDialect {
                     if matches!(bound.form_id.as_str(), "run_script" | "test_script") =>
                 {
                     Self::Npm
+                }
+                "pnpm.package_json"
+                    if matches!(
+                        bound.form_id.as_str(),
+                        "run_script" | "test_script" | "start_script"
+                    ) && !bound
+                        .applied_modifiers
+                        .iter()
+                        .any(|modifier| matches!(modifier.as_str(), "filter" | "recursive")) =>
+                {
+                    Self::Pnpm
                 }
                 "node.package_manifest"
                     if bound.form_id.as_str() == "package_script_or_install" =>

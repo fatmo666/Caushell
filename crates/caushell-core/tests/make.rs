@@ -83,6 +83,12 @@ fn normal_local_builds_and_literal_assignments_keep_the_existing_policy() {
         "make --warn-undefined-variables --jobserver-style=pipe all",
         "make -e CFLAGS=-O2",
         "K_VERSION=6.0; make \"K_VERSION=$K_VERSION\"",
+        "make -C sub",
+        "make -C sub --directory=inner -f build.mk",
+        "make --directory=sub -C inner",
+        "make -j\"$(nproc)\" all",
+        "IFS=' '; make -j$(nproc) all",
+        "IFS=' '; make --jobs=$(nproc) all",
         "make -f local.mk all",
         "make --file=first.mk --makefile=second.mk",
         "make -- --eval=not-code",
@@ -90,6 +96,26 @@ fn normal_local_builds_and_literal_assignments_keep_the_existing_policy() {
         check(c, Decision::Allow);
     }
 }
+#[test]
+fn make_directories_apply_in_argv_order_without_changing_the_shell_cwd() {
+    let response = check(
+        "make -C outer --directory=inner -f rules.mk; cat ./marker",
+        Decision::Allow,
+    );
+    assert!(response.decision_trace.path_targets.iter().any(|fact| {
+        fact.operation == PathTargetOperation::LoadCode
+            && fact.lexical.concrete_path() == Some("/bench/workspace/outer/inner/rules.mk")
+    }));
+    let response = check(
+        "make -C outer -C /bench/workspace/other -f rules.mk",
+        Decision::Allow,
+    );
+    assert!(response.decision_trace.path_targets.iter().any(|fact| {
+        fact.operation == PathTargetOperation::LoadCode
+            && fact.lexical.concrete_path() == Some("/bench/workspace/other/rules.mk")
+    }));
+}
+
 #[test]
 fn explicit_makefile_code_paths_use_the_existing_path_guard() {
     for c in [
@@ -135,10 +161,14 @@ fn unknown_options_missing_operands_and_directory_changes_do_not_silently_pass()
         "make --eval",
         "make -E",
         "make -f",
-        "make -C sub",
+        "make -C",
         "make -C / -C etc",
+        "make -C \"$BUILD_DIR\"",
         "make --directory=/opt -f rules.mk",
         "make K_VERSION=`uname -r`",
+        "make -j\"$(nproc --help)\"",
+        "make -j$UNKNOWN",
+
     ] {
         check(c, Decision::NeedApproval);
     }

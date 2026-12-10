@@ -471,13 +471,16 @@ fn historical_nonexecutable(
 enum IndexUse {
     Never,
     May,
+    MayInRepository,
     Index,
 }
 
-fn native_path_inside(path: &str, root: &str, inputs: &mut Inputs<'_>) -> Option<bool> {
-    if !path.starts_with('/') {
-        return None;
-    }
+fn native_path_inside(
+    path: &str,
+    root: &str,
+    cwd: Option<&str>,
+    inputs: &mut Inputs<'_>,
+) -> Option<bool> {
     let mut ns = crate::path::namespace::NamespaceResolver::new(inputs.view.clone());
     let (base, observations) = ns.resolve(root, PathTargetAccess::Follow);
     inputs.evidence.namespace_observations.extend(observations);
@@ -485,6 +488,13 @@ fn native_path_inside(path: &str, root: &str, inputs: &mut Inputs<'_>) -> Option
         return None;
     };
     let root = base.concrete_path()?;
+    if !path.starts_with('/') {
+        let cwd = std::path::Path::new(cwd?);
+        let prefix = cwd.strip_prefix(root).ok()?;
+        let relative = prefix.join(path);
+        let relative = crate::path::normalize_shell_path(relative.to_str()?);
+        return Some(relative != ".." && !relative.starts_with("../"));
+    }
     let path = crate::path::normalize_shell_path(path);
     // Git considers a lexical worktree prefix inside before resolving symlinks
     // beneath it. Outside aliases are resolved only up to the first prefix that
@@ -526,6 +536,7 @@ fn diff_index_use(
     registry: &ProfileRegistry,
     resolved: &caushell_profile::ResolvedInvocationArtifact,
     root: Option<&str>,
+    cwd: Option<&str>,
     inputs: &mut Inputs<'_>,
 ) -> IndexUse {
     let bound = &resolved.bound;
@@ -575,52 +586,67 @@ fn diff_index_use(
         }
         i += 1;
     }
+    let index_is_conditional = decoded_task_arguments(bound, "revision_args").map_or_else(
+        || decoded_task_arguments(bound, "pathspecs").is_none_or(|args| args.len() == 2),
+        |args| args.len() >= 2,
+    );
+    let Some(root) = root else {
+        return if index_is_conditional {
+            IndexUse::May
+        } else {
+            IndexUse::Index
+        };
+    };
     if raw.len() == i + 2 {
-        let inside = root
-            .map(|root| {
-                raw[i..]
-                    .iter()
-                    .map(|p| native_path_inside(p, root, inputs))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if inside.contains(&Some(false)) {
-            return IndexUse::Never;
-        }
-        if decoded_task_arguments(bound, "pathspecs").is_some()
-            && inside.len() == 2
-            && inside.iter().all(|v| *v == Some(true))
-        {
-            return IndexUse::Index;
+        let left = native_path_inside(&raw[i], root, cwd, inputs);
+        let right = native_path_inside(&raw[i + 1], root, cwd, inputs);
+        match (left, right) {
+            (Some(false), _) | (_, Some(false)) => return IndexUse::Never,
+            (Some(true), Some(true)) => (),
+            _ => return IndexUse::May,
         }
     }
-    // Repository diff with an explicit pathspec boundary can only enter
-    // implicit no-index mode through the two-operand pre-scan above.
-    if root.is_some()
-        && raw.len() != i + 2
-        && selection.form.id.as_str() == "inspect_diff_pathspecs"
-    {
-        return IndexUse::Index;
-    }
-    if decoded_task_arguments(bound, "revision_args").map_or_else(
-        || decoded_task_arguments(bound, "pathspecs").is_none_or(|v| v.len() == 2),
-        |v| v.len() >= 2,
-    ) {
-        IndexUse::May
+    // Repository mode rules out a no-index file comparison. The operands can
+    // still describe a revision-to-revision comparison that skips the index.
+    if index_is_conditional && selection.form.id.as_str() == "inspect_diff" {
+        IndexUse::MayInRepository
     } else {
         IndexUse::Index
     }
 }
 
-fn last_owned_control(
-    registry: &ProfileRegistry,
-    resolved: &caushell_profile::ResolvedInvocationArtifact,
+fn is_stdin_operand(value: &caushell_profile::BoundValue) -> bool {
+    matches!(
+        caushell_profile::project_value(&caushell_profile::ValueProjection::Identity, value),
+        Some(caushell_profile::SemanticValueResolution::Known(path)) if path == "-"
+    )
+}
+
+fn diff_may_render_patch(selection: &caushell_profile::InvocationSelection) -> bool {
+    let mut flags = selection
+        .modifiers
+        .iter()
+        .filter_map(|modifier| modifier.option_flag_occurrences.as_ref())
+        .flatten();
+    if let Some((_, flag)) = flags.clone()
+        .filter(|(_, flag)| matches!(flag.as_str(), "-p" | "-u" | "--patch" | "-s" | "--no-patch"))
+        .max_by_key(|(index, _)| index)
+    {
+        return matches!(flag.as_str(), "-p" | "-u" | "--patch");
+    }
+    !flags.any(|(_, flag)| {
+        matches!(
+            flag.as_str(),
+            "--stat" | "--numstat" | "--shortstat" | "--raw" | "--summary"
+                | "--name-only" | "--name-status" | "--check"
+        )
+    })
+}
+
+fn last_owned_control<'a>(
+    selection: &'a caushell_profile::InvocationSelection,
     id: &str,
-) -> Option<String> {
-    let profile = registry.lookup(&resolved.normalized_command_name).profile?;
-    let selection =
-        caushell_profile::select_invocation(profile, &resolved.materialized_projection.invocation)
-            .ok()?;
+) -> Option<&'a str> {
     selection
         .modifiers
         .iter()
@@ -628,13 +654,20 @@ fn last_owned_control(
         .option_flag_occurrences
         .as_ref()?
         .last()
-        .map(|(_, flag)| flag.as_str().to_owned())
+        .map(|(_, flag)| flag.as_str())
 }
 
 fn declares_index(bound: &BoundInvocation) -> bool {
     bound.effects.iter().any(
         |effect| matches!(&effect.target, EffectTarget::ToolConventionPath(path) if path.convention == "git.index"),
     )
+}
+
+fn searches_history_diffs(bound: &BoundInvocation) -> bool {
+    bound.subcommand_path == ["blame"]
+        || bound.applied_modifiers.iter().any(|modifier| {
+            matches!(modifier.as_str(), "history_pickaxe" | "history_patch" | "history_line_range")
+        })
 }
 
 fn apply_prior_git_effects(
@@ -647,7 +680,9 @@ fn apply_prior_git_effects(
         let ResolveInvocationArtifactResult::Resolved(raw) = result else {
             continue;
         };
-        if !declares_index(&raw.bound) && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
+        if !declares_index(&raw.bound)
+            && !searches_history_diffs(&raw.bound)
+            && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
         {
             continue;
         }
@@ -668,8 +703,7 @@ fn apply_prior_git_effects(
 }
 
 /// Called exactly once for each canonical invocation, before any source is
-/// admitted. No command-name policy exception; native index/hook declarations
-/// select the configuration consumer.
+/// admitted. Native profile declarations select the configuration consumer.
 pub(super) fn refresh(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
@@ -687,29 +721,37 @@ pub(super) fn refresh(
     }
     let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound);
     let declared_index = declares_index(&resolved.bound);
+    let history_search = searches_history_diffs(&resolved.bound);
     let writes_lost_found = resolved.bound.effects.iter().any(|effect| {
         matches!(&effect.target, EffectTarget::ToolConventionPath(target)
             if target.convention == "git.lost_found")
     });
-    if !declared_index && hook_kind.is_none() && !writes_lost_found {
+    if !declared_index && !history_search && hook_kind.is_none() && !writes_lost_found {
         return;
     }
-    let external_diff_enabled = last_owned_control(registry, resolved, "diff_external_control")
-        .as_deref()
-        != Some("--no-ext-diff");
-    let textconv_enabled = last_owned_control(registry, resolved, "diff_textconv_control")
-        .as_deref()
-        != Some("--no-textconv");
+    let diff = resolved.bound.subcommand_path == ["diff"];
+    let selection = registry
+        .lookup(&resolved.normalized_command_name)
+        .profile
+        .and_then(|profile| {
+            caushell_profile::select_invocation(profile, &resolved.materialized_projection.invocation)
+                .ok()
+        });
+    let control = |id| selection.as_ref().and_then(|selection| last_owned_control(selection, id));
+    let patch_output = !diff
+        || resolved.bound.operation_semantics_unresolved
+        || !resolved.bound.residuals.is_empty()
+        || selection.as_ref().is_none_or(diff_may_render_patch);
+    let external_diff_enabled = patch_output && if diff {
+        control("diff_external_control") != Some("--no-ext-diff")
+    } else {
+        control("diff_external_control") == Some("--ext-diff")
+    };
+    let textconv_enabled = patch_output && control("diff_textconv_control") != Some("--no-textconv");
     let bound = resolved.bound.clone();
     let command_index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let mut observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        command_index,
-        program_scope_bindings(entry),
-    );
+    let mut observations = program_source_observations(registry, request, entry, records);
     apply_prior_git_effects(&mut observations, command_index, records, |record| {
         record.origin_kind == entry.origin_kind
             && record.parsed_scope == *parsed
@@ -737,6 +779,12 @@ pub(super) fn refresh(
                 record.origin_kind == ExecutionUnitOriginKind::TopLevel
                     && record.parsed_scope == *scope.parsed
             });
+            omit_prior_file_neutral_dispatches(
+                registry, request, records, &mut obs, scope.before_command_index, |record| {
+                    record.origin_kind == ExecutionUnitOriginKind::TopLevel
+                        && record.parsed_scope == *scope.parsed
+                },
+            );
             let cwds = super::super::compute_effective_cwd::source_scope_execution_cwds(
                 &scope.parsed,
                 request,
@@ -777,13 +825,8 @@ pub(super) fn refresh(
         .get(command_index)
         .and_then(|c| c.command_name.as_deref());
     let filesystem = ctx.filesystem_view();
-    let at_current_entry = request
-        .shell_state_before
-        .filesystem_identity
-        .as_ref()
-        .is_some_and(|observed| {
-            filesystem.execution_filesystem_identity().as_ref() == Some(observed)
-        });
+    let entry_content =
+        crate::support::current_file_content_at_entry(request, filesystem.as_ref());
     let count = ctx
         .evidence
         .iter()
@@ -800,8 +843,7 @@ pub(super) fn refresh(
         visible: Box::new(|p| {
             // Start from the request's entry view, then apply source-visible
             // effects from the enclosing scopes and the current command list.
-            let mut content =
-                at_current_entry.then_some(crate::support::StaticFileContent::Unobserved);
+            let mut content = entry_content.clone();
             for (scope, (observations, cwds)) in
                 context.source_scopes.iter().zip(&scope_observations)
             {
@@ -1061,7 +1103,7 @@ pub(super) fn refresh(
     } else {
         None
     };
-    let index_use = diff_index_use(registry, resolved, root.as_deref(), &mut inputs);
+    let index_use = diff_index_use(registry, resolved, root.as_deref(), cwd.as_deref(), &mut inputs);
     let index = declared_index && !no_repository && index_use != IndexUse::Never;
     let mut sources = Vec::new();
     if index {
@@ -1096,7 +1138,7 @@ pub(super) fn refresh(
             // inputs. Keep a conditional source opaque, never invent execution.
             if bound.operation_semantics_unresolved
                 || !bound.residuals.is_empty()
-                || index_use == IndexUse::May
+                || matches!(index_use, IndexUse::May | IndexUse::MayInRepository)
             {
                 value=ConfiguredExecutionValue::Unknown{detail:"Git diff index use depends on unresolved native revision/path interpretation".into()};
             }
@@ -1109,7 +1151,7 @@ pub(super) fn refresh(
             });
         }
     }
-    if bound.subcommand_path == ["diff"] {
+    if diff || history_search {
         if external_diff_enabled {
             let mut values = Vec::new();
             match environment.scalar("GIT_EXTERNAL_DIFF") {
@@ -1158,7 +1200,9 @@ pub(super) fn refresh(
             external_diff_enabled && k.ends_with(".command")
                 || textconv_enabled && k.ends_with(".textconv")
         });
-        if driver_may_execute || !state.is_complete() {
+        if driver_may_execute
+            || ((external_diff_enabled || textconv_enabled) && !state.is_complete())
+        {
             sources.push(ConfiguredExecutionSource { id: "git-config:diff.driver".into(), may_execute: true,
                 config_source: "<Git attribute-selected diff driver>".into(), cwd: root.clone(),
                 value: ConfiguredExecutionValue::Unknown { detail: "Git attribute-selected external diff/textconv applicability is not proven; native driver configuration remains executable".into() } });
@@ -1175,6 +1219,7 @@ pub(super) fn refresh(
     );
     if !no_repository
         && (bound.subcommand_path == ["diff"]
+            || bound.subcommand_path == ["blame"]
             || bound.subcommand_path == ["status"]
             || bound.subcommand_path == ["add"]
             || checks_modified_paths
@@ -1426,11 +1471,12 @@ pub(super) fn refresh(
                 EffectKind::ExecuteConfigDefinedTask,
             ));
         }
-        if bound.subcommand_path == ["diff"] && (index_use != IndexUse::Index || no_repository) {
-            // Mode selection refines data effects too. A possible no-index
-            // branch contributes file/stdin reads even when revision-vs-path
-            // interpretation is still uncertain. Preserve that union, plus
-            // the original index effect, rather than dropping either branch.
+        let no_index_possible = matches!(index_use, IndexUse::Never | IndexUse::May) || no_repository;
+        if bound.subcommand_path == ["diff"]
+            && (no_index_possible || index_use == IndexUse::MayInRepository)
+        {
+            // Keep operand reads when a token may be either a revision or
+            // a path. Only no-index mode reads stdin or walks on-disk trees.
             let file_operands = bound
                 .bound_parameters
                 .iter()
@@ -1442,7 +1488,7 @@ pub(super) fn refresh(
                     .iter()
                     .flat_map(|parameter| parameter.values.iter().cloned())
                     .collect();
-                let recursive_or_unknown = paths.values.iter().any(|v| {
+                let recursive_or_unknown = no_index_possible && paths.values.iter().any(|v| {
                     match caushell_profile::project_value(
                         &caushell_profile::ValueProjection::Identity,
                         v,
@@ -1475,8 +1521,10 @@ pub(super) fn refresh(
                         caushell_profile::ResidualSurface::Control, "native no-index directory/unknown operand has unproved recursive data effects"));
                 }
 
-                let stdin = paths.values.iter().any(|v| matches!(caushell_profile::project_value(&caushell_profile::ValueProjection::Identity,v), Some(caushell_profile::SemanticValueResolution::Known(s)) if s == "-"));
-                paths.values.retain(|v| !matches!(caushell_profile::project_value(&caushell_profile::ValueProjection::Identity,v), Some(caushell_profile::SemanticValueResolution::Known(s)) if s == "-"));
+                let stdin = no_index_possible && paths.values.iter().any(is_stdin_operand);
+                if stdin {
+                    paths.values.retain(|v| !is_stdin_operand(v));
+                }
                 paths.name = SlotName::new("native_diff_files");
                 paths.semantic = SemanticType::Path(caushell_profile::PathSemantic {
                     role: PathRole::Read,

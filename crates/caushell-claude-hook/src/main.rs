@@ -29,8 +29,8 @@ use caushell_runtime_security::{
     write_private_file_atomic,
 };
 use caushell_types::{
-    CheckResponse, ClaudeSessionRequest, ClaudeStartupStatus, Decision, RuntimeCheckRequest,
-    RuntimeMetadata, SessionId, ShellKind, ShellRuntimeCapabilities,
+    CheckResponse, ClaudeSessionRequest, ClaudeStartupStatus, Decision, ExecutionFilesystemIdentity,
+    RuntimeCheckRequest, RuntimeMetadata, SessionId, ShellKind, ShellRuntimeCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -744,6 +744,7 @@ fn build_runtime_request(
         command,
         shell_state_before: {
             let mut state = caushell_types::ShellStateSnapshot::new(hook_request.cwd.clone());
+            state.filesystem_identity = ExecutionFilesystemIdentity::current_process();
             state.stdout_is_terminal = Some(false);
             state.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
                 ifs: " \t\n".to_owned(),

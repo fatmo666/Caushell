@@ -1,4 +1,7 @@
-use crate::{LoadProfileError, ProfileRegistry, RegistryError, load_command_profile_from_str};
+use crate::{
+    LoadProfileError, ProfileRegistry, RegistryError, load_command_profile_from_str,
+    load_raw_command_profile_from_str, normalize_command_profile,
+};
 
 struct BuiltInProfileSource {
     profile_id: &'static str,
@@ -796,6 +799,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "php",
         content: include_str!("../profiles/php.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "phpunit",
+        content: include_str!("../profiles/phpunit.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "guile",
@@ -1950,8 +1957,16 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/make.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "ant",
+        content: include_str!("../profiles/ant.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "mvn",
         content: include_str!("../profiles/mvn.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "mvnd",
+        content: include_str!("../profiles/mvnd.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "ln",
@@ -2032,6 +2047,26 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "npm",
         content: include_str!("../profiles/npm.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "pnpm",
+        content: include_str!("../profiles/pnpm.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "jest",
+        content: include_str!("../profiles/jest.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "karma",
+        content: include_str!("../profiles/karma.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "mocha",
+        content: include_str!("../profiles/mocha.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "qunit",
+        content: include_str!("../profiles/qunit.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "nsenter",
@@ -2927,7 +2962,12 @@ pub(crate) fn load_built_in_registry() -> Result<ProfileRegistry, BuiltInRegistr
     let mut profiles = Vec::with_capacity(BUILT_IN_PROFILE_SOURCES.len());
 
     for source in BUILT_IN_PROFILE_SOURCES {
-        let profile = load_command_profile_from_str(source.content).map_err(|error| {
+        let profile = if source.profile_id == "mvnd" {
+            load_mvnd_profile(source.content)
+        } else {
+            load_command_profile_from_str(source.content)
+        }
+        .map_err(|error| {
             BuiltInRegistryError::LoadProfile {
                 profile_id: source.profile_id,
                 source: error,
@@ -2937,6 +2977,20 @@ pub(crate) fn load_built_in_registry() -> Result<ProfileRegistry, BuiltInRegistr
     }
 
     ProfileRegistry::from_profiles(profiles).map_err(BuiltInRegistryError::Registry)
+}
+
+fn load_mvnd_profile(input: &str) -> Result<crate::CommandProfile, LoadProfileError> {
+    let daemon = load_raw_command_profile_from_str(input)?;
+    let mut maven = load_raw_command_profile_from_str(include_str!("../profiles/mvn.yaml"))?;
+    maven.identity = daemon.identity;
+    // Daemon-only flags select the information form before Maven goals run.
+    if let Some(information) = maven.modifiers.iter_mut().find(|m| m.id == "information")
+        && let crate::RawModifierMatcher::AnyFlag { flags } = &mut information.matcher
+    {
+        flags.extend(["--status".into(), "--stop".into()]);
+    }
+    maven.modifiers.extend(daemon.modifiers);
+    normalize_command_profile(maven).map_err(LoadProfileError::Normalize)
 }
 
 #[cfg(test)]

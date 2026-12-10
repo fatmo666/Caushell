@@ -6527,6 +6527,15 @@ cat output/bilibili/pipeline_0/icp_query_results.json | jq -r '.data[]? | .unitN
             ("GIT_PAGER=cat git log --format=oneline", Some(true), Decision::Allow),
             ("GIT_PAGER=less git log --format=oneline", Some(true), Decision::NeedApproval),
             ("git log --format=oneline >/dev/tty", Some(false), Decision::NeedApproval),
+            ("printf '' && git log", Some(false), Decision::Allow),
+            ("git log | head; git log", Some(false), Decision::Allow),
+            ("printf '' >/dev/null; git log", Some(false), Decision::Allow),
+            ("command printf ''; git log", Some(false), Decision::Allow),
+            ("printf ''; git log >/dev/tty", Some(false), Decision::NeedApproval),
+            ("exec >/dev/tty; git log", Some(false), Decision::NeedApproval),
+            ("command exec >/dev/tty; git log", Some(false), Decision::NeedApproval),
+            ("change_output() { exec >/dev/tty; }; change_output; git log",
+             Some(false), Decision::NeedApproval),
         ]
         .into_iter()
         .enumerate()
@@ -6535,6 +6544,11 @@ cat output/bilibili/pipeline_0/icp_query_results.json | jq -r '.data[]? | .unitN
             request.shell_state_before.stdout_is_terminal = stdout_is_terminal;
             let response = core.check(request);
             assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+            if matches!(expected, Decision::NeedApproval) && command.ends_with("; git log") {
+                assert!(response.decision_trace.findings.iter().any(|finding| {
+                    finding.rule_id == RuleId::InteractiveEscapeSurface
+                }), "{command}: {:?}", response.reasons);
+            }
         }
     }
 

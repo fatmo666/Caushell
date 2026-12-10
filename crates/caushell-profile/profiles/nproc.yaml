@@ -15,6 +15,8 @@ forms:
     selector:
       kind: all
       items: []
+    stdout_scalar: unsigned_decimal
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque, stdout_dependency: independent}
     effects:
       - kind: transform_data
         target:

@@ -1,0 +1,83 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: mocha}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+    parameters:
+      - {name: ignored, semantic: &plain {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+  - id: init
+    selector: {kind: all, items: [&run {kind: not, item: *info}, &init {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: init}}]}
+    parameters:
+      - {name: operation, semantic: *plain, binding: {kind: next_positional}, cardinality: required_one}
+      - {name: fixture_dir, semantic: {kind: path, role: write}, binding: {kind: next_positional}, cardinality: required_one}
+    effects: [{kind: write_path, target: {kind: slot, name: fixture_dir}}]
+  - id: run_specs
+    selector: {kind: all, items: [&run_tests {kind: all, items: [*run, {kind: not, item: *init}]}, {kind: not, item: &file_reporter {kind: has_modifier_parameter_matching, modifier: reporter, parameter: reporter, matcher: {kind: regex_pattern, pattern: '^(json|xunit)$'}, last: true}}]}
+    parameters: &specs
+      - {name: specs, semantic: &code_path {kind: path, role: read, purpose: in_process_code}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    effects: &run_specs
+      - {kind: load_in_process_code, target: {kind: slot, name: specs}}
+      - {kind: execute_config_defined_task, target: {kind: none}}
+  - id: run_specs_file_reporter
+    selector: {kind: all, items: [*run_tests, *file_reporter]}
+    parameters: *specs
+    effects: *run_specs
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -V, --version, --list-reporters, --list-interfaces]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [--bail, -b, --recursive, --parallel, -p, --watch, -w, --color, --no-color, --no-config, --no-package, --exit, --no-exit, --invert, --forbid-only, --forbid-pending]}}
+  - id: selection
+    matcher: {kind: any_flag, flags: [-g, --grep, -f, --fgrep, -t, --timeout, -u, --ui, --retries, --jobs, -j, --extension, --ignore, --exclude]}
+    parameters:
+      - {name: selection, semantic: *plain, binding: &arg {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: reporter
+    matcher: {kind: any_flag, flags: [-R, --reporter]}
+    parameters:
+      - name: reporter
+        semantic: *plain
+        binding: *arg
+        cardinality: required_many
+        structured_projection:
+          branches:
+            - {matcher: {kind: regex_capture, pattern: '^(spec|dot|nyan|tap|landing|list|progress|json|json-stream|min|doc|markdown|xunit|html|base)$', group: 1}}
+          fallback: {name: reporter_code, semantic: {kind: in_process_code_load, load_kind: unknown}}
+    effects_when: &running {unless_forms: [information]}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: reporter_code}}]
+  - id: reporter_options
+    matcher: {kind: any_flag, flags: [-O, --reporter-option, --reporter-options]}
+    parameters:
+      - name: reporter_options
+        semantic: *plain
+        binding: *arg
+        cardinality: required_many
+        structured_projection:
+          separator: ','
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^output=(.+)$', group: 1}
+              target: {name: report_output, semantic: *plain}
+    effects_when: {unless_forms: [information, init, run_specs]}
+    effects:
+      - kind: write_path
+        target: {kind: configured_path, sources: [{slot: report_output, projection: {kind: identity}}], missing: skip}
+  - id: setup
+    matcher: {kind: any_flag, flags: [-r, --require]}
+    parameters:
+      - {name: setup, semantic: {kind: in_process_code_load, load_kind: unknown}, binding: *arg, cardinality: required_many}
+    effects_when: *running
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: setup}}]
+  - id: config_or_file
+    matcher: {kind: any_flag, flags: [--config, --file, --package]}
+    parameters:
+      - {name: files, semantic: *code_path, binding: *arg, cardinality: required_many}
+    effects_when: *running
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: files}}]
+
+extensions:
+  caushell.profile/npm_package_bin: mocha
+  caushell.profile/source_research: [https://mochajs.org/running/cli/]

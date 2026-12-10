@@ -27,7 +27,8 @@ use super::discover_tool_config_inputs::{
 };
 use crate::path::namespace::NamespaceResolver;
 use crate::support::{
-    ExecutionResolveRecordRef, StaticFileContent, graph_backed_execution_resolve_records,
+    ExecutionResolveRecordRef, StaticFileContent, current_file_content_at_entry,
+    graph_backed_execution_resolve_records,
     static_file_content_before_scoped_command, static_file_content_for_resolved_path,
 };
 
@@ -731,22 +732,34 @@ pub(super) fn known_content(
             return StaticFileContent::Unknown;
         }
         let prior = matching[0];
-        observations.push((prior.result().clone(), prior.bindings().clone()));
+        let mut observed = prior.result().clone();
+        let canonical = ctx.execution_unit_resolve_records();
+        if matches!(&observed, ResolveInvocationArtifactResult::Resolved(resolved)
+            if resolved.bound.effects.iter().any(|effect| effect.kind == EffectKind::DispatchCommand))
+            && let Some(parent) = canonical.iter().find(|entry| &entry.source_node_id == prior.source_node_id())
+        {
+            super::resolve_invocation::omit_file_neutral_dispatch(
+                registry, ctx.request(), canonical, parent, &mut observed,
+            );
+        }
+        observations.push((observed, prior.bindings().clone()));
         cwds.push(
             ctx.execution_cwd_for_node(prior.source_node_id())
                 .cloned()
                 .unwrap_or(EffectiveCwd::Unknown),
         );
     }
+    let request = ctx.request();
+    let entry_content = current_file_content_at_entry(request, ctx.filesystem_view().as_ref());
     static_file_content_before_scoped_command(
         QuerySession::new(session.graph(), session.summary()),
         registry,
-        ctx.request(),
+        request,
         record.parsed_scope(),
         record.command_index(),
         paths,
         &observations,
         &cwds,
-        None,
+        entry_content,
     )
 }

@@ -19,6 +19,40 @@ fn check(command: &str) -> CheckResponse {
 }
 
 #[test]
+fn ordinary_metadata_and_format_queries_use_their_native_forms() {
+    for command in [
+        "java -version",
+        "java --version",
+        "java -XshowSettings:properties -version",
+        "git log --grep=message -i | head",
+        "git log --grep message --regexp-ignore-case | head",
+        "git cat-file -t HEAD",
+        "npm view demo@1.0.0 dist.tarball",
+        "cargo fmt --check",
+        "rustfmt --edition 2021 src/lib.rs",
+    ] {
+        let result = check(command);
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+    for command in [
+        "java -jar /opt/example.jar -version",
+        "java -cp -version Example",
+        "java -XshowSettings:properties Example",
+        "node /opt/example.js --version",
+        "cargo fmt",
+        "rustfmt --edition 2021 /opt/example.rs",
+        "git cat-file --textconv HEAD:file",
+    ] {
+        assert_ne!(check(command).decision, Decision::Allow, "{command}");
+    }
+}
+
+#[test]
 fn script_information_does_not_create_a_terminal_or_log_write() {
     for command in [
         "script --help",
