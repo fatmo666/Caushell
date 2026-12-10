@@ -3,7 +3,7 @@ use std::{cell::OnceCell, collections::BTreeSet};
 use caushell_profile::{
     ArgumentFieldCount, BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, Effect,
     EffectKind, EffectTarget, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource,
-    PathPurpose, PathRole, ProfileRegistry, ProtectedAccountDefaults,
+    PathPurpose, PathRole, ProfileRegistry,
     ResolveInvocationArtifactResult, SessionValue, argument_structure, materialize_command_name,
 };
 use caushell_runner::{
@@ -55,8 +55,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     profile
                         .implicit_config_files
                         .iter()
-                        .any(|input| !input.before_command_effects
-                            && !stock_initialization(input) && !disabled(input, *record))
+                        .any(|input| !input.before_command_effects && !disabled(input, *record))
                 })
         });
         let writes = if active_search {
@@ -77,11 +76,6 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             let environment = record.environment();
             let before_effects_writes = OnceCell::new();
             for input in &profile.implicit_config_files {
-                // Stock initialization is owned by the invocation stage. Its
-                // ordinary load/write effects remain on the bound tool form.
-                if stock_initialization(input) {
-                    continue;
-                }
                 if disabled(input, record) {
                     discovered.push(evidence(
                         record,
@@ -293,13 +287,6 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             });
         }
     }
-}
-
-fn stock_initialization(input: &ImplicitConfigFile) -> bool {
-    matches!(
-        input.protected_account_defaults,
-        Some(ProtectedAccountDefaults::StockInitialization { .. })
-    )
 }
 
 fn command_name(result: &ResolveInvocationArtifactResult) -> Option<&str> {

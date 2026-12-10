@@ -105,56 +105,26 @@ fn remote_or_mutating_subcommands_keep_approval() {
 }
 
 #[test]
-fn stock_initialization_selects_home_before_the_account_fallback() {
-    let observed_home = ShellEnvironmentValue::Present {
+fn missing_default_configuration_preserves_the_write_effect() {
+    let home = ShellEnvironmentValue::Present {
         value: "/home/benchmark-user".into(),
     };
-    for (environment, account, decision, source) in [
-        (
-            observed_home,
-            ExecutionAccountHome::Absent,
-            Decision::Allow,
-            Some("execution_environment:HOME"),
-        ),
-        (
-            ShellEnvironmentValue::Absent,
+    for command in ["svn status", "svn stat", "svn st", "svn status ."] {
+        let result = with_default_config(
+            command,
+            home.clone(),
             ExecutionAccountHome::Present("/home/benchmark-user".into()),
-            Decision::Allow,
-            Some("account_home"),
-        ),
-        (
-            ShellEnvironmentValue::Unknown,
-            ExecutionAccountHome::Present("/home/benchmark-user".into()),
-            Decision::NeedApproval,
-            None,
-        ),
-        (
-            ShellEnvironmentValue::Present {
-                value: String::new(),
-            },
-            ExecutionAccountHome::Present("/home/benchmark-user".into()),
-            Decision::NeedApproval,
-            None,
-        ),
-    ] {
-        let result = with_default_config("svn st", environment, account, FilesystemEntry::Missing);
-        assert_eq!(result.decision, decision, "{:?}", result.reasons);
-        let actual = result
-            .decision_trace
-            .evidence
-            .iter()
-            .find_map(|e| match &e.kind {
-                EvidenceKind::ToolConfigInput(e) if e.input_id == "default_config" => {
-                    Some(e.source.as_str())
-                }
-                _ => None,
-            });
-        assert_eq!(actual, source);
+            FilesystemEntry::Missing,
+        );
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}");
+        assert!(result.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Write
+        }), "{command}: {:?}", result.reasons);
     }
 }
 
 #[test]
-fn stock_init_requires_a_missing_protected_directory_and_keeps_other_effects() {
+fn status_preserves_other_configuration_and_path_effects() {
     let home = ShellEnvironmentValue::Present {
         value: "/home/benchmark-user".into(),
     };
@@ -183,23 +153,4 @@ fn stock_init_requires_a_missing_protected_directory_and_keeps_other_effects() {
             result.reasons
         );
     }
-}
-
-#[test]
-fn stock_initialization_handles_a_confirmed_missing_selected_home() {
-    let mut input = request("svn status");
-    input.shell_state_before = input.shell_state_before.with_environment_observation(
-        "HOME",
-        ShellEnvironmentValue::Present {
-            value: "/home/benchmark-user".into(),
-        },
-    );
-    let result = ShellQueryCore::new()
-        .with_filesystem_view(Arc::new(DefaultConfig {
-            account: ExecutionAccountHome::Absent,
-            config: FilesystemEntry::Missing,
-            home_entry: FilesystemEntry::Missing,
-        }))
-        .check(input);
-    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
 }

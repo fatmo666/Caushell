@@ -99,7 +99,7 @@ pub use raw::RawDispatchOverride;
 pub use types::DispatchOverride;
 pub use types::DirectoryFileSelection;
 pub use types::{
-    FirstArgumentDisable, ImplicitConfigFile, ImplicitConfigSource, ProtectedAccountDefaults,
+    FirstArgumentDisable, ImplicitConfigFile, ImplicitConfigSource,
 };
 pub use types::{GeneratedEnvironment, GeneratedEnvironmentValue};
 mod value_projection;

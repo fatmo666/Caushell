@@ -6,17 +6,6 @@ option_scope: permuted_options
 option_matching: exact_names
 opaque_on_unresolved: true
 
-implicit_config_files:
-  - id: default_config
-    sources:
-      - {kind: environment_directory, name: HOME, suffix: .subversion}
-      - {kind: account_home, suffix: .subversion}
-    protected_account_defaults:
-      kind: stock_initialization
-      form: local_status
-      sole_argument: [status, stat, st]
-      config_slot: config_dir
-
 forms:
   - id: local_status
     selector: {kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^(status|stat|st)$'}}
@@ -59,5 +48,4 @@ extensions:
     - https://github.com/apache/subversion/blob/1.14.x/subversion/libsvn_subr/config_file.c
     - https://github.com/apache/subversion/blob/1.14.x/subversion/svn/status-cmd.c
   caushell.profile/known_limitations:
-    - The implicit configuration directory uses the invocation's HOME when present and the account home only when HOME is absent. The stock initialization rule requires a protected, observed missing directory.
     - Remote status, URLs, peg revisions, additional targets and other subcommands remain unresolved. No complete stream or working-copy metadata proof is supplied.

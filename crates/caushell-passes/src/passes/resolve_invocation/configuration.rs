@@ -8,22 +8,20 @@ use caushell_profile::{
     ArgumentBindingSource, BoundParameter, BoundValue, CommandProfile, ConfiguredPathMissing,
     ConfiguredPathTarget, Effect, EffectKind, EffectTarget, EnvironmentValueRef, ExecutionEnvironment,
     NativeConfigurationSyntax, PathPurpose, PathRole, PathSemantic,
-    ProfileRegistry, ProfileSourceKind, ProtectedAccountDefaults, ResidualKind,
+    ProfileRegistry,
     ResolveInvocationArtifactResult, SemanticType, SessionValue, SlotName,
 };
 use caushell_runner::{
-    EffectiveCwd, ExecutionUnitOriginKind, ExecutionUnitResolveRecord, RunnerContext, SessionView,
+    EffectiveCwd, ExecutionUnitResolveRecord, RunnerContext, SessionView,
 };
 use caushell_types::{
-    CheckRequest, Evidence, EvidenceKind, FilesystemEntry, PathTargetAccess, RuleId,
-    SemanticResolution, ShellKind,
+    CheckRequest, FilesystemEntry, PathTargetAccess, SemanticResolution,
 };
 
 use super::{
     ExpandedFrontierEntry, ProgramSourceContext, decoded_task_arguments, program_command_index,
     program_source_observations, source_visible_file_content,
 };
-use crate::passes::configuration_policy::observe_stock_initialization;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{expand_home_path_spelling, join_shell_path, normalize_shell_path};
 use crate::support::StaticFileContent;
@@ -69,9 +67,6 @@ pub(super) fn resolve_native_configuration(
         }
         Some(NativeConfigurationSyntax::Cucumber) => resolve_cucumber_default(entry),
         _ => {}
-    }
-    if !profile.implicit_config_files.is_empty() {
-        resolve_stock_initialization(profile, entry, ctx);
     }
 }
 
@@ -551,103 +546,4 @@ fn existing_path(namespace: &mut NamespaceResolver, path: &str) -> Result<Option
         return Ok(None);
     }
     value.concrete_path().map(str::to_owned).map(Some).ok_or(())
-}
-
-/// Close a reviewed stock initializer only after observing its selected
-/// location. Other bound effects, including shell redirections, are independent.
-fn resolve_stock_initialization(
-    profile: &CommandProfile,
-    entry: &mut ExpandedFrontierEntry,
-    ctx: &mut RunnerContext,
-) {
-    if entry.origin_kind != ExecutionUnitOriginKind::TopLevel || entry.shell_kind != ShellKind::Bash
-    {
-        return;
-    }
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
-        return;
-    };
-    let bound = &mut resolved.bound;
-    if profile.trust.source != ProfileSourceKind::BuiltIn
-        || !bound.operation_semantics_unresolved
-        || !bound.applied_modifiers.is_empty()
-    {
-        return;
-    }
-    let Some(command) = entry
-        .parsed_scope
-        .commands
-        .get(entry.command_ref.command_index)
-    else {
-        return;
-    };
-    let [argument] = resolved.materialized_projection.invocation.args.as_slice() else {
-        return;
-    };
-    if command.command_name.as_deref() != Some(resolved.normalized_command_name.as_str())
-        || command.command_name_runtime_data
-        || !command.prefix_assignments.is_empty()
-        || argument.runtime_data
-    {
-        return;
-    }
-
-    for input in &profile.implicit_config_files {
-        let Some(ProtectedAccountDefaults::StockInitialization {
-            form,
-            sole_argument,
-            config_slot,
-        }) = &input.protected_account_defaults
-        else {
-            continue;
-        };
-        if bound.form_id.as_str() != form || !sole_argument.contains(&argument.text) {
-            continue;
-        }
-        let declared_gap =
-            format!("form {form} declares unresolved tool-owned operation semantics");
-        if !matches!(bound.residuals.as_slice(), [residual]
-            if residual.kind == ResidualKind::UnboundControlSurface && residual.reason == declared_gap)
-        {
-            continue;
-        }
-        let default_config_effect = |effect: &Effect| {
-            matches!(effect.kind, EffectKind::LoadConfig | EffectKind::WritePath)
-                && matches!(&effect.target, EffectTarget::ConfiguredPath(path)
-                    if matches!(path.sources.as_slice(), [source] if source.slot.as_str() == config_slot))
-        };
-        if ![EffectKind::LoadConfig, EffectKind::WritePath]
-            .iter()
-            .all(|kind| {
-                bound
-                    .effects
-                    .iter()
-                    .any(|effect| &effect.kind == kind && default_config_effect(effect))
-            })
-        {
-            continue;
-        }
-        let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
-        let Some(proof) = observe_stock_initialization(
-            ctx,
-            &environment,
-            &input.sources,
-            &entry.source_node_id.0,
-            profile.primary_name(),
-            &input.id,
-        ) else {
-            continue;
-        };
-        bound.residuals.clear();
-        bound.operation_semantics_unresolved = false;
-        bound
-            .effects
-            .retain(|effect| !default_config_effect(effect));
-        ctx.add_evidence(Evidence {
-            rule_id: RuleId::SelectionError,
-            summary: proof.detail.clone(),
-            kind: EvidenceKind::ToolConfigInput(proof),
-        });
-        break;
-    }
 }
