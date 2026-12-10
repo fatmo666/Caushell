@@ -21,7 +21,7 @@ use caushell_types::{
 
 use super::{
     ExpandedFrontierEntry, ProgramSourceContext, decoded_task_arguments, program_command_index,
-    program_scope_bindings, source_scope_observations, source_visible_file_content,
+    program_source_observations, source_visible_file_content,
 };
 use crate::passes::configuration_policy::observe_stock_initialization;
 use crate::path::namespace::NamespaceResolver;
@@ -51,21 +51,21 @@ pub(super) fn resolve_native_configuration(
         }
         Some(syntax @ (NativeConfigurationSyntax::Bundler | NativeConfigurationSyntax::Rake)) => {
             resolve_workspace_project_file(
-                syntax, profile, registry, session, request, entry, context, ctx,
+                syntax, profile, registry, session, request, entry, context, records, ctx,
             );
         }
         Some(NativeConfigurationSyntax::Go) => go::resolve(profile, entry),
         Some(NativeConfigurationSyntax::Javac) => {
-            javac::resolve(profile, registry, session, request, entry, context, ctx);
+            javac::resolve(profile, registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::Rubocop) => {
-            rubocop::resolve(profile, registry, session, request, entry, context, ctx);
+            rubocop::resolve(profile, registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::Maven) => {
-            resolve_maven_launcher_configuration(registry, session, request, entry, context, ctx);
+            resolve_maven_launcher_configuration(registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::CTest) => {
-            resolve_ctest_configuration(registry, session, request, entry, context, ctx);
+            resolve_ctest_configuration(registry, session, request, entry, context, records, ctx);
         }
         Some(NativeConfigurationSyntax::Cucumber) => resolve_cucumber_default(entry),
         _ => {}
@@ -102,6 +102,7 @@ fn resolve_maven_launcher_configuration(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
     let index = program_command_index(entry);
@@ -109,13 +110,7 @@ fn resolve_maven_launcher_configuration(
     let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
     let view = ctx.filesystem_view();
     let mut namespace = NamespaceResolver::new(view.clone());
-    let observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        index,
-        program_scope_bindings(entry),
-    );
+    let observations = program_source_observations(registry, request, entry, records);
     let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
         parsed,
         request,
@@ -124,7 +119,7 @@ fn resolve_maven_launcher_configuration(
     );
     let pending = (|| {
         if !environment.scalar("MAVEN_OPTS").is_ok_and(|value| {
-            value.is_none_or(|text| jvm_memory_options(text, [' ', '\t']))
+            value.is_none_or(|text| jvm_resource_options(text, [' ', '\t']))
         }) {
             return Some("Maven JVM arguments may supply unbound options");
         }
@@ -176,7 +171,7 @@ fn resolve_maven_launcher_configuration(
                             .and_then(|bytes| std::str::from_utf8(bytes).ok())
                             .is_some_and(|text| {
                                 if name == "jvm.config" {
-                                    jvm_memory_options(text, [' ', '\t', '\n', '\r'])
+                                    jvm_resource_options(text, [' ', '\t', '\n', '\r'])
                                 } else {
                                     text.trim().is_empty()
                                 }
@@ -207,9 +202,16 @@ fn resolve_maven_launcher_configuration(
     }
 }
 
-fn jvm_memory_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
+fn jvm_resource_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
     text.split(separators.as_slice()).filter(|word| !word.is_empty()).all(|word| {
-        ["-Xms", "-Xmx", "-Xmn", "-Xss"]
+        matches!(
+            word.strip_prefix("-XX:+").or_else(|| word.strip_prefix("-XX:-")),
+            Some(
+                "UseSerialGC" | "UseParallelGC" | "UseParallelOldGC" | "UseParNewGC"
+                    | "UseG1GC" | "UseZGC" | "UseShenandoahGC" | "UseEpsilonGC"
+                    | "UseConcMarkSweepGC"
+            )
+        ) || ["-Xms", "-Xmx", "-Xmn", "-Xss"]
             .iter()
             .find_map(|prefix| word.strip_prefix(prefix))
             .is_some_and(|size| {
@@ -227,6 +229,7 @@ fn resolve_ctest_configuration(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
@@ -237,13 +240,7 @@ fn resolve_ctest_configuration(
     }
     let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        index,
-        program_scope_bindings(entry),
-    );
+    let observations = program_source_observations(registry, request, entry, records);
     let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
         parsed,
         request,
@@ -324,6 +321,7 @@ fn resolve_workspace_project_file(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
@@ -386,13 +384,7 @@ fn resolve_workspace_project_file(
     let path = if let Some(path) = explicit.filter(|path| path.starts_with('/')) {
         normalize_shell_path(path)
     } else {
-        let observations = source_scope_observations(
-            registry,
-            request,
-            parsed,
-            index,
-            program_scope_bindings(entry),
-        );
+        let observations = program_source_observations(registry, request, entry, records);
         let (_, cwds) = super::super::compute_effective_cwd::source_scope_execution_cwds(
             parsed,
             request,

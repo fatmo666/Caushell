@@ -1136,6 +1136,50 @@ fn source_scope_observations(
         .collect()
 }
 
+fn program_source_observations(
+    registry: &ProfileRegistry,
+    request: &CheckRequest,
+    entry: &ExpandedFrontierEntry,
+    records: &[ExecutionUnitResolveRecord],
+) -> Vec<(ResolveInvocationArtifactResult, SessionBindings)> {
+    let parsed = &entry.parsed_scope;
+    let before = program_command_index(entry);
+    let mut observations = source_scope_observations(
+        registry, request, parsed, before, program_scope_bindings(entry),
+    );
+    omit_prior_file_neutral_dispatches(registry, request, records, &mut observations, before, |record| {
+        record.origin_kind == entry.origin_kind
+            && record.parsed_scope == *parsed
+            && (entry.origin_kind == ExecutionUnitOriginKind::TopLevel
+                || (record.parent_execution_node_id == entry.parent_execution_node_id
+                    && record.origin_locator == entry.origin_locator))
+    });
+    observations
+}
+
+fn omit_prior_file_neutral_dispatches(
+    registry: &ProfileRegistry,
+    request: &CheckRequest,
+    records: &[ExecutionUnitResolveRecord],
+    observations: &mut [(ResolveInvocationArtifactResult, SessionBindings)],
+    before: usize,
+    in_scope: impl Fn(&ExecutionUnitResolveRecord) -> bool,
+) {
+    for (index, (result, _)) in observations.iter_mut().take(before).enumerate() {
+        if !matches!(result, ResolveInvocationArtifactResult::Resolved(resolved)
+            if resolved.bound.effects.iter().any(|effect| effect.kind == EffectKind::DispatchCommand))
+        {
+            continue;
+        }
+        let mut matching = records.iter().filter(|record| record.command_ref.command_index == index && in_scope(record));
+        if let Some(parent) = matching.next()
+            && matching.next().is_none()
+        {
+            omit_file_neutral_dispatch(registry, request, records, parent, result);
+        }
+    }
+}
+
 fn source_payload_cwd(
     registry: &ProfileRegistry,
     request: &CheckRequest,
@@ -1972,25 +2016,137 @@ fn registered_dispatch_projection(
     projection
 }
 
+fn complete_dispatch(
+    projection: &caushell_profile::DispatchCommandProjection,
+    children: impl Iterator<Item = usize> + Clone,
+) -> bool {
+    !projection.resolved.is_empty()
+        && projection.unresolved.is_empty()
+        && projection.resolved.iter().all(|candidate| {
+            children.clone().any(|index| index == candidate.dispatch_index)
+        })
+}
+
 pub(super) fn complete_native_dispatch_nodes(
     ctx: &RunnerContext,
 ) -> std::collections::BTreeSet<String> {
     ctx.dispatch_projection_records()
         .iter()
-        .filter_map(|record| {
-            let projection = &record.projection;
-            if projection.resolved.is_empty() || !projection.unresolved.is_empty() {
-                return None;
-            }
-            projection.resolved.iter().all(|candidate| {
-                ctx.execution_unit_resolve_records().iter().any(|child| {
+        .filter(|record| {
+            let indices = ctx.execution_unit_resolve_records().iter()
+                .filter(|child| {
                     child.parent_execution_node_id == record.source_node_id
                         && child.origin_kind == ExecutionUnitOriginKind::Dispatch
-                        && child.origin_index == candidate.dispatch_index
                 })
-            }).then(|| record.source_node_id.0.clone())
+                .map(|child| child.origin_index);
+            complete_dispatch(&record.projection, indices)
         })
+        .map(|record| record.source_node_id.0.clone())
         .collect()
+}
+
+pub(super) fn omit_file_neutral_dispatch(
+    registry: &ProfileRegistry,
+    request: &CheckRequest,
+    records: &[ExecutionUnitResolveRecord],
+    parent: &ExecutionUnitResolveRecord,
+    observed: &mut ResolveInvocationArtifactResult,
+) {
+    use caushell_profile::FilesystemNamespaceImpact::Delegated;
+    let ResolveInvocationArtifactResult::Resolved(observed) = observed else { return };
+    if observed.bound.effects.iter().any(|effect| effect.filesystem_namespace_impact() == Delegated)
+        && dispatch_children_preserve_files(registry, request, records, parent)
+    {
+        observed.bound.effects.retain(|effect| effect.filesystem_namespace_impact() != Delegated);
+    }
+}
+
+fn dispatch_children_preserve_files(
+    registry: &ProfileRegistry,
+    request: &CheckRequest,
+    records: &[ExecutionUnitResolveRecord],
+    parent: &ExecutionUnitResolveRecord,
+) -> bool {
+    use caushell_profile::FilesystemNamespaceImpact::{Delegated, Neutral};
+    let ResolveInvocationArtifactResult::Resolved(invocation) = &parent.result else {
+        return false;
+    };
+    let bound = &invocation.bound;
+    if bound.operation_semantics_unresolved
+        || !bound.residuals.is_empty()
+        || !bound.configured_execution_sources.is_empty()
+    {
+        return false;
+    }
+    let children = records.iter().filter(|child| {
+        child.parent_execution_node_id == parent.source_node_id
+            && child.depth > parent.depth
+    });
+    let dispatch = bound.effects.iter().any(|effect| effect.filesystem_namespace_impact() == Delegated);
+    if !dispatch || should_skip_generic_dispatch_projection(invocation) {
+        return false;
+    }
+    if parent.origin_kind != ExecutionUnitOriginKind::Dispatch
+        && !source_dispatch_has_no_expansions(parent)
+    {
+        return false;
+    }
+    let projection = dispatch_projection_for_resolved(
+        registry, invocation, request.shell_state_before.cwd(), request.home.as_deref(),
+    );
+    complete_dispatch(
+        &projection,
+        children.clone().filter(|child| child.origin_kind == ExecutionUnitOriginKind::Dispatch)
+            .map(|child| child.origin_index),
+    ) && children.into_iter().all(|child| {
+        let ResolveInvocationArtifactResult::Resolved(invocation) = &child.result else {
+            return false;
+        };
+        let bound = &invocation.bound;
+        child.origin_kind == ExecutionUnitOriginKind::Dispatch
+            && !bound.operation_semantics_unresolved
+            && bound.residuals.is_empty()
+            && bound.configured_execution_sources.is_empty()
+            && bound.effects.iter().all(|effect| matches!(effect.filesystem_namespace_impact(), Neutral | Delegated))
+            && if bound.effects.iter().any(|effect| effect.filesystem_namespace_impact() == Delegated) {
+                dispatch_children_preserve_files(registry, request, records, child)
+            } else {
+                !records.iter().any(|descendant| descendant.parent_execution_node_id == child.source_node_id
+                    && descendant.depth > child.depth)
+            }
+    })
+}
+
+fn source_dispatch_has_no_expansions(record: &ExecutionUnitResolveRecord) -> bool {
+    let scope = &record.parsed_scope;
+    let index = record.command_ref.command_index;
+    let Some(command) = scope.commands.get(index) else { return false };
+    let shell_expansion = |value: &caushell_parse::AssignmentValueFact| {
+        !value.command_substitutions.is_empty() || value.node_kind == "process_substitution"
+    };
+    let redirect_expansion = |value: &caushell_parse::RedirectionOperandFact| {
+        value.expansion_unresolved || !value.command_substitutions.is_empty()
+            || value.node_kind == "process_substitution"
+    };
+    let contains_evaluation = |span: &caushell_parse::SourceSpan| {
+        scope.shell_evaluations.iter().any(|evaluation| {
+            span.start_byte <= evaluation.input.span.start_byte
+                && evaluation.input.span.end_byte <= span.end_byte
+        })
+    };
+    scope.status == caushell_parse::ParseStatus::Complete
+        && !contains_evaluation(&command.span)
+        && command_name_substitution::substitutions(command, record.shell_kind).is_empty()
+        && !command.prefix_assignments.iter().any(|assignment| shell_expansion(&assignment.value))
+        && !command.tokens.iter().filter(|token| !token.runtime_data).any(|token| {
+            !token.command_substitutions.is_empty() || token.node_kind == "process_substitution"
+        })
+        && !scope.redirections.iter().any(|redirection| {
+            crate::support::redirection_parent_command_index(scope, redirection) == Some(index)
+                && (contains_evaluation(&redirection.span)
+                    || [&redirection.target, &redirection.content].into_iter().flatten()
+                        .any(redirect_expansion))
+        })
 }
 
 fn find_dispatch_candidates(

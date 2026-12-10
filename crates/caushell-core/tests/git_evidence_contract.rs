@@ -481,6 +481,57 @@ fn indexed_exports_are_read_from_the_observed_environment() {
 }
 
 #[test]
+fn diff_metadata_skips_patch_drivers_but_still_checks_clean_filters() {
+    let drivers = || {
+        let mut files = Files::clean();
+        files.files.insert(
+            "/workspace/.git/config".into(),
+            "[diff]\nexternal=custom-diff\n[diff \"custom\"]\ncommand=custom-diff\ntextconv=custom-converter\n".into(),
+        );
+        files
+    };
+    for command in [
+        "git diff --stat",
+        "git diff --stat=80",
+        "git diff --name-only",
+        "git diff --check",
+        "git diff --stat --word-diff",
+        "git diff -p --stat --no-patch",
+        "git diff --no-index --stat /dev/null /workspace/a",
+    ] {
+        check(command, drivers(), Decision::Allow);
+    }
+    for command in ["git diff", "git diff --stat -p", "git diff -p --stat"] {
+        check(command, drivers(), Decision::NeedApproval);
+    }
+    let mut files = drivers();
+    files.files.insert(
+        "/workspace/.git/config".into(),
+        "[filter \"custom\"]\nclean=custom-filter\n".into(),
+    );
+    check("git diff --stat", files, Decision::NeedApproval);
+}
+
+#[test]
+fn diff_reads_current_configuration_after_resolved_read_only_wrappers() {
+    for command in [
+        "timeout 5s true; git diff --stat",
+        "env true; git diff --stat",
+        "env timeout 5s true; git diff --stat",
+    ] {
+        check(command, Files::clean(), Decision::Allow);
+    }
+    for command in [
+        "env tee .git/config </dev/null; git diff --stat",
+        "env true >.git/config; git diff --stat",
+        "env true \"$(tee .git/config </dev/null)\"; git diff --stat",
+        "env unmodeled-command; git diff --stat",
+    ] {
+        check(command, Files::clean(), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn unproved_attribute_selected_drivers_keep_approval_until_native_applicability_is_proven() {
     let mut files = Files::clean();
     files.files.insert(
