@@ -5,13 +5,13 @@ use caushell_profile::{
     ResolveInvocationArtifactResult, RubocopCacheSettings, bind_invocation, mark_configuration_pending,
     parse_rubocop_cache_settings, project_invocation, select_invocation,
 };
-use caushell_runner::{EffectiveCwd, RunnerContext, SessionView};
+use caushell_runner::{EffectiveCwd, ExecutionUnitResolveRecord, RunnerContext, SessionView};
 use caushell_types::{CheckRequest, FilesystemEntry, PathNamespaceEffect};
 
 use super::{
     ExpandedFrontierEntry, NamespaceResolver, ProgramSourceContext, StaticFileContent,
     append_write_path, decoded_task_arguments, existing_path, program_command_index,
-    program_scope_bindings, source_scope_observations, source_visible_file_content,
+    program_source_observations, source_visible_file_content,
 };
 use crate::passes::resolve_tool_configuration::runtime_token;
 use crate::support::ruby_shell_words::ruby_shell_words;
@@ -23,9 +23,10 @@ pub(super) fn resolve(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
-    resolve_options(profile, registry, session, request, entry, context, ctx);
+    resolve_options(profile, registry, session, request, entry, context, records, ctx);
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
         return;
     };
@@ -53,13 +54,7 @@ pub(super) fn resolve(
 
     let mut settings = RubocopCacheSettings::default();
     if requested_root.is_none() || enabled.is_none() {
-        let observations = source_scope_observations(
-            registry,
-            request,
-            parsed,
-            index,
-            program_scope_bindings(entry),
-        );
+        let observations = program_source_observations(registry, request, entry, records);
         let (_, cwds) = super::super::super::compute_effective_cwd::source_scope_execution_cwds(
             parsed,
             request,
@@ -133,15 +128,14 @@ fn resolve_options(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
     let index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
     let command = &parsed.commands[index];
     let environment = ExecutionEnvironment::for_command(&entry.bindings, command);
-    let observations = source_scope_observations(
-        registry, request, parsed, index, program_scope_bindings(entry),
-    );
+    let observations = program_source_observations(registry, request, entry, records);
     let (_, cwds) = crate::passes::compute_effective_cwd::source_scope_execution_cwds(
         parsed, request, &context.entry_cwd, &observations,
     );

@@ -612,15 +612,31 @@ fn diff_index_use(
     }
 }
 
-fn last_owned_control(
-    registry: &ProfileRegistry,
-    resolved: &caushell_profile::ResolvedInvocationArtifact,
+fn diff_may_render_patch(selection: &caushell_profile::InvocationSelection) -> bool {
+    let mut flags = selection
+        .modifiers
+        .iter()
+        .filter_map(|modifier| modifier.option_flag_occurrences.as_ref())
+        .flatten();
+    if let Some((_, flag)) = flags.clone()
+        .filter(|(_, flag)| matches!(flag.as_str(), "-p" | "-u" | "--patch" | "-s" | "--no-patch"))
+        .max_by_key(|(index, _)| index)
+    {
+        return matches!(flag.as_str(), "-p" | "-u" | "--patch");
+    }
+    !flags.any(|(_, flag)| {
+        matches!(
+            flag.as_str(),
+            "--stat" | "--numstat" | "--shortstat" | "--raw" | "--summary"
+                | "--name-only" | "--name-status" | "--check"
+        )
+    })
+}
+
+fn last_owned_control<'a>(
+    selection: &'a caushell_profile::InvocationSelection,
     id: &str,
-) -> Option<String> {
-    let profile = registry.lookup(&resolved.normalized_command_name).profile?;
-    let selection =
-        caushell_profile::select_invocation(profile, &resolved.materialized_projection.invocation)
-            .ok()?;
+) -> Option<&'a str> {
     selection
         .modifiers
         .iter()
@@ -628,7 +644,7 @@ fn last_owned_control(
         .option_flag_occurrences
         .as_ref()?
         .last()
-        .map(|(_, flag)| flag.as_str().to_owned())
+        .map(|(_, flag)| flag.as_str())
 }
 
 fn declares_index(bound: &BoundInvocation) -> bool {
@@ -694,22 +710,26 @@ pub(super) fn refresh(
     if !declared_index && hook_kind.is_none() && !writes_lost_found {
         return;
     }
-    let external_diff_enabled = last_owned_control(registry, resolved, "diff_external_control")
-        .as_deref()
-        != Some("--no-ext-diff");
-    let textconv_enabled = last_owned_control(registry, resolved, "diff_textconv_control")
-        .as_deref()
-        != Some("--no-textconv");
+    let diff = resolved.bound.subcommand_path == ["diff"];
+    let selection = registry
+        .lookup(&resolved.normalized_command_name)
+        .profile
+        .and_then(|profile| {
+            caushell_profile::select_invocation(profile, &resolved.materialized_projection.invocation)
+                .ok()
+        });
+    let control = |id| selection.as_ref().and_then(|selection| last_owned_control(selection, id));
+    let patch_output = !diff
+        || resolved.bound.operation_semantics_unresolved
+        || !resolved.bound.residuals.is_empty()
+        || selection.as_ref().is_none_or(diff_may_render_patch);
+    let external_diff_enabled = patch_output
+        && control("diff_external_control") != Some("--no-ext-diff");
+    let textconv_enabled = patch_output && control("diff_textconv_control") != Some("--no-textconv");
     let bound = resolved.bound.clone();
     let command_index = program_command_index(entry);
     let parsed = &entry.parsed_scope;
-    let mut observations = source_scope_observations(
-        registry,
-        request,
-        parsed,
-        command_index,
-        program_scope_bindings(entry),
-    );
+    let mut observations = program_source_observations(registry, request, entry, records);
     apply_prior_git_effects(&mut observations, command_index, records, |record| {
         record.origin_kind == entry.origin_kind
             && record.parsed_scope == *parsed
@@ -737,6 +757,12 @@ pub(super) fn refresh(
                 record.origin_kind == ExecutionUnitOriginKind::TopLevel
                     && record.parsed_scope == *scope.parsed
             });
+            omit_prior_file_neutral_dispatches(
+                registry, request, records, &mut obs, scope.before_command_index, |record| {
+                    record.origin_kind == ExecutionUnitOriginKind::TopLevel
+                        && record.parsed_scope == *scope.parsed
+                },
+            );
             let cwds = super::super::compute_effective_cwd::source_scope_execution_cwds(
                 &scope.parsed,
                 request,
@@ -1158,7 +1184,9 @@ pub(super) fn refresh(
             external_diff_enabled && k.ends_with(".command")
                 || textconv_enabled && k.ends_with(".textconv")
         });
-        if driver_may_execute || !state.is_complete() {
+        if driver_may_execute
+            || ((external_diff_enabled || textconv_enabled) && !state.is_complete())
+        {
             sources.push(ConfiguredExecutionSource { id: "git-config:diff.driver".into(), may_execute: true,
                 config_source: "<Git attribute-selected diff driver>".into(), cwd: root.clone(),
                 value: ConfiguredExecutionValue::Unknown { detail: "Git attribute-selected external diff/textconv applicability is not proven; native driver configuration remains executable".into() } });

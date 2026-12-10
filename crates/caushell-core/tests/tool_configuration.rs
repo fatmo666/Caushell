@@ -614,3 +614,37 @@ fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
         assert_eq!(outputs, output.into_iter().collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn maven_jvm_resource_settings_do_not_require_approval() {
+    for (command, jvm_config, expected) in [
+        ("MAVEN_OPTS='-Xmx512m -XX:+UseSerialGC' mvn -version", "", Decision::Allow),
+        ("env true; mvn -version", "-XX:+UseG1GC\n-XX:-UseParallelGC\n", Decision::Allow),
+        ("mvn -version", "-javaagent:agent.jar", Decision::NeedApproval),
+        ("MAVEN_OPTS=-javaagent:agent.jar mvn -version", "", Decision::NeedApproval),
+    ] {
+        let files = Files::default().file("/workspace/.mvn/jvm.config", jvm_config);
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn javac_print_types_does_not_generate_compilation_outputs() {
+    for (command, expected) in [
+        ("javac -Xprint -cp classes -d /outside -s /outside -h /outside Example.java", Decision::Allow),
+        ("javac -Xprint java.lang.String", Decision::Allow),
+        ("javac -Xprint -cp with-plugin Example.java", Decision::NeedApproval),
+        ("javac -Xprint -Xplugin:custom Example.java", Decision::NeedApproval),
+        ("javac -Xprint -Xstdout /outside/diagnostics Example.java", Decision::NeedApproval),
+        ("javac -Xprint -proc:none -d /outside Example.java", Decision::NeedApproval),
+        ("javac -proc:none -d /outside Example.java", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/Example.java", "class Example {}")
+            .file("/workspace/classes/Example.class", "")
+            .file("/workspace/with-plugin/META-INF/services/com.sun.source.util.Plugin", "Plugin");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}

@@ -13,9 +13,30 @@ argument_files:
 
 forms:
   - id: information
-    selector: &info {kind: has_modifier, modifier: information}
+    selector: &info
+      kind: all
+      items:
+        - {kind: has_modifier, modifier: information}
+        - {kind: not, item: {kind: has_modifier, modifier: print_types}}
+  - id: print_types
+    selector: &print
+      kind: all
+      items:
+        - {kind: has_modifier, modifier: print_types}
+        - {kind: not, item: {kind: has_modifier, modifier: no_processing}}
+    parameters:
+      - name: types_or_sources
+        semantic: {kind: plain_value}
+        binding: {kind: remaining_positionals}
+        cardinality: required_many
+        value_constraints: [{kind: require_match, pattern: '^(?:[^@].*\.java|[A-Za-z_$][A-Za-z0-9_.$]*)$'}]
+        structured_projection:
+          branches:
+            - matcher: {kind: regex_capture, pattern: '^([^@].*\.java)$', group: 1}
+              target: {name: printed_sources, semantic: {kind: path, role: read, purpose: generic_operand}}
+    effects: [{kind: read_path, target: {kind: slot, name: printed_sources}}]
   - id: compile
-    selector: {kind: not, item: *info}
+    selector: {kind: all, items: [{kind: not, item: *info}, {kind: not, item: *print}]}
     parameters:
       - name: sources
         semantic: {kind: path, role: read, purpose: generic_operand}
@@ -33,6 +54,7 @@ forms:
           missing: unknown
 modifiers:
   - {id: information, matcher: {kind: any_flag, flags: [--help, -help, "-?", --version, -version, --help-extra, -X]}}
+  - {id: print_types, matcher: {kind: any_flag, flags: [-Xprint]}}
   - {id: no_processing, matcher: {kind: any_flag, flags: ['-proc:none']}}
   - {id: processing, matcher: {kind: any_flag, flags: ['-proc:only', '-proc:full']}}
   - {id: switches, matcher: {kind: any_flag, flags: [-g, '-g:none', -deprecation, -nowarn, -parameters, -verbose, -Werror, '--enable-preview', '-implicit:none', '-implicit:class']}}
@@ -70,6 +92,11 @@ modifiers:
     matcher: {kind: any_flag, flags: [-processor, --processor, --processor-path, -processorpath, --processor-module-path]}
     parameters:
       - {name: processor_arguments, semantic: *plain, binding: *next, cardinality: required_many}
+  - id: diagnostics_output
+    matcher: {kind: any_flag, flags: [-Xstdout]}
+    parameters:
+      - {name: diagnostics_file, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *next, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: slot, name: diagnostics_file}}]
   - id: compile_values
     matcher: {kind: any_flag, flags: [-encoding, -source, --source, -target, --target, --release]}
     parameters:
@@ -78,7 +105,7 @@ modifiers:
     matcher: {kind: any_flag, flags: [-s, -h]}
     parameters:
       - {name: generated_directory, semantic: *plain, binding: *next, cardinality: required_many}
-    effects_when: {unless_forms: [information]}
+    effects_when: {unless_forms: [information, print_types]}
     effects:
       - kind: write_path
         namespace_effect: directory_tree_write

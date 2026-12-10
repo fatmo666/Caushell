@@ -1,19 +1,20 @@
 use std::path::Path;
 
 use caushell_profile::{
-    CommandProfile, ExecutionEnvironment, ProfileRegistry, ResolveInvocationArtifactResult,
-    mark_configuration_pending, root_option_ownership,
+    CommandProfile, ExecutionEnvironment, ProfileRegistry,
+    ResolveInvocationArtifactResult, mark_configuration_pending, root_option_ownership,
 };
-use caushell_runner::{EffectiveCwd, RunnerContext, SessionView};
+use caushell_runner::{EffectiveCwd, ExecutionUnitResolveRecord, RunnerContext, SessionView};
 use caushell_types::{CheckRequest, FilesystemEntry};
 
 use super::{
     ExpandedFrontierEntry, NamespaceResolver, ProgramSourceContext, StaticFileContent,
-    decoded_task_arguments, existing_path, program_command_index, program_scope_bindings,
-    source_scope_observations, source_visible_file_content,
+    decoded_task_arguments, existing_path, program_command_index, program_source_observations,
+    source_visible_file_content,
 };
 
 const PROCESSOR_SERVICE: &str = "META-INF/services/javax.annotation.processing.Processor";
+const PLUGIN_SERVICE: &str = "META-INF/services/com.sun.source.util.Plugin";
 
 pub(super) fn resolve(
     profile: &CommandProfile,
@@ -22,15 +23,18 @@ pub(super) fn resolve(
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
     ctx: &RunnerContext,
 ) {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+    let index = program_command_index(entry);
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
         return;
     };
-    if resolved.bound.form_id.as_str() != "compile" {
-        return;
-    }
-
+    let prints_types = match resolved.bound.form_id.as_str() {
+        "print_types" => true,
+        "compile" => false,
+        _ => return,
+    };
     let processing_mode = root_option_ownership(
         profile,
         &resolved.materialized_projection.invocation,
@@ -49,13 +53,14 @@ pub(super) fn resolve(
     {
         return;
     }
-    let explicit_processors = processing_mode.is_some()
-        || resolved
-            .bound
-            .applied_modifiers
-            .iter()
-            .any(|id| id.as_str() == "processors");
-    let index = program_command_index(entry);
+    let explicit_processor_options = resolved.bound.applied_modifiers.iter()
+        .any(|id| id.as_str() == "processors");
+    let explicit_processors = processing_mode.is_some() || explicit_processor_options;
+    let (search_is_class_path, service_file) = if prints_types {
+        (!explicit_processor_options, PLUGIN_SERVICE)
+    } else {
+        (!explicit_processors, PROCESSOR_SERVICE)
+    };
     let parsed = &entry.parsed_scope;
     let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
     let class_path = match decoded_task_arguments(&resolved.bound, "class_path") {
@@ -66,15 +71,9 @@ pub(super) fn resolve(
             .map(|path| path.unwrap_or(".").to_owned()),
         None => None,
     };
-    let no_processors = !explicit_processors
+    let service_absent = search_is_class_path
         && class_path.as_deref().is_some_and(|paths| {
-            let observations = source_scope_observations(
-                registry,
-                request,
-                parsed,
-                index,
-                program_scope_bindings(entry),
-            );
+            let observations = program_source_observations(registry, request, entry, records);
             let (_, cwds) = crate::passes::compute_effective_cwd::source_scope_execution_cwds(
                 parsed,
                 request,
@@ -100,7 +99,7 @@ pub(super) fn resolve(
                 if view.entry(&resolved) != FilesystemEntry::Directory {
                     return false;
                 }
-                let service = Path::new(&resolved).join(PROCESSOR_SERVICE);
+                let service = Path::new(&resolved).join(service_file);
                 let Some(service) = service.to_str() else {
                     return false;
                 };
@@ -123,9 +122,11 @@ pub(super) fn resolve(
                         ))
             })
         });
-    if !no_processors && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
+    if !service_absent && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
     {
-        let reason = if explicit_processors {
+        let reason = if prints_types {
+            "javac compiler plugin discovery is unresolved for its effective search path"
+        } else if explicit_processors {
             "javac is configured to run annotation processors"
         } else {
             "javac annotation processor discovery is unresolved for its effective class path"
