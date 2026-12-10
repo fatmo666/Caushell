@@ -179,7 +179,7 @@ fn prove(
     {
         return Err("archive content or namespace may change within this action".into());
     }
-    let read = match known_content(session, ctx, registry, record, records, source) {
+    let read = match known_content(session, ctx, registry, record, records, &[source]) {
         StaticFileContent::Known(content) => FileContentRead::complete(
             FileContentSource::Graph,
             source,

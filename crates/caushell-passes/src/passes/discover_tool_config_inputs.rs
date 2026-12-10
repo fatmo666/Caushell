@@ -1,10 +1,14 @@
 use std::{cell::OnceCell, collections::BTreeSet};
 
+use caushell_parse::{ParseStatus, StatementTerminator};
 use caushell_profile::{
-    ArgumentFieldCount, BoundInvocation, ConfiguredPathMissing, ConfiguredPathTarget, Effect,
-    EffectKind, EffectTarget, EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource,
-    PathPurpose, PathRole, ProfileRegistry,
-    ResolveInvocationArtifactResult, SessionValue, argument_structure, materialize_command_name,
+    ArgumentFieldCount, BoundInvocation, CommandProfile, ConfiguredPathMissing,
+    ConfiguredPathTarget, CucumberProfileArguments, Effect, EffectKind, EffectTarget,
+    EnvironmentValueRef, ImplicitConfigFile, ImplicitConfigSource, InvocationRuntimeContext,
+    NativeConfigurationSyntax, PathPurpose, PathRole, ProfileRegistry,
+    ResolveInvocationArtifactResult, SessionValue, argument_structure, bind_invocation,
+    materialize_command_name, parse_cucumber_default_profile, project_invocation,
+    root_option_ownership, select_invocation,
 };
 use caushell_runner::{
     CwdPathContext, ExecutionAccountHome, RunnerContext, SessionTransformPass, SessionView,
@@ -14,8 +18,10 @@ use caushell_types::{
     ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
+use super::resolve_tool_configuration::runtime_token;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{collect_effect_mutation_targets, collect_redirection_path_facts};
+use crate::support::ruby_shell_words::ruby_shell_words;
 use crate::support::{ExecutionResolveRecordRef, graph_backed_execution_resolve_records};
 
 pub struct DiscoverToolConfigInputsPass {
@@ -55,7 +61,8 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                     profile
                         .implicit_config_files
                         .iter()
-                        .any(|input| !input.before_command_effects && !disabled(input, *record))
+                        .any(|input| !input.before_command_effects
+                            && !disabled(input, *record))
                 })
         });
         let writes = if active_search {
@@ -70,13 +77,15 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             else {
                 continue;
             };
-            let Some(_command) = record.command() else {
+            let Some(command) = record.command() else {
                 continue;
             };
             let environment = record.environment();
             let before_effects_writes = OnceCell::new();
             for input in &profile.implicit_config_files {
-                if disabled(input, record) {
+                let cucumber =
+                    profile.native_configuration == Some(NativeConfigurationSyntax::Cucumber);
+                if disabled(input, record) || (cucumber && cucumber_skips_config(profile, record)) {
                     discovered.push(evidence(
                         record,
                         input,
@@ -85,24 +94,24 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                         None,
                         ToolConfigInputStatus::Disabled,
                         Vec::new(),
-                        "disabled before option parsing",
+                        "tool options skip this configuration",
                     ));
                     continue;
                 }
                 let writes = if input.before_command_effects {
                     before_effects_writes.get_or_init(|| {
-                        possible_writes_excluding_effects(
+                        possible_writes_before_operation(
                             ctx,
                             &records,
                             &mut namespace,
-                            record.source_node_id(),
+                            record,
                             true,
                         )
                     })
                 } else {
                     &writes
                 };
-                for (index, source) in input.sources.iter().enumerate() {
+                'sources: for (index, source) in input.sources.iter().enumerate() {
                     let (origin, directory, suffix, suppressed) = match source {
                         ImplicitConfigSource::EnvironmentDirectory {
                             name,
@@ -201,6 +210,7 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                             })
                             .collect()
                     };
+                    let one_path = paths.len() == 1;
                     for path in paths {
                         let Some(path) = path else {
                             discovered.push(evidence(
@@ -244,6 +254,20 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                                 ToolConfigInputStatus::Absent,
                                 "configuration path is absent".to_owned(),
                             )
+                        } else if cucumber
+                            && concrete.is_some_and(|file| {
+                                let cap = caushell_runner::MAX_FILE_CONTENT_BYTES;
+                                let read = view.read_file(file, cap);
+                                read.complete_bytes(file, cap).is_some_and(|bytes| {
+                                    cucumber_config_has_only_data_options(profile, command, bytes)
+                                })
+                            })
+                        {
+                            (
+                                ToolConfigInputStatus::Resolved,
+                                "Cucumber profile options resolve to data-only arguments"
+                                    .to_owned(),
+                            )
                         } else {
                             (
                                 ToolConfigInputStatus::Opaque,
@@ -264,6 +288,15 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
                         );
                         item.resolved_path = resolved_path;
                         discovered.push(item);
+                        if cucumber
+                            && one_path
+                            && matches!(
+                                status,
+                                ToolConfigInputStatus::Resolved | ToolConfigInputStatus::Opaque
+                            )
+                        {
+                            break 'sources;
+                        }
                     }
                 }
             }
@@ -287,6 +320,60 @@ impl SessionTransformPass for DiscoverToolConfigInputsPass {
             });
         }
     }
+}
+
+fn cucumber_skips_config(profile: &CommandProfile, record: ExecutionResolveRecordRef<'_>) -> bool {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
+        return false;
+    };
+    resolved.bound.form_id.as_str() == "information"
+        || root_option_ownership(profile, &resolved.materialized_projection.invocation).is_some_and(
+            |options| {
+                !options.ownership_unresolved
+                    && options.error.is_none()
+                    && options
+                        .flags
+                        .iter()
+                        .any(|(_, flag)| matches!(flag.as_str(), "-P" | "--no-profile"))
+            },
+        )
+}
+
+fn cucumber_config_has_only_data_options(
+    profile: &CommandProfile,
+    command: &caushell_parse::CommandFact,
+    bytes: &[u8],
+) -> bool {
+    let words = match parse_cucumber_default_profile(bytes) {
+        Some(CucumberProfileArguments::Argv(words)) => words,
+        Some(CucumberProfileArguments::ShellWords(text)) => {
+            let Ok(words) = ruby_shell_words(&text) else {
+                return false;
+            };
+            words
+        }
+        None => return false,
+    };
+    let mut command = command.clone();
+    command.tokens = words
+        .iter()
+        .map(|word| runtime_token(word, &command.span))
+        .collect();
+    let invocation = project_invocation(&command, InvocationRuntimeContext::default());
+    let Ok(selection) = select_invocation(profile, &invocation) else {
+        return false;
+    };
+    let bound = bind_invocation(profile, &invocation, &selection);
+    !bound.operation_semantics_unresolved
+        && bound.residuals.is_empty()
+        && bound.form_id.as_str() == "run_features"
+        && bound
+            .applied_modifiers
+            .iter()
+            .all(|id| matches!(id.as_str(), "switches" | "selection" | "formatter"))
+        && bound.bound_parameters.iter().all(|parameter| {
+            parameter.name.as_str() != "feature_paths" || parameter.values.is_empty()
+        })
 }
 
 fn command_name(result: &ResolveInvocationArtifactResult) -> Option<&str> {
@@ -439,14 +526,14 @@ pub(super) fn possible_namespace_writes(
     possible_writes_with_redirections(ctx, records, namespace, false, None)
 }
 
-pub(super) fn possible_writes_excluding_effects(
+pub(super) fn possible_writes_before_operation(
     ctx: &RunnerContext,
     records: &[ExecutionResolveRecordRef<'_>],
     namespace: &mut NamespaceResolver,
-    excluded: &caushell_graph::NodeId,
+    reader: ExecutionResolveRecordRef<'_>,
     redirections: bool,
 ) -> BTreeSet<Option<String>> {
-    possible_writes_with_redirections(ctx, records, namespace, redirections, Some(excluded))
+    possible_writes_with_redirections(ctx, records, namespace, redirections, Some(reader))
 }
 
 fn possible_writes_with_redirections(
@@ -454,31 +541,64 @@ fn possible_writes_with_redirections(
     records: &[ExecutionResolveRecordRef<'_>],
     namespace: &mut NamespaceResolver,
     redirections: bool,
-    excluded: Option<&caushell_graph::NodeId>,
+    reader: Option<ExecutionResolveRecordRef<'_>>,
 ) -> BTreeSet<Option<String>> {
     let mut writes = BTreeSet::new();
+    let foreground = reader.and_then(|reader| {
+        reader.command().filter(|command| {
+            reader.parsed_scope().status == ParseStatus::Complete
+                && command.shell_scope_span.is_none()
+                && command.control_flow_span.is_none()
+                && !command.in_pipeline
+                && command.terminator != Some(StatementTerminator::Background)
+        })
+    });
     for record in records {
+        let after = foreground
+            .zip(reader)
+            .filter(|(_, reader)| {
+                reader.parsed_scope() == record.parsed_scope()
+                    && reader.variable_frame() == record.variable_frame()
+            })
+            .map(|(command, _)| command.span.end_byte);
+        let mutates_before_read = !reader
+            .is_some_and(|reader| reader.source_node_id() == record.source_node_id())
+            && !after
+                .zip(record.command())
+                .is_some_and(|(end, command)| end <= command.span.start_byte);
         for cwd in record.cwd_options(&ctx.request().shell_state_before.cwd) {
             let base = cwd.unwrap_or(&ctx.request().shell_state_before.cwd);
-            let mut paths = if excluded == Some(record.source_node_id()) {
-                Vec::new()
-            } else {
+            let mut paths = if mutates_before_read {
                 collect_effect_mutation_targets(*record, base, ctx.request().home.as_deref())
+            } else {
+                Vec::new()
             }
             .into_iter()
             .map(|target| (target.resolution, target.cwd_dependent))
             .collect::<Vec<_>>();
-            paths.extend(
-                collect_redirection_path_facts(
-                    record.parsed_scope(),
-                    base,
-                    ctx.request().home.as_deref(),
-                    Some(record.bindings()),
-                )
-                .into_iter()
-                .filter(|target| redirections && target.role == PathRole::Write)
-                .map(|target| (target.resolution, target.cwd_dependent)),
-            );
+            if redirections {
+                paths.extend(
+                    collect_redirection_path_facts(
+                        record.parsed_scope(),
+                        base,
+                        ctx.request().home.as_deref(),
+                        Some(record.bindings()),
+                    )
+                    .into_iter()
+                    .filter(|target| {
+                        target.role == PathRole::Write
+                            && !after.is_some_and(|end| {
+                                let fact = &target.fact;
+                                let opening = fact.opening_statement.as_ref().map(|command| &command.span);
+                                let owner = opening
+                                    .or(fact.parent_command_span.as_ref())
+                                    .unwrap_or(&fact.top_level_span);
+                                end <= owner.start_byte
+                            })
+                    })
+                    .map(|target| (target.resolution, target.cwd_dependent)),
+                );
+            }
             for (resolution, cwd_dependent) in paths {
                 let path = if cwd.is_none() && cwd_dependent {
                     None

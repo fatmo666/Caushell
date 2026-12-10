@@ -2,6 +2,7 @@
 //! Observations do not assert that any output exists or grant write permission.
 use super::{Input, namespace_state::Baseline};
 use crate::path::namespace::{NamespaceResolver, unresolved};
+use caushell_profile::DirectoryFileSelection;
 use caushell_runner::{DirectoryReadBudget, FilesystemView};
 use caushell_types::*;
 use std::{collections::BTreeSet, sync::Arc};
@@ -144,13 +145,38 @@ pub(super) fn resolve(
                 );
             };
             for child in children {
-                if child.kind != DirectoryEntryKind::Directory
-                    && input.directory_file_selection.as_ref().is_some_and(|selection| {
-                        !child.name.ends_with(&selection.suffix)
-                            || (!selection.include_hidden && child.name.starts_with('.'))
-                    })
-                {
-                    continue;
+                if child.kind != DirectoryEntryKind::Directory {
+                    match &input.directory_file_selection {
+                        Some(DirectoryFileSelection::Enumerated {
+                            suffix,
+                            include_hidden,
+                        }) if !child.name.ends_with(suffix)
+                            || (!include_hidden && child.name.starts_with('.')) =>
+                        {
+                            continue;
+                        }
+                        Some(DirectoryFileSelection::Generated { extension })
+                            if different_extension(&child.name, extension) =>
+                        {
+                            if child.kind != DirectoryEntryKind::Symlink {
+                                continue;
+                            }
+                            let child_path =
+                                format!("{}/{name}", path.trim_end_matches('/'), name = child.name);
+                            let (target, chain) =
+                                resolver.resolve(&child_path, PathTargetAccess::Follow);
+                            if let SemanticResolution::Resolved { value } = target
+                                && let Some(target) = value.concrete_path()
+                                && chain.iter().any(|entry| {
+                                    entry.path == target && entry.entry == FilesystemEntry::File
+                                })
+                            {
+                                observations.extend(chain);
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 entries += 1;
                 if entries > MAX_DIRECTORY_ENTRIES {
@@ -231,6 +257,13 @@ pub(super) fn resolve(
                 evidence,
             )
         }
+    }
+}
+
+fn different_extension(name: &str, expected: &str) -> bool {
+    match name.rsplit_once('.') {
+        Some((_, extension)) => extension.is_ascii() && !extension.eq_ignore_ascii_case(expected),
+        None => name.is_ascii(),
     }
 }
 

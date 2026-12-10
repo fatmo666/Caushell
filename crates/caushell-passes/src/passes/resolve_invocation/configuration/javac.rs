@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use caushell_profile::{
-    CommandProfile, ExecutionEnvironment, ProfileRegistry,
+    CommandProfile, DirectoryFileSelection, EffectTarget, ExecutionEnvironment, ProfileRegistry,
     ResolveInvocationArtifactResult, mark_configuration_pending, root_option_ownership,
 };
 use caushell_runner::{EffectiveCwd, ExecutionUnitResolveRecord, RunnerContext, SessionView};
@@ -35,6 +35,16 @@ pub(super) fn resolve(
         "compile" => false,
         _ => return,
     };
+    for effect in &mut resolved.bound.effects {
+        if matches!(&effect.target, EffectTarget::ConfiguredPath(path)
+            if path.sources.iter().any(|source| source.slot.as_str() == "class_directory"))
+        {
+            effect.directory_file_selection = Some(DirectoryFileSelection::Generated {
+                extension: "class".into(),
+            });
+        }
+    }
+
     let processing_mode = root_option_ownership(
         profile,
         &resolved.materialized_projection.invocation,
@@ -112,7 +122,7 @@ pub(super) fn resolve(
                                 request,
                                 parsed,
                                 index,
-                                service,
+                                &[service],
                                 &observations,
                                 &cwds,
                                 &context.source_scopes,

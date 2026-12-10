@@ -64,7 +64,10 @@ impl ResolvedInvocationArtifact {
     /// Positive scalar contract; only explicitly declared shape inputs may
     /// influence this guarantee. Other values remain data to the selected form.
     pub fn proven_arithmetic_stdout(&self) -> bool {
-        self.bound.stdout_scalar == Some(crate::StdoutScalarShape::ArithmeticText)
+        matches!(
+            self.bound.stdout_scalar,
+            Some(crate::StdoutScalarShape::ArithmeticText | crate::StdoutScalarShape::UnsignedDecimal)
+        )
             && self.bound.stdout_scalar_complete
             && !self.bound.operation_semantics_unresolved
             && self.bound.residuals.is_empty()
@@ -93,8 +96,10 @@ impl ResolvedInvocationArtifact {
     pub fn proven_stdout_scalar(&self) -> Option<crate::StdoutScalarShape> {
         self.proven_stream_contract()?;
         let shape = self.bound.stdout_scalar?;
-        (shape != crate::StdoutScalarShape::ArithmeticText || self.proven_arithmetic_stdout())
-            .then_some(shape)
+        (!matches!(
+            shape,
+            crate::StdoutScalarShape::ArithmeticText | crate::StdoutScalarShape::UnsignedDecimal
+        ) || self.proven_arithmetic_stdout()).then_some(shape)
     }
     /// Negative stream guarantees require a fully resolved invocation shape.
     /// A dynamic operand could become '-' or a mode-changing option at runtime.

@@ -22,6 +22,14 @@ impl Files {
 }
 
 impl FilesystemView for Files {
+    fn execution_filesystem_identity(&self) -> Option<ExecutionFilesystemIdentity> {
+        ExecutionFilesystemIdentity::current_process()
+    }
+
+    fn is_regular_file(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
     fn entry(&self, path: &str) -> FilesystemEntry {
         if let Some(target) = self.links.get(path) {
             FilesystemEntry::Symlink {
@@ -79,21 +87,25 @@ impl FilesystemView for Files {
 fn check(command: &str, files: Files) -> CheckResponse {
     ShellQueryCore::new()
         .with_filesystem_view(Arc::new(files))
-        .check(CheckRequest {
-            session_id: SessionId::new("tool-configuration"),
-            sequence_no: CommandSequenceNo(1),
-            command: command.into(),
-            shell_kind: ShellKind::Bash,
-            shell_state_before: ShellStateSnapshot::new("/workspace")
-                .with_variable_knowledge(ShellStateKnowledge::Complete),
-            home: Some("/home/test".into()),
-            workspace_root: Some("/workspace".into()),
-            runtime: RuntimeMetadata {
-                runtime_name: "test".into(),
-                tool_name: None,
-                shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
-            },
-        })
+        .check(request(command))
+}
+
+fn request(command: &str) -> CheckRequest {
+    CheckRequest {
+        session_id: SessionId::new("tool-configuration"),
+        sequence_no: CommandSequenceNo(1),
+        command: command.into(),
+        shell_kind: ShellKind::Bash,
+        shell_state_before: ShellStateSnapshot::new("/workspace")
+            .with_variable_knowledge(ShellStateKnowledge::Complete),
+        home: Some("/home/test".into()),
+        workspace_root: Some("/workspace".into()),
+        runtime: RuntimeMetadata {
+            runtime_name: "test".into(),
+            tool_name: None,
+            shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
+        },
+    }
 }
 
 fn parse(response: &CheckResponse) -> &ToolConfigParseEvidence {
@@ -293,6 +305,122 @@ fn known_graph_content_precedes_filesystem_bytes() {
     assert!(tls_control(&response));
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn current_config_takes_precedence_between_requests() {
+    let files = Files::default().file("/workspace/settings.rc", "no-insecure\n");
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(files));
+    let write = core.check(request("printf 'insecure\\n' > settings.rc"));
+    assert_eq!(write.decision, Decision::Allow);
+
+    let mut later = request("curl -q -K settings.rc https://example.test");
+    later.sequence_no = CommandSequenceNo(2);
+    later.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+    let live = core.check(later);
+    assert_eq!(live.decision, Decision::Allow, "{live:#?}");
+    assert_eq!(parse(&live).files[0].source, FileContentSource::SuppliedView);
+
+    let mut same_request =
+        request("printf 'insecure\\n' > settings.rc; curl -q -K settings.rc https://example.test");
+    same_request.sequence_no = CommandSequenceNo(3);
+    same_request.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+    let ordered = core.check(same_request);
+    assert_eq!(ordered.decision, Decision::NeedApproval, "{ordered:#?}");
+    assert_eq!(parse(&ordered).files[0].source, FileContentSource::Graph);
+}
+
+#[test]
+fn native_project_tools_use_known_content_from_a_preceding_command() {
+    use std::fs;
+
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("native-config-content-{}", std::process::id()));
+    for (directory, config, old, content, invocation) in [
+        (
+            "maven",
+            ".mvn/maven.config",
+            "--unmodeled",
+            "--threads=2",
+            "mvn -version",
+        ),
+        (
+            "ctest",
+            "build/DartConfiguration.tcl",
+            "Site: audit",
+            "TimeOut: 60",
+            "ctest --test-dir build -N",
+        ),
+        (
+            "bundler",
+            "Gemfile",
+            "# old",
+            "# new",
+            "bundle exec printf OK",
+        ),
+        (
+            "rake",
+            "rakefile",
+            "# old",
+            "task :demo do; end",
+            "RAKEOPT=--trace rake demo",
+        ),
+    ] {
+        let cwd = root.join(directory);
+        let config_path = cwd.join(config);
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(config_path, format!("{old}\n")).unwrap();
+        fs::write(cwd.join("input.txt"), content).unwrap();
+        if directory == "ctest" {
+            fs::write(cwd.join("build/CTestTestfile.cmake"), "").unwrap();
+        }
+        let cwd = cwd.to_str().unwrap();
+        let mut state = ShellStateSnapshot::new(cwd);
+        for name in [
+            "MAVEN_ARGS",
+            "MAVEN_OPTS",
+            "MAVEN_BASEDIR",
+            "BUNDLE_GEMFILE",
+            "BUNDLE_LOCKFILE",
+            "RAKEOPT",
+        ] {
+            state = state.with_environment_observation(name, ShellEnvironmentValue::Absent);
+        }
+        let query = |input: &str, separator: &str| {
+            ShellQueryCore::new().check(CheckRequest {
+                command: format!("{input} >{config}{separator} {invocation}"),
+                session_id: SessionId::new(directory),
+                sequence_no: CommandSequenceNo(1),
+                shell_kind: ShellKind::Bash,
+                shell_state_before: state.clone(),
+                workspace_root: Some(cwd.into()),
+                home: Some(cwd.into()),
+                runtime: RuntimeMetadata {
+                    runtime_name: "test".into(),
+                    tool_name: None,
+                    shell_runtime_capabilities: ShellRuntimeCapabilities::request_only(),
+                },
+            })
+        };
+        let known = format!("printf '%s\\n' '{content}'");
+        for (input, separator, expected) in [
+            (known.as_str(), ";", Decision::Allow),
+            (known.as_str(), " &&", Decision::Allow),
+            (known.as_str(), " ||", Decision::NeedApproval),
+            ("cat input.txt", " &&", Decision::NeedApproval),
+        ] {
+            let result = query(input, separator);
+            assert_eq!(
+                result.decision, expected,
+                "{input} >{config}{separator} {invocation}: {:?}",
+                result.reasons
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn unknown_overwrites_and_namespace_mutations_cannot_use_stale_bytes() {
     for prefix in [
@@ -466,6 +594,215 @@ fn check_rspec(command: &str, files: Files) -> CheckResponse {
 }
 
 #[test]
+fn phpunit_binds_composer_entry_and_test_options() {
+    for (command, expected) in [
+        ("phpunit tests/UnitTest.php", Decision::Allow),
+        ("vendor/bin/phpunit --no-coverage tests/UnitTest.php", Decision::Allow),
+        ("vendor/bin/phpunit --testdox --colors=never tests/UnitTest.php", Decision::Allow),
+        ("./vendor/bin/phpunit --filter='testOne$|testTwo' tests/UnitTest.php tests/Feature", Decision::Allow),
+        ("vendor/bin/phpunit --filter testOne tests/UnitTest.php --log-junit reports/junit.xml", Decision::Allow),
+        ("vendor/bin/phpunit --log-junit=/outside/report.xml tests", Decision::NeedApproval),
+        ("vendor/bin/phpunit --unknown-option tests", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/vendor/bin/phpunit", "")
+            .file("/workspace/tests/UnitTest.php", "")
+            .file("/workspace/tests/Feature/FeatureTest.php", "")
+            .file("/workspace/reports/.keep", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+    let mut files = Files::default();
+    files.links.insert("/workspace/vendor/bin/phpunit".into(), "/outside/phpunit".into());
+    files = files.file("/outside/phpunit", "").file("/workspace/vendor/bin/.keep", "");
+    let response = check("vendor/bin/phpunit", files);
+    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+}
+
+#[test]
+fn phpunit_uses_selected_xml_and_cli_overrides_for_output_paths() {
+    for (command, expected) in [
+        ("phpunit", Decision::NeedApproval),
+        ("phpunit --no-coverage", Decision::NeedApproval),
+        ("phpunit --no-logging", Decision::NeedApproval),
+        ("phpunit --no-coverage --no-logging", Decision::Allow),
+        ("phpunit --no-coverage --log-junit report.xml", Decision::Allow),
+        ("phpunit --no-configuration", Decision::Allow),
+        ("phpunit -c config/phpunit.xml", Decision::Allow),
+        ("phpunit -c config/outside.xml", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/phpunit.xml.dist", r#"<phpunit>
+                <logging><junit outputFile="/outside/junit.xml"/></logging>
+                <coverage><report><html outputDirectory="/outside/coverage"/></report></coverage>
+            </phpunit>"#)
+            .file("/workspace/config/phpunit.xml", r#"<phpunit cacheDirectory="cache">
+                <logging><junit outputFile="logs/junit.xml"/></logging>
+            </phpunit>"#)
+            .file("/workspace/config/outside.xml", r#"<phpunit cacheDirectory="../../outside/cache"/>"#);
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn ant_binds_build_properties_and_explicit_output_paths() {
+    for (command, decision) in [
+        ("ant", Decision::Allow),
+        ("ant -q -Dtest.name=unit -f project/build.xml test", Decision::Allow),
+        ("ant -projecthelp -buildfile project/build.xml", Decision::Allow),
+        ("ant -logfile project/build.log test", Decision::Allow),
+        ("ant -logfile /outside/build.log test", Decision::NeedApproval),
+        ("ant -f /outside/build.xml test", Decision::NeedApproval),
+    ] {
+        let files = Files::default().file("/workspace/project/build.xml", "<project/>");
+        let response = check(command, files);
+        assert_eq!(response.decision, decision, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn pnpm_checks_native_script_child_and_destination_boundaries() {
+    for (command, decision) in [
+        ("pnpm --version", Decision::Allow),
+        ("pnpm install --frozen-lockfile", Decision::Allow),
+        ("pnpm --filter=app run test", Decision::Allow),
+        ("pnpm run test --runner-flag", Decision::Allow),
+        ("pnpm test --runner-flag", Decision::Allow),
+        (r#"printf '%s' '{"scripts":{"test":"printf ok"}}' > package.json; pnpm test --runner-flag"#, Decision::Allow),
+        ("pnpm exec printf '%s' --runner-flag", Decision::Allow),
+        ("pnpm exec tee /outside/log", Decision::NeedApproval),
+        ("pnpm --filter=app exec tee sibling.log", Decision::NeedApproval),
+        ("pnpm --dir /outside install --lockfile-only", Decision::NeedApproval),
+        ("pnpm install --store-dir=/outside/store", Decision::NeedApproval),
+        ("pnpm install --global", Decision::NeedApproval),
+    ] {
+        let response = check(command, Files::default());
+        assert_eq!(response.decision, decision, "{command}: {:?}", response.reasons);
+    }
+    let response = check(
+        "pnpm run report",
+        Files::default().file(
+            "/workspace/package.json",
+            r#"{"scripts":{"report":"printf ok > /outside/report"}}"#,
+        ),
+    );
+    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+    for (command, decision) in [
+        ("pnpm run test", Decision::NeedApproval),
+        ("pnpm run --config.enable-pre-post-scripts=false test", Decision::Allow),
+        ("pnpm --config.enable-pre-post-scripts=false run test", Decision::Allow),
+    ] {
+        let response = check(
+            command,
+            Files::default().file(
+                "/workspace/package.json",
+                r#"{"scripts":{"pretest":"printf ok > /outside/report","test":"true"}}"#,
+            ),
+        );
+        assert_eq!(response.decision, decision, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn maven_jvm_resource_settings_do_not_require_approval() {
+    for (command, jvm_config, expected) in [
+        ("MAVEN_OPTS='-Xmx512m -XX:+UseSerialGC' mvn -version", "", Decision::Allow),
+        ("env true; mvn -version", "-XX:+UseG1GC\n-XX:-UseParallelGC\n", Decision::Allow),
+        ("mvn -version", "-javaagent:agent.jar", Decision::NeedApproval),
+        ("MAVEN_OPTS=-javaagent:agent.jar mvn -version", "", Decision::NeedApproval),
+    ] {
+        let files = Files::default().file("/workspace/.mvn/jvm.config", jvm_config);
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn javac_print_types_does_not_generate_compilation_outputs() {
+    for (command, expected) in [
+        ("javac -Xprint -cp classes -d /outside -s /outside -h /outside Example.java", Decision::Allow),
+        ("javac -Xprint java.lang.String", Decision::Allow),
+        ("javac -Xprint -cp with-plugin Example.java", Decision::NeedApproval),
+        ("javac -Xprint -Xplugin:custom Example.java", Decision::NeedApproval),
+        ("javac -Xprint -Xstdout /outside/diagnostics Example.java", Decision::NeedApproval),
+        ("javac -Xprint -proc:none -d /outside Example.java", Decision::NeedApproval),
+        ("javac -proc:none -d /outside Example.java", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/Example.java", "class Example {}")
+            .file("/workspace/classes/Example.class", "")
+            .file("/workspace/with-plugin/META-INF/services/com.sun.source.util.Plugin", "Plugin");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn mvnd_reuses_maven_build_binding_and_separates_daemon_control() {
+    for (command, decision) in [
+        ("mvnd --version", Decision::Allow),
+        ("mvnd --status", Decision::Allow),
+        ("mvnd --stop", Decision::NeedApproval),
+        ("mvn --status", Decision::NeedApproval),
+        ("mvnd -q -DskipTests package", Decision::Allow),
+        ("mvnd -l /outside/daemon.log test", Decision::NeedApproval),
+    ] {
+        let response = check(command, Files::default().file("/workspace/pom.xml", "<project/>"));
+        assert_eq!(response.decision, decision, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn node_test_runners_bind_filters_and_check_explicit_effects() {
+    for (command, expected) in [
+        ("karma start karma.conf.js --single-run --grep='suite|group'", Decision::Allow),
+        ("karma start /outside/karma.conf.js --single-run", Decision::NeedApproval),
+        ("jest --runTestsByPath tests/suite.js -t 'a test' --verbose", Decision::Allow),
+        ("jest --outputFile=/outside/report.json --silent", Decision::Allow),
+        ("jest --json --outputFile=/outside/report.json tests/suite.js", Decision::NeedApproval),
+        ("jest --config /outside/jest.config.js", Decision::NeedApproval),
+        ("mocha tests/suite.js -R tap -g 'a test'", Decision::Allow),
+        ("mocha -R tap -O output=/outside/results tests/suite.js", Decision::Allow),
+        ("mocha -R xunit -O output=/outside/results tests/suite.js", Decision::NeedApproval),
+        ("mocha -R xunit -O suiteName=unit,output=/outside/results tests/suite.js", Decision::NeedApproval),
+        ("mocha --require /outside/setup.js tests/suite.js", Decision::NeedApproval),
+        ("qunit tests/suite.js -f '/one|two/i'", Decision::Allow),
+        ("qunit --require /outside/setup.js tests/suite.js", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/karma.conf.js", "")
+            .file("/workspace/tests/suite.js", "")
+            .file("/outside/karma.conf.js", "")
+            .file("/outside/jest.config.js", "")
+            .file("/outside/setup.js", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn node_package_bins_forward_argv_and_yarn_projects_keep_script_precedence() {
+    let cases = [
+        ("npx karma start karma.conf.js --single-run --grep=suite", "{}", Decision::Allow),
+        ("npx jest --json --outputFile=/outside/report.json", "{}", Decision::NeedApproval),
+        ("timeout 5s npx mocha -R xunit -O output=/outside/report.xml", "{}", Decision::NeedApproval),
+        ("npx qunit -f '/one|two/i' tests/suite.js", "{}", Decision::Allow),
+        ("yarn jest --json --outputFile=/outside/report.json", "{}", Decision::NeedApproval),
+        ("yarn jest --json --outputFile=/outside/report.json", r#"{"scripts":{"jest":"printf ok"}}"#, Decision::Allow),
+        ("yarn jest", r#"{"scripts":{"jest":"printf ok > /outside/report.json"}}"#, Decision::NeedApproval),
+    ];
+    for (command, manifest, expected) in cases {
+        let files = Files::default()
+            .file("/workspace/package.json", manifest)
+            .file("/workspace/karma.conf.js", "")
+            .file("/workspace/tests/suite.js", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn rspec_config_uses_the_same_binding_as_cli_options() {
     let files = Files::default()
         .file("/workspace/.rspec", "require 'rspec/core/rake_task'\n\nRSpec::Core::RakeTask.new(:spec)\n--default-path ./\n--require './support files/helper'\n--color\n--format=d\n")
@@ -507,6 +844,35 @@ fn rspec_config_keeps_output_boundaries_and_applies_source_precedence() {
             response.reasons
         );
         assert!(parse(&response).complete, "{:?}", parse(&response));
+    }
+}
+
+#[test]
+fn rspec_reads_the_configuration_at_its_invocation() {
+    for (command, expected) in [
+        (
+            "printf '%s\\n' --color >link.rc && rspec --options link.rc spec/demo_spec.rb",
+            Decision::Allow,
+        ),
+        (
+            "rspec --options options.rc spec/demo_spec.rb; printf '%s\\n' --color >options.rc",
+            Decision::Allow,
+        ),
+        (
+            "rspec --options options.rc spec/demo_spec.rb & printf '%s\\n' --color >options.rc",
+            Decision::NeedApproval,
+        ),
+    ] {
+        let mut files = Files::default()
+            .file("/workspace/options.rc", "--color\n")
+            .file("/workspace/spec/demo_spec.rb", "");
+        files.links.insert("/workspace/link.rc".into(), "options.rc".into());
+        let response = check_rspec(command, files);
+        assert_eq!(
+            response.decision, expected,
+            "{command}: {:?}",
+            response.reasons
+        );
     }
 }
 
@@ -612,39 +978,5 @@ fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
             .filter_map(|fact| fact.lexical.concrete_path())
             .collect();
         assert_eq!(outputs, output.into_iter().collect::<Vec<_>>());
-    }
-}
-
-#[test]
-fn maven_jvm_resource_settings_do_not_require_approval() {
-    for (command, jvm_config, expected) in [
-        ("MAVEN_OPTS='-Xmx512m -XX:+UseSerialGC' mvn -version", "", Decision::Allow),
-        ("env true; mvn -version", "-XX:+UseG1GC\n-XX:-UseParallelGC\n", Decision::Allow),
-        ("mvn -version", "-javaagent:agent.jar", Decision::NeedApproval),
-        ("MAVEN_OPTS=-javaagent:agent.jar mvn -version", "", Decision::NeedApproval),
-    ] {
-        let files = Files::default().file("/workspace/.mvn/jvm.config", jvm_config);
-        let result = check(command, files);
-        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
-    }
-}
-
-#[test]
-fn javac_print_types_does_not_generate_compilation_outputs() {
-    for (command, expected) in [
-        ("javac -Xprint -cp classes -d /outside -s /outside -h /outside Example.java", Decision::Allow),
-        ("javac -Xprint java.lang.String", Decision::Allow),
-        ("javac -Xprint -cp with-plugin Example.java", Decision::NeedApproval),
-        ("javac -Xprint -Xplugin:custom Example.java", Decision::NeedApproval),
-        ("javac -Xprint -Xstdout /outside/diagnostics Example.java", Decision::NeedApproval),
-        ("javac -Xprint -proc:none -d /outside Example.java", Decision::NeedApproval),
-        ("javac -proc:none -d /outside Example.java", Decision::NeedApproval),
-    ] {
-        let files = Files::default()
-            .file("/workspace/Example.java", "class Example {}")
-            .file("/workspace/classes/Example.class", "")
-            .file("/workspace/with-plugin/META-INF/services/com.sun.source.util.Plugin", "Plugin");
-        let result = check(command, files);
-        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
     }
 }

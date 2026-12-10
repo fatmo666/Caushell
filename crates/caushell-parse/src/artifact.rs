@@ -345,3 +345,17 @@ pub struct ParsedCommandArtifact {
     pub diagnostics: Vec<ParseDiagnostic>,
     pub status_conditions: Vec<ShellStatusCondition>,
 }
+
+impl ParsedCommandArtifact {
+    pub fn success_required_before(&self, producer: &CommandFact, consumer: &CommandFact) -> bool {
+        producer.shell_scope_span == consumer.shell_scope_span
+            && producer.span.end_byte <= consumer.span.start_byte
+            && self.status_conditions.iter().any(|condition| {
+                condition.success
+                    && condition.shell_scope_span == producer.shell_scope_span
+                    && condition.command_span == producer.span
+                    && condition.guarded_region.start_byte <= consumer.span.start_byte
+                    && consumer.span.end_byte <= condition.guarded_region.end_byte
+            })
+    }
+}

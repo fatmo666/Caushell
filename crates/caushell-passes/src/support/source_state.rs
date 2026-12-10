@@ -161,7 +161,7 @@ fn path_content(
             request,
             &scope.parsed,
             scope.before,
-            path,
+            &[path],
             &scope.observations,
             &scope.cwds,
             content,

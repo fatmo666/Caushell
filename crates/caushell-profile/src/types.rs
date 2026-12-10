@@ -414,6 +414,8 @@ pub enum StdoutScalarShape {
     AbsolutePath,
     /// Decimal digits, whitespace and signs; no identifiers or shell syntax.
     ArithmeticText,
+    /// A single unsigned decimal value, or no output on failure.
+    UnsignedDecimal,
     /// Plain hexadecimal digits and LF. The captured value may be empty.
     PlainHexText,
     /// Standard Base64 alphabet, padding and line breaks. The value may be empty.
@@ -1322,6 +1324,7 @@ pub enum EffectKind {
     SourceScriptIntoCurrentShell,
     SetCurrentWorkingDirectory,
     /// Changes the launched process and its descendants, never the caller shell.
+    /// A slot target applies its directory operands in argv order.
     SetExecutionWorkingDirectory,
     ExecuteRemoteCommand,
     ExecuteHook,
@@ -1614,9 +1617,14 @@ pub struct HostRiskEffectMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectoryFileSelection {
-    pub suffix: String,
-    pub include_hidden: bool,
+pub enum DirectoryFileSelection {
+    Enumerated {
+        suffix: String,
+        include_hidden: bool,
+    },
+    Generated {
+        extension: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2597,8 +2605,11 @@ pub enum NativeConfigurationSyntax {
     Rake,
     Maven,
     Go,
+    Npx,
+    Yarn,
     Javac,
     Rubocop,
+    Phpunit,
     Cucumber,
     #[serde(rename = "ctest")]
     CTest,

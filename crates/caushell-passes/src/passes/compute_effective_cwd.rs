@@ -355,7 +355,7 @@ fn compute_request_scope_cwds(
             .copied()
             .filter(|record| record.origin_kind == ExecutionUnitOriginKind::TopLevel);
         if let Some(override_cwd) = record.and_then(|record| {
-            execution_cwd_override_for_record(record, &cwd_state_for_scoped_states(&states), home)
+            execution_cwd_override_for_record(ctx, record, &cwd_state_for_scoped_states(&states), home)
         }) {
             execution_cwd_overrides.insert(source_node_id.clone(), override_cwd.to_effective());
         }
@@ -445,7 +445,7 @@ fn compute_derived_scope_cwds(
             );
             effective_cwds.insert(record.source_node_id.clone(), state.to_effective());
             if let Some(override_cwd) =
-                execution_cwd_override_for_record(record, &state, ctx.request().home.as_deref())
+                execution_cwd_override_for_record(ctx, record, &state, ctx.request().home.as_deref())
             {
                 execution_cwd_overrides
                     .insert(record.source_node_id.clone(), override_cwd.to_effective());
@@ -484,6 +484,7 @@ fn compute_derived_scope_cwds(
                     cwd_state_for_scoped_states(&states).to_effective(),
                 );
                 if let Some(override_cwd) = execution_cwd_override_for_record(
+                    ctx,
                     record,
                     &cwd_state_for_scoped_states(&states),
                     home,
@@ -1472,6 +1473,7 @@ fn compute_shell_redirection_cwds(
 /// Process-local chdir affects tool operands and descendants, while the caller
 /// shell and its redirections retain the entry cwd.
 fn execution_cwd_override_for_record(
+    ctx: &RunnerContext,
     record: &ExecutionUnitResolveRecord,
     base: &CwdState,
     home: Option<&str>,
@@ -1490,6 +1492,7 @@ fn execution_cwd_override_for_record(
         base,
         home,
         Some(crate::support::ExecutionResolveRecordRef::relative_to_supplied_base(record)),
+        Some(ctx),
     )
 }
 
@@ -1498,13 +1501,18 @@ fn execution_cwd_override(
     base: &CwdState,
     home: Option<&str>,
     record: Option<crate::support::ExecutionResolveRecordRef<'_>>,
+    ctx: Option<&RunnerContext>,
 ) -> Option<CwdState> {
     let effect = bound
         .effects
         .iter()
         .find(|effect| effect.kind == EffectKind::SetExecutionWorkingDirectory)?;
-    let EffectTarget::ConfiguredPath(target) = &effect.target else {
-        return Some(CwdState::unknown());
+    let target = match &effect.target {
+        EffectTarget::ConfiguredPath(target) => target,
+        EffectTarget::Slot(slot) => {
+            return Some(ordered_execution_cwd(bound, slot.as_str(), base, ctx));
+        }
+        _ => return Some(CwdState::unknown()),
     };
     if base.is_empty() {
         return Some(CwdState::empty());
@@ -1530,6 +1538,60 @@ fn execution_cwd_override(
         ));
     }
     applicable.then_some(result)
+}
+
+fn ordered_execution_cwd(
+    bound: &BoundInvocation,
+    slot: &str,
+    base: &CwdState,
+    ctx: Option<&RunnerContext>,
+) -> CwdState {
+    let mut cwd = base.clone();
+    let mut resolver = ctx.map(|ctx| crate::path::namespace::NamespaceResolver::new(ctx.filesystem_view()));
+    let values = bound.bound_parameters.iter()
+        .filter(|parameter| parameter.name.as_str() == slot)
+        .flat_map(|parameter| parameter.semantic_values());
+    for value in values {
+        use caushell_profile::{SemanticValueResolution, ValueProjection, project_semantic_value};
+        let Some(SemanticValueResolution::Known(directory)) =
+            project_semantic_value(&ValueProjection::Identity, value)
+        else {
+            cwd = CwdState::unknown();
+            continue;
+        };
+        if directory.is_empty() {
+            cwd = CwdState::unknown();
+            continue;
+        }
+        let relative = !directory.starts_with('/');
+        let mut next = CwdState::empty();
+        for case in cwd.to_effective().cases() {
+            let spelling = if relative {
+                format!("{}/{}", case.resolution_base("/").trim_end_matches('/'), directory)
+            } else {
+                directory.clone()
+            };
+            // A physical chdir interprets parent components after symlinks.
+            let resolution = if spelling.split('/').any(|part| part == "..") {
+                resolver.as_mut().and_then(|resolver| {
+                    let (result, _) = resolver.resolve(&spelling, caushell_types::PathTargetAccess::Follow);
+                    match result {
+                        caushell_types::SemanticResolution::Resolved { value } => Some(value),
+                        _ => None,
+                    }
+                })
+            } else {
+                Some(PathResolution::Concrete { path: normalize_shell_path(&spelling) })
+            };
+            if let Some(resolution) = resolution {
+                next.add_resolution(project_path_at_cwd(resolution, relative, case));
+            } else {
+                next.add_unknown();
+            }
+        }
+        cwd = next;
+    }
+    cwd
 }
 
 /// Source-time directory projection for consumers that run before Graph cwd annotation.
@@ -1561,7 +1623,7 @@ pub(crate) fn source_scope_execution_cwds(
         };
         cwds.push(
             bound
-                .and_then(|b| execution_cwd_override(b, &base, home, None))
+                .and_then(|b| execution_cwd_override(b, &base, home, None, None))
                 .unwrap_or(base)
                 .to_effective(),
         );
@@ -1609,6 +1671,7 @@ pub(crate) fn source_invocation_execution_cwd(
         bound,
         &CwdState::from(base),
         bindings.tilde_home_with_default(home),
+        None,
         None,
     )
     .map(|s| s.to_effective())

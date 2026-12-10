@@ -1,5 +1,7 @@
 dsl_version: caushell.profile/v1alpha1
 kind: command_profile
+option_scope: leading_options
+native_configuration: npx
 
 identity:
   canonical_name: npx
@@ -124,4 +126,4 @@ modifiers:
 subcommands: null
 extensions:
   caushell.profile/known_limitations:
-    - npx is modeled as npm package execution; bin resolution and package manifest contents are not expanded.
+    - The package import and execution effects apply independently of the CLI contract for a registered package bin.

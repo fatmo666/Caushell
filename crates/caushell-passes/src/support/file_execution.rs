@@ -34,7 +34,7 @@ pub(crate) fn file_execution_references(ctx: &RunnerContext) -> Vec<FileExecutio
     // Most shell actions have no executable file input. Do not construct the
     // staged-node/path indexes for commands without an execution effect.
     if !ctx.execution_unit_resolve_records().iter().any(|r| {
-        crate::path::unmodeled_executable_path(
+        crate::path::executable_file_path(
             ExecutionResolveRecordRef::relative_to_supplied_base(r),
         )
         .is_some()
@@ -55,7 +55,7 @@ pub(crate) fn file_execution_references(ctx: &RunnerContext) -> Vec<FileExecutio
     let records = graph_backed_execution_resolve_records(ctx);
     let mut candidates = Vec::new();
     for record in records {
-        if crate::path::unmodeled_executable_path(record).is_some() {
+        if crate::path::executable_file_path(record).is_some() {
             let slot = crate::path::EXECUTABLE_FILE_SLOT.to_owned();
             candidates.push((
                 record.source_node_id().clone(),

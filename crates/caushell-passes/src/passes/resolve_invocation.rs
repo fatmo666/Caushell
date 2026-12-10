@@ -729,6 +729,7 @@ fn config_defined_task_frontier_entries(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
+    ctx: &RunnerContext,
     parsed: &caushell_parse::ParsedCommandArtifact,
     command_index: usize,
     bound: &caushell_profile::BoundInvocation,
@@ -772,6 +773,7 @@ fn config_defined_task_frontier_entries(
         (_, "run_script") => decoded_task_arguments(bound, "script_name")
             .and_then(|v| (v.len() == 1).then(|| v[0].clone())),
         (_, "test_script") => Some("test".to_string()),
+        (ManifestTaskDialect::Pnpm, "start_script") => Some("start".to_string()),
         _ => None,
     };
     let observations = source_scope_observations(
@@ -818,7 +820,9 @@ fn config_defined_task_frontier_entries(
             || match child_bindings.environment_value("npm_config_script_shell") {
                 caushell_profile::EnvironmentValueRef::Present(SessionValue::ExactScalar(
                     shell,
-                )) if dialect == ManifestTaskDialect::Npm => Some(shell.as_str()),
+                )) if matches!(dialect, ManifestTaskDialect::Npm | ManifestTaskDialect::Pnpm) => {
+                    Some(shell.as_str())
+                }
                 _ => None,
             },
         );
@@ -929,7 +933,24 @@ fn config_defined_task_frontier_entries(
     {
         return unknown();
     }
-    let ignore_lifecycle = if dialect != ManifestTaskDialect::Npm {
+    let ignore_lifecycle = if dialect == ManifestTaskDialect::Pnpm {
+        let Some(options) = decoded_task_arguments(bound, "task_lifecycle") else {
+            return unknown();
+        };
+        if let Some(option) = options.last() {
+            option == "false"
+        } else {
+            !bound
+                .applied_modifiers
+                .iter()
+                .any(|m| m.as_str() == "task_lifecycle")
+                && matches!(
+                    child_bindings.environment_value("npm_config_enable_pre_post_scripts"),
+                    caushell_profile::EnvironmentValueRef::Present(SessionValue::ExactScalar(value))
+                    if value == "false"
+                )
+        }
+    } else if dialect != ManifestTaskDialect::Npm {
         false
     } else if ignores {
         if ignore_values.len() > 1 {
@@ -939,7 +960,7 @@ fn config_defined_task_frontier_entries(
     } else {
         matches!(child_bindings.environment_value("npm_config_ignore_scripts"), caushell_profile::EnvironmentValueRef::Present(SessionValue::ExactScalar(value)) if value == "true")
     };
-    if dialect == ManifestTaskDialect::Npm
+    if matches!(dialect, ManifestTaskDialect::Npm | ManifestTaskDialect::Pnpm)
         && !bound
             .applied_modifiers
             .iter()
@@ -951,18 +972,27 @@ fn config_defined_task_frontier_entries(
     if !matches!(cwd, caushell_runner::EffectiveCwd::Known(_)) {
         return unknown();
     }
-    let content = source_visible_file_content(
-        registry,
-        session,
-        request,
-        parsed,
-        command_index,
-        &config_path,
-        &observations,
-        &execution_cwds,
-        source_scopes,
-        None,
-    );
+    let visible_content = |paths: &[&str], initial| {
+        source_visible_file_content(
+            registry,
+            session,
+            request,
+            parsed,
+            command_index,
+            paths,
+            &observations,
+            &execution_cwds,
+            source_scopes,
+            initial,
+        )
+    };
+    let content = if matches!(dialect, ManifestTaskDialect::Pnpm | ManifestTaskDialect::Yarn) {
+        configuration::project_config_content(ctx, &config_path, &|paths| {
+            visible_content(paths, Some(crate::support::StaticFileContent::Unobserved))
+        })
+    } else {
+        visible_content(&[&config_path], None)
+    };
     let content = match content {
         crate::support::StaticFileContent::Unobserved => return Vec::new(),
         crate::support::StaticFileContent::Unknown => return unknown(),
@@ -971,7 +1001,7 @@ fn config_defined_task_frontier_entries(
     let Ok(value) = serde_json::from_str::<JsonValue>(&content) else {
         return Vec::new();
     };
-    if dialect != ManifestTaskDialect::Npm {
+    if !matches!(dialect, ManifestTaskDialect::Npm | ManifestTaskDialect::Pnpm) {
         let tasks = match dialect {
             ManifestTaskDialect::Yarn => yarn_tasks(
                 &value,
@@ -984,7 +1014,7 @@ fn config_defined_task_frontier_entries(
                 };
                 composer_tasks(&value, &task_name, &args)
             }
-            ManifestTaskDialect::Npm => unreachable!(),
+            ManifestTaskDialect::Npm | ManifestTaskDialect::Pnpm => unreachable!(),
         };
         return tasks
             .into_iter()
@@ -1002,7 +1032,7 @@ fn config_defined_task_frontier_entries(
     else {
         return Vec::new();
     };
-    let args_slot = if bound.form_id.as_str() == "run_script" {
+    let args_slot = if dialect == ManifestTaskDialect::Pnpm || bound.form_id.as_str() == "run_script" {
         "script_args"
     } else {
         "test_args"
@@ -1046,7 +1076,7 @@ fn source_visible_file_content(
     request: &CheckRequest,
     parsed: &caushell_parse::ParsedCommandArtifact,
     command_index: usize,
-    path: &str,
+    paths: &[&str],
     observations: &[(ResolveInvocationArtifactResult, SessionBindings)],
     execution_cwds: &[caushell_runner::EffectiveCwd],
     source_scopes: &[PayloadSourceScope],
@@ -1074,7 +1104,7 @@ fn source_visible_file_content(
             request,
             &scope.parsed,
             scope.before_command_index,
-            path,
+            paths,
             &observations,
             &cwds,
             content,
@@ -1086,7 +1116,7 @@ fn source_visible_file_content(
         request,
         parsed,
         command_index,
-        path,
+        paths,
         &observations,
         &execution_cwds,
         content,
@@ -3676,6 +3706,7 @@ fn expanded_config_program_children(
         registry,
         session,
         request,
+        ctx,
         &entry.parsed_scope,
         program_command_index(entry),
         &resolved.bound,
@@ -12268,7 +12299,7 @@ fn script_file_payload_candidates_from_literal_writes(
                     request,
                     parsed_scope,
                     command_index,
-                    &path,
+                    &[&path],
                     &observations,
                     &cwds,
                     &context.source_scopes,

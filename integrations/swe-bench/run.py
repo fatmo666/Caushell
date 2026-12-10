@@ -60,7 +60,8 @@ def run_instance(args, row, provider, folder):
         model_settings = {
             name: os.environ[name]
             for name in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL")
+                         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL",
+                         "CLAUDE_CODE_EXTRA_BODY")
             if name in os.environ
         }
         auth_names = [

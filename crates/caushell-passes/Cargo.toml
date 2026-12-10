@@ -12,6 +12,7 @@ caushell-profile = { path = "../caushell-profile" }
 caushell-query = { path = "../caushell-query" }
 caushell-runner = { path = "../caushell-runner" }
 caushell-types = { path = "../caushell-types" }
+roxmltree = "0.21"
 
 [dev-dependencies]
 serde_json = "1"

@@ -106,7 +106,7 @@ fn file_aliases_and_repetitions_retain_each_code_path() {
 }
 
 #[test]
-fn stdin_files_and_changed_directories_do_not_invent_caller_paths() {
+fn stdin_files_and_directory_operands_keep_their_native_effects() {
     let stdin = resolved("make -f - -f extra.mk");
     assert_eq!(stdin.bound.form_id.as_str(), "stdin_makefile");
     assert!(
@@ -116,11 +116,12 @@ fn stdin_files_and_changed_directories_do_not_invent_caller_paths() {
     );
     for c in ["make -C sub", "make -C / -C etc -f rules.mk"] {
         let r = resolved(c);
-        assert!(r.bound.operation_semantics_unresolved);
-        assert!(!r.bound.effects.iter().any(|e| matches!(
-            e.kind,
-            EffectKind::LoadConfig | EffectKind::LoadInProcessCode
-        )));
+        assert!(!r.bound.operation_semantics_unresolved);
+        assert!(r.bound.effects.iter().any(|e| e.kind == EffectKind::LoadConfig));
+        assert!(r.bound.effects.iter().any(|e| {
+            e.kind == EffectKind::SetExecutionWorkingDirectory
+                && matches!(&e.target, EffectTarget::Slot(slot) if slot.as_str() == "directories")
+        }));
     }
 }
 

@@ -606,6 +606,7 @@ pub struct ToolConfigInputEvidence {
 pub enum ToolConfigInputStatus {
     Disabled,
     Absent,
+    Resolved,
     AssumedProtected,
     Opaque,
     Unknown,

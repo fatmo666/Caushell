@@ -2,6 +2,7 @@ dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: leading_options
 opaque_on_unresolved: true
+native_configuration: yarn
 
 identity:
   canonical_name: yarn
@@ -77,4 +78,4 @@ extensions:
     - command-frequency/cross-validation/COMMAND_PROFILE_COVERAGE_PLAN.md
     - command-frequency/D4-security-bash/weaponizable_overlap.csv
   caushell.profile/known_limitations:
-    - Explicit exec argv is dispatched without parsing child flags as Yarn flags. Other subcommands retain package-defined task semantics.
+    - Explicit exec and registered dependency binary argv are forwarded to the child. Project scripts use the package manifest.

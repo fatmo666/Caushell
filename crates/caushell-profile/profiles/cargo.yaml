@@ -108,6 +108,24 @@ subcommands:
       default_behavior: reject_unknown
       extensions: {}
 
+    - name: fmt
+      option_scope: leading_options
+      forms:
+        - id: check_formatting
+          selector: {kind: has_modifier, modifier: check}
+          remaining_selector: {kind: no_positional_args}
+          effects:
+            - {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
+            - {kind: load_config, target: {kind: tool_convention_path, path: rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
+            - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
+            - {kind: transform_data, target: {kind: none}}
+      modifiers:
+        - {id: check, matcher: {kind: any_flag, flags: [--check]}}
+        - {id: all, matcher: {kind: any_flag, flags: [--all]}}
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
     - name: help
       aliases: []
       forms:

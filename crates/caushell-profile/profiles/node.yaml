@@ -12,18 +12,26 @@ trust:
 
 
 forms:
+  - id: version_information
+    selector: &version_entry {kind: has_argument_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\A(?:-v|--version)\z'}}
+    parameters: [{name: ignored_tail, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}]
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+
   - id: command_string
     selector:
-      kind: any
+      kind: all
       items:
-        - kind: has_flag
-          flag: "-e"
-        - kind: has_flag
-          flag: "--eval"
-        - kind: has_flag
-          flag: "-p"
-        - kind: has_flag
-          flag: "--print"
+        - {kind: not, item: *version_entry}
+        - kind: any
+          items:
+            - kind: has_flag
+              flag: "-e"
+            - kind: has_flag
+              flag: "--eval"
+            - kind: has_flag
+              flag: "-p"
+            - kind: has_flag
+              flag: "--print"
     parameters:
       - name: short_payload
         semantic:
@@ -71,6 +79,7 @@ forms:
     selector:
       kind: all
       items:
+        - {kind: not, item: *version_entry}
         - kind: has_positional_at
           index: 0
         - kind: not
@@ -120,6 +129,7 @@ forms:
     selector:
       kind: all
       items:
+        - {kind: not, item: *version_entry}
         - {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: '-'}}
         - kind: not
           item: {kind: any, items: [{kind: has_flag, flag: '-e'}, {kind: has_flag, flag: '--eval'}, {kind: has_flag, flag: '-p'}, {kind: has_flag, flag: '--print'}]}
@@ -137,6 +147,7 @@ forms:
     selector:
       kind: all
       items:
+        - {kind: not, item: *version_entry}
         - kind: no_positional_args
         - kind: not
           item:
@@ -157,6 +168,7 @@ forms:
 
 modifiers:
   - id: preload
+    effects_when: {unless_forms: [version_information]}
     matcher:
       kind: any_flag
       flags:

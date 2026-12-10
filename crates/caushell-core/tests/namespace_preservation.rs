@@ -104,6 +104,33 @@ fn allowed(command: &str, view: Namespace) {
     let r = check(command, view);
     assert_eq!(r.decision, Decision::Allow, "{command}: {:?}", r.reasons);
 }
+
+#[test]
+fn javac_checks_links_that_can_affect_class_output() {
+    let command = "javac -proc:none -d . Sample.java";
+    let view = || Namespace::ordinary().set("/workspace/Sample.java", FilesystemEntry::File);
+    let link = |target: &str| FilesystemEntry::Symlink { target: target.into() };
+    let judge = |view| {
+        let mut request = request(command);
+        request.shell_state_before = request
+            .shell_state_before
+            .with_environment_observation("JDK_JAVAC_OPTIONS", ShellEnvironmentValue::Absent);
+        ShellQueryCore::new()
+            .with_filesystem_view(Arc::new(view))
+            .check(request)
+    };
+    let result = judge(view().set("/workspace/README.md", link("/workspace/file")));
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    for (name, target) in [
+        ("Sample.class", "/outside/secret"),
+        ("Sample.CLASS", "/outside/secret"),
+        ("pkg", "/outside"),
+    ] {
+        let result = judge(view().set(&format!("/workspace/{name}"), link(target)));
+        assert_eq!(result.decision, Decision::NeedApproval, "{name}: {:?}", result.reasons);
+    }
+}
+
 #[test]
 fn bash_pid_redirect_keeps_the_directory_proof_and_namespace_checks() {
     for (command, root) in [

@@ -102,4 +102,21 @@ modifiers:
     kind: any_flag
     flags:
     - "--help"
+    - "-version"
+    - "--version"
   ends_option_scope: true
+- id: show_settings
+  matcher:
+    kind: any_flag
+    flags:
+      - "-XshowSettings"
+      - "-XshowSettings:all"
+      - "-XshowSettings:locale"
+      - "-XshowSettings:properties"
+      - "-XshowSettings:security"
+      - "-XshowSettings:security:all"
+      - "-XshowSettings:security:properties"
+      - "-XshowSettings:security:providers"
+      - "-XshowSettings:security:tls"
+      - "-XshowSettings:system"
+      - "-XshowSettings:vm"

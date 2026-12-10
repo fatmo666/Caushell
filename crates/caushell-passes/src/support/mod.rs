@@ -126,6 +126,7 @@ pub(crate) use shell_sink_hard_deny::{
     is_file_write_redirection_operator,
 };
 pub(crate) use static_payload::{
+    current_file_content_at_entry, static_file_content_for_resolved_path,
     StaticFileContent, StaticStreamEvidence, known_literal_path_content_before_execution_unit,
     known_literal_path_content_before_scoped_command, known_literal_path_content_before_sequence,
     materialize_static_token_text,

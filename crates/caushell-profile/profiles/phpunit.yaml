@@ -1,0 +1,80 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: phpunit, aliases: [vendor/bin/phpunit, ./vendor/bin/phpunit]}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+native_configuration: phpunit
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+    stream_contract: &stream {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: opaque}
+  - id: run
+    selector: {kind: not, item: *info}
+    parameters:
+      - name: tests
+        semantic: &code {kind: path, role: read, purpose: in_process_code}
+        binding: {kind: remaining_positionals}
+        cardinality: optional_many
+    effects:
+      - {kind: load_in_process_code, target: {kind: slot, name: tests}}
+    stream_contract: *stream
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, --version]}}
+  - {id: no_configuration, matcher: {kind: any_flag, flags: [--no-configuration]}}
+  - {id: no_coverage, matcher: {kind: any_flag, flags: [--no-coverage]}}
+  - {id: no_logging, matcher: {kind: any_flag, flags: [--no-logging]}}
+  - {id: no_result_cache, matcher: {kind: any_flag, flags: [--do-not-cache-result]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [--cache-result, --debug, --testdox, --stop-on-failure, --stop-on-error]}}
+  - id: colors
+    matcher: {kind: any_flag, flags: [--colors]}
+    parameters:
+      - {name: color_mode, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+  - id: selection
+    matcher: {kind: any_flag, flags: [--filter, --testsuite, --group, --exclude-group, --test-suffix, --order-by, --random-order-seed]}
+    parameters:
+      - {name: selection, semantic: &plain {kind: plain_value}, binding: &operand {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
+  - id: configuration
+    matcher: {kind: any_flag, flags: [-c, --configuration]}
+    parameters:
+      - {name: configuration, semantic: *plain, binding: *operand, cardinality: required_many}
+    effects:
+      - kind: load_config
+        target: {kind: configured_path, sources: [{slot: configuration, projection: {kind: identity}}], purpose: tool_config}
+  - id: bootstrap
+    matcher: {kind: any_flag, flags: [--bootstrap]}
+    parameters:
+      - {name: bootstrap, semantic: *code, binding: *operand, cardinality: required_many}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: bootstrap}}]
+  - id: cache_directory
+    matcher: {kind: any_flag, flags: [--cache-directory]}
+    parameters:
+      - {name: cache_directory, semantic: *plain, binding: *operand, cardinality: required_many}
+    effects:
+      - kind: write_path
+        target: {kind: configured_path, sources: [{slot: cache_directory, projection: {kind: identity}}]}
+  - id: coverage_cache
+    matcher: {kind: any_flag, flags: [--coverage-cache]}
+    parameters:
+      - {name: coverage_cache, semantic: *plain, binding: *operand, cardinality: required_many}
+    effects:
+      - kind: write_path
+        target: {kind: configured_path, sources: [{slot: coverage_cache, projection: {kind: identity}}]}
+  - id: coverage_filter
+    matcher: {kind: any_flag, flags: [--coverage-filter]}
+    parameters:
+      - {name: coverage_filter, semantic: {kind: path, role: read}, binding: *operand, cardinality: required_many}
+    effects: [{kind: read_path, target: {kind: slot, name: coverage_filter}}]
+  - id: output
+    matcher:
+      kind: any_flag
+      flags: [--log-junit, --log-teamcity, --testdox-html, --testdox-text, --testdox-xml, --list-tests-xml, --coverage-clover, --coverage-cobertura, --coverage-crap4j, --coverage-html, --coverage-php, --coverage-xml]
+    parameters:
+      - {name: output, semantic: &write {kind: path, role: write}, binding: *operand, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: slot, name: output}}]
+  - id: coverage_text
+    matcher: {kind: any_flag, flags: [--coverage-text]}
+    parameters:
+      - {name: coverage_text, semantic: *write, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+    effects: [{kind: write_path, target: {kind: slot, name: coverage_text}}]

@@ -1,0 +1,66 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: ant}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &information {kind: has_modifier, modifier: information}
+    parameters: &targets
+      - {name: targets, semantic: &plain {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+  - id: default_buildfile
+    selector: {kind: all, items: [&building {kind: not, item: *information}, {kind: not, item: &file {kind: has_modifier, modifier: buildfile}}]}
+    parameters: *targets
+    effects:
+      - {kind: load_config, target: {kind: tool_convention_path, path: build.xml, convention: ant.buildfile, purpose: task_config}}
+      - &run {kind: execute_config_defined_task, target: {kind: none}}
+  - id: explicit_buildfile
+    selector: {kind: all, items: [*building, *file]}
+    parameters: *targets
+    effects: [*run]
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, -help, -version, -diagnostics]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [-q, -quiet, -S, -silent, -v, -verbose, -d, -debug, -e, -emacs, -p, -projecthelp, -k, -keep-going, -noinput, -nouserlib, -noclasspath, -autoproxy]}}
+  - id: buildfile
+    matcher: {kind: any_flag, flags: [-f, -file, -buildfile]}
+    parameters:
+      - {name: buildfile, semantic: {kind: path, role: read, purpose: in_process_code}, binding: &next {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+    effects_when: &build_only {unless_forms: [information]}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: buildfile}}]
+  - id: property
+    matcher: {kind: any_flag, flags: [-D]}
+    parameters:
+      - {name: property, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: word_attached_or_next_arg}, cardinality: required_many}
+  - id: property_file
+    matcher: {kind: any_flag, flags: [-propertyfile]}
+    parameters:
+      - {name: property_file, semantic: {kind: path, role: config, purpose: tool_config}, binding: *next, cardinality: required_many}
+    effects_when: *build_only
+    effects: [{kind: load_config, target: {kind: slot, name: property_file}}]
+  - id: logging
+    matcher: {kind: any_flag, flags: [-l, -logfile]}
+    parameters:
+      - {name: log, semantic: *plain, binding: *next, cardinality: required_many}
+    effects: [{kind: write_path, target: {kind: configured_path, sources: [{slot: log, projection: {kind: identity}}]}}]
+  - id: libraries
+    matcher: {kind: any_flag, flags: [-lib]}
+    parameters:
+      - name: libraries
+        semantic: *plain
+        binding: *next
+        cardinality: required_many
+        structured_projection:
+          separator: ':'
+          branches: []
+          fallback: {name: library_paths, semantic: {kind: path, role: read, purpose: in_process_code}}
+    effects_when: *build_only
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: library_paths}}]
+  - id: custom_classes
+    matcher: {kind: any_flag, flags: [-listener, -logger, -inputhandler, -main]}
+    parameters:
+      - {name: classes, semantic: {kind: in_process_code_load, load_kind: plugin_name}, binding: *next, cardinality: required_many}
+    effects: [{kind: load_in_process_code, target: {kind: slot, name: classes}}]

@@ -12,7 +12,7 @@ use caushell_profile::{
     ResolveInvocationArtifactResult, argument_structure, mark_configuration_pending,
     parse_configuration, resolve_invocation_artifact_with_bindings, root_option_ownership,
 };
-use caushell_query::QuerySession;
+use caushell_query::{IoTarget, IoTargetQuery, QuerySession};
 use caushell_runner::{
     EffectiveCwd, FileContentRead, FilesystemView, MAX_FILE_CONTENT_BYTES, RunnerContext,
     SessionTransformPass, SessionView, content_sha256,
@@ -23,12 +23,13 @@ use caushell_types::{
 };
 
 use super::discover_tool_config_inputs::{
-    attach_input, possible_namespace_writes, possible_writes, possible_writes_excluding_effects,
+    attach_input, possible_namespace_writes, possible_writes, possible_writes_before_operation,
 };
 use crate::path::namespace::NamespaceResolver;
 use crate::support::{
-    ExecutionResolveRecordRef, StaticFileContent, graph_backed_execution_resolve_records,
-    static_file_content_before_scoped_command,
+    ExecutionResolveRecordRef, StaticFileContent, current_file_content_at_entry,
+    graph_backed_execution_resolve_records,
+    static_file_content_before_scoped_command, static_file_content_for_resolved_path,
 };
 
 pub struct ResolveToolConfigurationPass {
@@ -117,18 +118,18 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
             let pre_operation_writes;
             let pre_operation_namespace_writes;
             let (input_writes, input_namespace_writes) = if is_apt || is_rspec {
-                pre_operation_writes = possible_writes_excluding_effects(
+                pre_operation_writes = possible_writes_before_operation(
                     ctx,
                     &records,
                     &mut namespace,
-                    record.source_node_id(),
+                    *record,
                     true,
                 );
-                pre_operation_namespace_writes = possible_writes_excluding_effects(
+                pre_operation_namespace_writes = possible_writes_before_operation(
                     ctx,
                     &records,
                     &mut namespace,
-                    record.source_node_id(),
+                    *record,
                     false,
                 );
                 (&pre_operation_writes, &pre_operation_namespace_writes)
@@ -142,7 +143,7 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 (&*writes, &*namespace_writes)
             };
             let static_content =
-                |path: &str| known_content(session, ctx, &self.registry, *record, &records, path);
+                |paths: &[&str]| known_content(session, ctx, &self.registry, *record, &records, paths);
             let mut expansion = Expansion {
                 profile,
                 view: ctx.filesystem_view(),
@@ -412,7 +413,7 @@ struct Expansion<'a> {
     cwd: Option<&'a str>,
     writes: &'a BTreeSet<Option<String>>,
     namespace_writes: &'a BTreeSet<Option<String>>,
-    static_content: &'a dyn Fn(&str) -> StaticFileContent,
+    static_content: &'a dyn Fn(&[&str]) -> StaticFileContent,
     stack: Vec<String>,
     paths: Vec<Option<String>>,
     bytes: usize,
@@ -576,7 +577,18 @@ impl Expansion<'_> {
                 concrete,
             );
         }
-        let content = (self.static_content)(&concrete);
+        let content = if matches!(
+            IoTargetQuery::content_path(
+                &caushell_types::PathResolution::Concrete { path: concrete.clone() },
+                false,
+                &BTreeMap::new(),
+            ),
+            IoTarget::Discard
+        ) {
+            StaticFileContent::Known(String::new())
+        } else {
+            static_file_content_for_resolved_path(&mut namespace, path, &concrete, self.static_content)
+        };
         let read = match content {
             StaticFileContent::Known(content) => FileContentRead::complete(
                 FileContentSource::Graph,
@@ -682,7 +694,7 @@ pub(super) fn known_content(
     registry: &ProfileRegistry,
     record: ExecutionResolveRecordRef<'_>,
     records: &[ExecutionResolveRecordRef<'_>],
-    path: &str,
+    paths: &[&str],
 ) -> StaticFileContent {
     if record.command_index() > 256 || record.static_input_cwd_unproven() {
         return StaticFileContent::Unknown;
@@ -724,15 +736,17 @@ pub(super) fn known_content(
                 .unwrap_or(EffectiveCwd::Unknown),
         );
     }
+    let request = ctx.request();
+    let entry_content = current_file_content_at_entry(request, ctx.filesystem_view().as_ref());
     static_file_content_before_scoped_command(
         QuerySession::new(session.graph(), session.summary()),
         registry,
-        ctx.request(),
+        request,
         record.parsed_scope(),
         record.command_index(),
-        path,
+        paths,
         &observations,
         &cwds,
-        None,
+        entry_content,
     )
 }

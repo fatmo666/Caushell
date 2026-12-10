@@ -1253,6 +1253,7 @@ subcommands:
               binding:
                 kind: remaining_positionals_after_dash_dash
               cardinality: optional_many
+            - {name: revisions, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
           stream_contract:
             stdin_mode: ignored
             stdout_mode: data
@@ -1298,6 +1299,7 @@ subcommands:
               binding:
                 kind: remaining_positionals_after_dash_dash
               cardinality: optional_many
+            - {name: revisions, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
           stream_contract:
             stdin_mode: ignored
             stdout_mode: data
@@ -1334,6 +1336,26 @@ subcommands:
             - {kind: open_interactive_escape_surface, target: {kind: none}, surface: {kind: pager, requires_stdout_tty: true, capabilities: [spawn_shell, run_command, launch_external_editor]}}
       modifiers:
         - {id: history_modes, matcher: {kind: any_flag, flags: ["--oneline", "--all", "--graph", "--no-decorate"]}}
+        - id: history_message_filter
+          matcher: {kind: any_flag, flags: [--grep]}
+          parameters:
+            - {name: message_pattern, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+        - {id: history_ignore_case, matcher: {kind: any_flag, flags: [-i, --regexp-ignore-case]}}
+        - id: history_pickaxe
+          matcher: {kind: any_flag, flags: ["-S"]}
+          parameters:
+            - name: search_text
+              semantic: {kind: plain_value}
+              binding: {kind: following_matched_flag, operand_mode: next_arg}
+              cardinality: required_many
+        - {id: history_patch, matcher: {kind: any_flag, flags: [-p, -u, --patch]}}
+        - {id: history_follow, matcher: {kind: any_flag, flags: [--follow]}}
+        - id: history_line_range
+          matcher: {kind: any_flag, flags: [-L]}
+          parameters:
+            - {name: historical_lines, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+        - {id: diff_external_control, matcher: {kind: any_flag, flags: [--ext-diff, --no-ext-diff]}}
+        - {id: diff_textconv_control, matcher: {kind: any_flag, flags: [--textconv, --no-textconv]}}
         - id: decorate
           matcher: {kind: any_flag, flags: [--decorate]}
           parameters:
@@ -1362,6 +1384,26 @@ subcommands:
         - id: history_count
           matcher: {kind: any_flag, flags: ["-n", "--max-count"]}
           parameters: [{name: count, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
+    - name: blame
+      option_scope: permuted_options
+      forms:
+        - id: inspect_worktree_line_attribution
+          parameters:
+            - {name: source_file, semantic: {kind: path, role: read}, binding: {kind: remaining_positionals}, cardinality: required_one}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+          effects:
+            - {kind: read_path, target: {kind: slot, name: source_file}}
+            - {kind: transform_data, target: {kind: none}}
+      modifiers:
+        - id: blame_line_range
+          matcher: {kind: any_flag, flags: [-L]}
+          parameters:
+            - {name: lines, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+        - {id: diff_textconv_control, matcher: {kind: any_flag, flags: [--textconv, --no-textconv]}}
       children: []
       default_behavior: reject_unknown
       extensions: {}
@@ -1433,6 +1475,21 @@ subcommands:
         - {id: separate_git_dir, matcher: {kind: any_flag, flags: [--separate-git-dir]}, parameters: [{name: git_dir, semantic: {kind: path, role: write, purpose: generic_operand}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}], effects: [{kind: write_path, target: {kind: slot, name: git_dir}}]}
         - {id: shared_repository, matcher: {kind: any_flag, flags: [--shared]}, parameters: [{name: shared_permission, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_one}]}
         - {id: template, matcher: {kind: any_flag, flags: [--template]}, parameters: [{name: template_directory, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}], effects: [{kind: read_path, target: {kind: slot, name: template_directory}}]}
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
+    - name: cat-file
+      option_scope: leading_options
+      forms:
+        - id: object_metadata
+          selector: {kind: has_modifier, modifier: metadata_query}
+          parameters:
+            - {name: object, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+          effects: [{kind: transform_data, target: {kind: none}}]
+      modifiers:
+        - {id: metadata_query, matcher: {kind: any_flag, flags: [-t, -s, -e]}}
       children: []
       default_behavior: reject_unknown
       extensions: {}

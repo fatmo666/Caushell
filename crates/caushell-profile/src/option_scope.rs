@@ -252,8 +252,8 @@ fn trailing_option_candidate(token: &str, words: &[FlagName], declarations: &Dec
 /// Does this original word already prove the control bytes and one argv
 /// field? Keep value-dependent operations and possible empty short operands
 /// on the ordinary conservative path.
-fn fixed_temporal_attachment(
-    token: &str,
+fn fixed_data_attachment(
+    argument: &crate::ProjectedArg,
     structure: &crate::ArgumentStructure,
     declarations: &Declarations,
     modifiers: &[Modifier],
@@ -264,6 +264,7 @@ fn fixed_temporal_attachment(
     if structure.fields != crate::ArgumentFieldCount::ExactlyOne {
         return false;
     }
+    let token = argument.text.as_str();
     let flag = if token.starts_with("--") {
         let Some((flag, _)) = token.split_once('=') else {
             return false;
@@ -288,13 +289,25 @@ fn fixed_temporal_attachment(
         };
         if token.len() == 2
             || !structure.static_prefix.starts_with(flag)
-            || structure.may_equal(flag)
         {
             return false;
         }
         flag
     };
-    declarations.get(flag) == Some(&Some(FlagOperandMode::NextArg))
+    let mode = declarations.get(flag).copied().flatten();
+    if mode == Some(FlagOperandMode::OptionalInlineOrShortAttached)
+        && matches!(&argument.runtime_argument_domain,
+            Some(caushell_types::RuntimeArgumentDomain::ArithmeticTemplate { prefix, suffix })
+                if suffix.is_empty()
+                    && (prefix == flag || prefix.strip_suffix('=') == Some(flag) && flag.starts_with("--")))
+    {
+        return option_is_value_only(
+            flag, modifiers, forms, crate::StructuredValueContext::NumericQuantity,
+            FlagOperandMode::OptionalInlineOrShortAttached,
+        );
+    }
+    mode == Some(FlagOperandMode::NextArg)
+        && !structure.may_equal(flag)
         && temporal_option_is_value_only(flag, modifiers, forms)
 }
 
@@ -303,11 +316,22 @@ pub(crate) fn temporal_option_is_value_only(
     modifiers: &[Modifier],
     forms: &[Form],
 ) -> bool {
-    use crate::{SelectorExpr, SelectorPredicate, SemanticType, StructuredValueContext};
+    option_is_value_only(
+        flag, modifiers, forms, crate::StructuredValueContext::DateExpression,
+        FlagOperandMode::NextArg,
+    )
+}
 
-    // A time expression is data in one already-owned slot. Keep the proof
-    // limited to declarations with no effects or constraints based on that
-    // slot's runtime value. Other option data needs a separate value proof.
+fn option_is_value_only(
+    flag: &str,
+    modifiers: &[Modifier],
+    forms: &[Form],
+    context: crate::StructuredValueContext,
+    expected_mode: FlagOperandMode,
+) -> bool {
+    use crate::{SelectorExpr, SelectorPredicate, SemanticType};
+
+    // The operand varies, but dependent forms and effects must not.
     let mut owners = modifiers.iter().filter(|m| {
         m.matcher
             .flag_names()
@@ -330,25 +354,28 @@ pub(crate) fn temporal_option_is_value_only(
     if !matches!(
         parameter.semantic,
         SemanticType::StructuredValue(value)
-            if value.context == StructuredValueContext::DateExpression
+            if value.context == context
     ) || !matches!(
         parameter.binding,
         BindingSpec::FollowingMatchedFlag {
-            operand_mode: FlagOperandMode::NextArg
-        }
+            operand_mode
+        } if operand_mode == expected_mode
     ) || !parameter.value_constraints.is_empty()
         || parameter.value_projection.is_some()
         || parameter.structured_projection.is_some()
     {
         return false;
     }
-    fn tests_modifier_value(selector: &SelectorExpr) -> bool {
+    fn tests_modifier_value(selector: &SelectorExpr, owner: &Modifier) -> bool {
         match selector {
             SelectorExpr::All(items) | SelectorExpr::Any(items) => {
-                items.iter().any(tests_modifier_value)
+                items.iter().any(|item| tests_modifier_value(item, owner))
             }
-            SelectorExpr::Not(item) => tests_modifier_value(item),
-            SelectorExpr::Predicate(SelectorPredicate::HasModifierParameterMatching(..)) => true,
+            SelectorExpr::Not(item) => tests_modifier_value(item, owner),
+            SelectorExpr::Predicate(SelectorPredicate::HasModifierParameterMatching(id, ..)) => {
+                id == &owner.id
+            }
+            SelectorExpr::Predicate(SelectorPredicate::HasArgumentAtMatching(..)) => true,
             SelectorExpr::Predicate(_) => false,
         }
     }
@@ -357,8 +384,8 @@ pub(crate) fn temporal_option_is_value_only(
             c.last_option_not_matching.is_some() || c.last_parameter_not_matching.is_some()
         })
     }) && !forms.iter().any(|form| {
-        tests_modifier_value(&form.selector)
-            || tests_modifier_value(&form.remaining_selector)
+        tests_modifier_value(&form.selector, owner)
+            || tests_modifier_value(&form.remaining_selector, owner)
             || form.parameters.iter().any(|p| {
                 matches!(&p.binding,
                     BindingSpec::FollowingFlag { flag_name, .. } if flag_name.as_str() == flag
@@ -493,8 +520,8 @@ pub(crate) fn scan_leading_options(
                     && !trailing
                     && positional_prefix.is_none()
                     && operand_matcher.is_none()
-                    && fixed_temporal_attachment(
-                        &projection.args[index].text,
+                    && fixed_data_attachment(
+                        &projection.args[index],
                         &structure,
                         &declarations,
                         modifiers,

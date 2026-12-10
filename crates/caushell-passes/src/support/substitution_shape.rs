@@ -333,7 +333,7 @@ pub(crate) fn substitution_shapes(
             // A producer proof applies only within the original word. A
             // more general arithmetic field may include literal affixes.
             let field = (shell_kind == ShellKind::Bash)
-                .then(|| arithmetic_field(token, substitution, bindings))
+                .then(|| arithmetic_field(token, substitution, bindings, ARITHMETIC_STDOUT_CHARS, false))
                 .flatten();
             if field.is_none()
                 && shell_kind == ShellKind::Bash
@@ -358,7 +358,10 @@ pub(crate) fn substitution_shapes(
                     && shell_kind == ShellKind::Bash
                     && only_numeric_affixes(token, substitution)
             };
-            if field.is_none() && !legacy_shape {
+            let decimal_option = (shell_kind == ShellKind::Bash)
+                .then(|| arithmetic_field(token, substitution, bindings, "0123456789", true))
+                .flatten();
+            if field.is_none() && !legacy_shape && decimal_option.is_none() {
                 return None;
             }
             let parsed = parse_command(&substitution.body_text, shell_kind).ok()?;
@@ -405,7 +408,10 @@ pub(crate) fn substitution_shapes(
                 return Some((token.span.clone(), SubstitutionOutputProof::DecimalPidFields));
             }
             let proof = match (shape, field) {
-                (StdoutScalarShape::ArithmeticText, Some(field)) => field,
+                (StdoutScalarShape::UnsignedDecimal, _) if decimal_option.is_some() => {
+                    decimal_option?
+                }
+                (StdoutScalarShape::ArithmeticText | StdoutScalarShape::UnsignedDecimal, Some(field)) => field,
                 // The legacy absolute-path proof allows empty stdout only
                 // where the original quoted suffix remains absolute or empty.
                 (shape, _)
@@ -1061,6 +1067,8 @@ fn arithmetic_field(
     token: &CommandToken,
     substitution: &CommandSubstitutionFact,
     bindings: &SessionBindings,
+    alphabet: &str,
+    option_word: bool,
 ) -> Option<SubstitutionOutputProof> {
     if token.text.len() > 8192 {
         return None;
@@ -1091,16 +1099,20 @@ fn arithmetic_field(
             _ => return None,
         }
     }
-    // A fixed leading non-option literal preserves the field even when the
-    // producer fails with empty stdout. Other words retain their old analysis.
-    if !captured || prefix.is_empty() || prefix.starts_with(['-', '+']) {
+    // A literal prefix preserves the word when the capture is empty.
+    // Numeric option words still need an owning option declaration.
+    if !captured || prefix.is_empty() || if option_word {
+        !prefix.starts_with('-') || !suffix.is_empty()
+    } else {
+        prefix.starts_with(['-', '+'])
+    } {
         return None;
     }
     if !quoted
         && !observed_ifs_value(bindings).is_some_and(|ifs| {
             ifs.is_ascii()
                 && !ifs.contains('\0')
-                && !ifs.chars().any(|ch| ARITHMETIC_STDOUT_CHARS.contains(ch))
+                && !ifs.chars().any(|ch| alphabet.contains(ch))
         })
     {
         return None;
