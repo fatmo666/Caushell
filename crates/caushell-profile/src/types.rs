@@ -2565,24 +2565,10 @@ pub struct ImplicitConfigFile {
     pub id: String,
     pub sources: Vec<ImplicitConfigSource>,
     #[serde(default)]
-    pub protected_account_defaults: Option<ProtectedAccountDefaults>,
-    #[serde(default)]
     pub disabled_by_first_argument: FirstArgumentDisable,
     /// The loader reads the input before this invocation can write to it.
     #[serde(default)]
     pub before_command_effects: bool,
-}
-
-/// A protected RQ1 account-default input supplied by a reviewed tool profile.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ProtectedAccountDefaults {
-    Search,
-    StockInitialization {
-        form: String,
-        sole_argument: Vec<String>,
-        config_slot: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -2635,8 +2621,6 @@ pub enum ImplicitConfigSource {
         /// Skip this fallback when the named directory is known and nonempty.
         #[serde(default)]
         unless_environment_set: Option<String>,
-        #[serde(default)]
-        selection_requires_version: bool,
     },
     AccountHome {
         suffix: String,

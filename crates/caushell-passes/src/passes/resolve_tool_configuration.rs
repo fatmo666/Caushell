@@ -7,7 +7,7 @@ use std::sync::Arc;
 use caushell_parse::{CommandToken, CommandTokenKind, SourceSpan};
 use caushell_profile::{
     BoundInvocation, CommandProfile, ConfigurationSyntax, ConfiguredPathMissing,
-    ConfiguredPathTarget, Effect, EffectKind, EffectTarget, ImplicitConfigSource,
+    ConfiguredPathTarget, Effect, EffectKind, EffectTarget,
     InvocationRuntimeContext, PathPurpose, ProfileRegistry, ResidualKind,
     ResolveInvocationArtifactResult, argument_structure, mark_configuration_pending,
     parse_configuration, resolve_invocation_artifact_with_bindings, root_option_ownership,
@@ -187,7 +187,7 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     .iter()
                     .any(|i| i.status == ToolConfigInputStatus::Disabled)
                 {
-                    for (index, source) in search.sources.iter().enumerate() {
+                    for index in 0..search.sources.len() {
                         let candidates = inputs
                             .iter()
                             .filter(|i| i.source_index == index)
@@ -206,19 +206,6 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                             break;
                         }
                         let candidate = candidates[0];
-                        if matches!(
-                            source,
-                            ImplicitConfigSource::EnvironmentDirectory {
-                                selection_requires_version: true,
-                                ..
-                            }
-                        ) {
-                            expansion.error(
-                                "implicit configuration selection requires tool-version evidence",
-                            );
-                            expansion.paths.push(candidate.resolved_path.clone());
-                            break;
-                        }
                         let Some(path) = candidate.path.as_deref() else {
                             expansion.error("implicit configuration path is unknown");
                             expansion.paths.push(None);

@@ -9,7 +9,6 @@ trust:
 opaque_on_unresolved: true
 implicit_config_files:
 - id: default_config
-  protected_account_defaults: {kind: search}
   sources: [{kind: environment_directory, name: HOME, suffix: .aws/config}]
 environment_inputs:
 - name: cli_pager

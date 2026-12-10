@@ -582,7 +582,7 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
         });
     }
 
-    validate_implicit_configs(&raw.implicit_config_files, &forms)?;
+    validate_implicit_configs(&raw.implicit_config_files)?;
     if let Some(contract) = &raw.configuration_files {
         let invalid = |detail: &str| NormalizeError::InvalidConfigurationFiles(detail.into());
         let modifier = modifiers
@@ -673,10 +673,7 @@ pub fn normalize_command_profile(raw: RawCommandProfile) -> Result<CommandProfil
     })
 }
 
-fn validate_implicit_configs(
-    inputs: &[crate::ImplicitConfigFile],
-    forms: &[Form],
-) -> Result<(), NormalizeError> {
+fn validate_implicit_configs(inputs: &[crate::ImplicitConfigFile]) -> Result<(), NormalizeError> {
     let invalid = |detail: &str| NormalizeError::InvalidImplicitConfig(detail.into());
     let mut ids = BTreeSet::new();
     if inputs.len() > 16 {
@@ -692,38 +689,6 @@ fn validate_implicit_configs(
             return Err(invalid(
                 "implicit_config_files requires 1..32 ordered sources",
             ));
-        }
-        if let Some(crate::ProtectedAccountDefaults::StockInitialization {
-            form,
-            sole_argument,
-            config_slot,
-        }) = &input.protected_account_defaults
-        {
-            let sources_are_supported = match input.sources.as_slice() {
-                [crate::ImplicitConfigSource::AccountHome { .. }] => true,
-                [
-                    crate::ImplicitConfigSource::EnvironmentDirectory {
-                        suffix,
-                        unless_environment_set: None,
-                        selection_requires_version: false,
-                        ..
-                    },
-                    crate::ImplicitConfigSource::AccountHome { suffix: fallback },
-                ] => suffix == fallback,
-                _ => false,
-            };
-            if !sources_are_supported
-                || !forms.iter().any(|entry| entry.id.as_str() == form && entry.operation_semantics_unresolved)
-                || config_slot.is_empty()
-                || config_slot.contains('\0')
-                || sole_argument.is_empty()
-                || sole_argument.len() > 32
-                || sole_argument.iter().any(|argument| argument.is_empty() || argument.contains('\0'))
-            {
-                return Err(invalid(
-                    "stock initialization requires a home source (optionally selected by environment first), an unresolved root form, a configuration slot and literal arguments",
-                ));
-            }
         }
         let env_name = |name: &str| {
             let mut chars = name.chars();
