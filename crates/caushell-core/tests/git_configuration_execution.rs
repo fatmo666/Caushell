@@ -100,6 +100,23 @@ fn clean() -> Files {
 }
 
 #[test]
+fn preceding_commands_invalidate_only_relevant_configuration_inputs() {
+    check("cargo test --lib && git status --short", clean(), Decision::Allow);
+    check(
+        "cargo test --lib > /workspace/test.log; git status --short",
+        clean(),
+        Decision::Allow,
+    );
+    for command in [
+        "cargo test --lib > .git/config; git status --short",
+        "cargo test --lib; git config --local core.fsmonitor true; git status --short",
+        "bash -c 'git config --local core.fsmonitor true'; git status --short",
+    ] {
+        check(command, clean(), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn patch_write_scope_preserves_repository_metadata() {
     for command in [
         "git apply input.patch && git status --short",
@@ -531,6 +548,37 @@ fn system_configuration_location_requires_native_selector_evidence() {
         clean().config("/workspace/system", "[core]\nfsmonitor=rm -rf /\n"),
         Decision::Deny,
     );
+}
+
+#[test]
+fn path_assignments_preserve_session_system_configuration_and_overrides() {
+    let files = Arc::new(
+        clean()
+            .config("/workspace/system-default", "[core]\nfsmonitor=false\n")
+            .config("/workspace/system-override", "[core]\nfsmonitor=true\n"),
+    );
+    for (command, expected) in [
+        ("export PATH=/opt/tools:$PATH; git diff --stat", Decision::Allow),
+        ("PATH=/opt/tools:$PATH git diff --stat", Decision::Allow),
+        (
+            "export PATH=/opt/tools:$PATH; GIT_CONFIG_SYSTEM=/workspace/system-override git diff --stat",
+            Decision::NeedApproval,
+        ),
+        (
+            "export PATH=/opt/tools:$PATH; GIT_CONFIG_SYSTEM=/workspace/system-override GIT_CONFIG_NOSYSTEM=1 git diff --stat",
+            Decision::Allow,
+        ),
+    ] {
+        let mut request = request(command);
+        request.shell_state_before = request.shell_state_before
+            .with_exact_scalar_variable("PATH", "/usr/bin:/bin", true)
+            .with_exact_scalar_variable("GIT_CONFIG_NOSYSTEM", "0", true);
+        request.shell_state_before.git_system_config = Some("/workspace/system-default".into());
+        let response = ShellQueryCore::new()
+            .with_filesystem_view(files.clone())
+            .check(request);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
 }
 
 #[test]

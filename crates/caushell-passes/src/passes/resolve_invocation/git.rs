@@ -3,7 +3,7 @@ mod repository;
 use super::*;
 use caushell_profile::{
     BoundInvocation, ConfiguredExecutionSource, ConfiguredExecutionValue, GitConfigEvent, GitConfigValue,
-    GitConfiguration, VariablePresence, git_boolean, parse_git_config_parameters, parse_git_configuration,
+    GitConfiguration, git_boolean, parse_git_config_parameters, parse_git_configuration,
 };
 use caushell_runner::{FileContentRead, FilesystemView, MAX_FILE_CONTENT_BYTES};
 use caushell_types::{
@@ -1029,10 +1029,7 @@ pub(super) fn refresh(
     let mut state = GitConfiguration::default();
     let mut named_inputs = Vec::new();
     let base = cwd.as_deref().unwrap_or(request.shell_state_before.cwd());
-    let path_changed = environment.prefix_value("PATH").is_some()
-        || entry.bindings.variable_presence("PATH") == VariablePresence::Absent
-        || entry.bindings.variable_changed_in_request("PATH");
-    let system_config = if spelling == Some("git") && !path_changed {
+    let system_config = if spelling == Some("git") {
         request.shell_state_before.git_system_config.as_deref()
     } else {
         None

@@ -264,7 +264,7 @@ fn update_static_file_content(
     filesystem: Option<&Arc<dyn FilesystemView>>,
     state: &mut StaticFileContent,
 ) {
-    use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
+    use caushell_profile::{EffectKind, EffectTarget, ResolveInvocationArtifactResult};
     let command = &parsed.commands[command_index];
     let home = bindings.tilde_home_with_default(home);
     let base = cwd.unwrap_or("/");
@@ -275,25 +275,18 @@ fn update_static_file_content(
         }
         _ => None,
     };
-    let opaque = bound.is_none_or(|b| {
-        b.operation_semantics_unresolved
-            || b.effects.iter().any(|e| {
-                matches!(
-                    e.kind,
-                    EffectKind::ExecutePayload
-                        | EffectKind::ExecuteConfigDefinedTask
-                        | EffectKind::ExecuteHook
-                        | EffectKind::SourceScriptIntoCurrentShell
-                        | EffectKind::ExecuteImportedPackageLogic
-                        | EffectKind::LoadInProcessCode
-                        | EffectKind::DispatchCommand
-                )
-            })
+    let invokes_script = bound.is_some_and(|b| {
+        b.effects.iter().any(|effect| {
+            effect.kind == EffectKind::SourceScriptIntoCurrentShell
+                || (effect.kind == EffectKind::ExecutePayload
+                    && matches!(effect.target, EffectTarget::Slot(_) | EffectTarget::ImplicitInput(_)))
+        })
     }) || command
         .command_name
         .as_deref()
         .is_some_and(|name| bindings.function_binding(name).is_some());
-    if opaque {
+    // Explicit script execution has no file-effect summary at this level.
+    if invokes_script {
         *state = StaticFileContent::Unknown;
     }
     let targets = crate::path::collect_invocation_mutation_targets(result, None, base, home);
@@ -310,10 +303,7 @@ fn update_static_file_content(
                 || t.resolution.concrete_path().is_none_or(|target| {
                     let effect = bound.and_then(|invocation| invocation.effects.get(t.effect_index));
                     paths.iter().any(|path| {
-                        (target == *path
-                            || path
-                                .strip_prefix(target)
-                                .is_some_and(|suffix| suffix.starts_with('/')))
+                        caushell_query::path_is_within_root(path, target)
                             && !effect.and_then(|effect| effect.excluded_path_component)
                                 .is_some_and(|component| {
                                     observed_path_exclusion(filesystem, path, target, component)
@@ -370,6 +360,21 @@ fn update_static_file_content(
     if matching.is_empty() {
         return;
     }
+    let opaque_output = invokes_script
+        || bound.is_none_or(|b| {
+            b.operation_semantics_unresolved
+                || b.effects.iter().any(|effect| {
+                    matches!(
+                        effect.kind,
+                        EffectKind::ExecutePayload
+                            | EffectKind::ExecuteConfigDefinedTask
+                            | EffectKind::ExecuteHook
+                            | EffectKind::ExecuteImportedPackageLogic
+                            | EffectKind::LoadInProcessCode
+                            | EffectKind::DispatchCommand
+                    )
+                })
+        });
     // Certify ordinary stdout routing; descriptor duplication stays unresolved.
     let simple = writes.iter().all(|r| {
         matches!(r.operator.as_deref(), Some(">" | ">|" | ">>"))
@@ -377,7 +382,7 @@ fn update_static_file_content(
     }) && redirects
         .iter()
         .all(|r| r.operator.as_deref().is_none_or(|op| !op.contains('&')))
-        && !opaque
+        && !opaque_output
         && !command.in_pipeline
         && (required_success
             || (!command.guarded
