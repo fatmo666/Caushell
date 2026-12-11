@@ -19,7 +19,7 @@ forms:
     effects: [{kind: consume_stdin, target: {kind: implicit_input, source: stdin_payload}}, {kind: execute_payload, target: {kind: implicit_input, source: stdin_payload}}]
     stream_contract: {stdin_mode: payload_required, stdout_mode: opaque, stderr_mode: opaque}
   - id: native_repl
-    selector: {kind: no_arguments}
+    selector: {kind: all, items: [{kind: no_arguments}, {kind: not, item: {kind: stdin_payload_available}}]}
     implicit_inputs: [{source: interactive_session, semantic: {kind: payload, language: opaque, source: interactive, recursive: true}}]
     effects: [{kind: execute_payload, target: {kind: implicit_input, source: interactive_session}}]
     stream_contract: {stdin_mode: payload_optional, stdout_mode: opaque, stderr_mode: opaque}

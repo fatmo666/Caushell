@@ -22,6 +22,15 @@ pub(crate) enum RootMembership {
 pub(crate) fn runtime_path_bounds(domain: &RuntimeArgumentDomain) -> Option<RuntimePathBounds<'_>> {
     match domain {
         RuntimeArgumentDomain::Unbounded | RuntimeArgumentDomain::TextTemplate { .. } => None,
+        RuntimeArgumentDomain::LiteralSet { values } => {
+            (!values.is_empty() && values.iter().all(|path| {
+                !path.is_empty() && !path.split('/').any(|part| part == "..")
+            })).then_some(RuntimePathBounds {
+                roots: Cow::Borrowed(values),
+                may_escape: false,
+                root_membership: RootMembership::Inclusive,
+            })
+        }
         RuntimeArgumentDomain::HexadecimalRelativePath
         | RuntimeArgumentDomain::LocalFilenameOrEmpty => Some(RuntimePathBounds {
             roots: Cow::Owned(vec!["./".to_string()]),

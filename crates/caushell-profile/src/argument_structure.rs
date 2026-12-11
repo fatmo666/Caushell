@@ -32,6 +32,7 @@ enum SpellingPart {
     EmptyOrLocalFilename,
     EmptyOrNonOption,
     CalendarBasename,
+    LiteralAlternatives(Vec<String>),
     Literal(char),
     Any,
     One,
@@ -130,11 +131,15 @@ impl ArgumentStructure {
         if self.fields == ArgumentFieldCount::Unknown || letters.is_empty() {
             return true;
         }
+        let is_cluster = |value: &str| {
+            value.strip_prefix('-')
+                .is_some_and(|tail| !tail.is_empty() && tail.chars().all(|c| letters.contains(c)))
+        };
         if self.exact {
-            return self
-                .static_prefix
-                .strip_prefix('-')
-                .is_some_and(|tail| !tail.is_empty() && tail.chars().all(|c| letters.contains(c)));
+            return is_cluster(&self.static_prefix);
+        }
+        if let Some([SpellingPart::LiteralAlternatives(values)]) = self.spelling.as_deref() {
+            return values.iter().any(|value| is_cluster(value));
         }
         let fallback;
         let parts = if let Some(parts) = &self.spelling {
@@ -162,7 +167,7 @@ impl ArgumentStructure {
                 SpellingPart::Any | SpellingPart::One => true,
                 SpellingPart::Class(body) => class_may_match(body, c),
                 SpellingPart::CharacterRun(chars) => chars.contains(c),
-                SpellingPart::EmptyOrAbsolutePath | SpellingPart::EmptyOrLocalFilename | SpellingPart::EmptyOrNonOption | SpellingPart::CalendarBasename => true,
+                SpellingPart::EmptyOrAbsolutePath | SpellingPart::EmptyOrLocalFilename | SpellingPart::EmptyOrNonOption | SpellingPart::CalendarBasename | SpellingPart::LiteralAlternatives(_) => true,
             };
             let dash = matches('-');
             let flag = letters.chars().any(matches);
@@ -186,6 +191,15 @@ impl ArgumentStructure {
 // not regex compilation or pathname enumeration. Unsupported/large proofs
 // return "possible". ASCII case folding covers Bash's nocaseglob option.
 fn spelling_matches(parts: &[SpellingPart], value: &str, prefix: bool, fold_case: bool) -> bool {
+    if let [SpellingPart::LiteralAlternatives(values)] = parts {
+        return values.iter().any(|actual| {
+            if prefix {
+                actual.starts_with(value)
+            } else {
+                actual == value
+            }
+        });
+    }
     if parts == [SpellingPart::CalendarBasename] {
         let body = value.strip_prefix(['-', '+']).unwrap_or(value);
         return body.is_empty()
@@ -243,7 +257,7 @@ fn spelling_matches(parts: &[SpellingPart], value: &str, prefix: bool, fold_case
                             SpellingPart::One => true,
                             SpellingPart::Class(body) => class_may_match(body, chars[index]),
                             SpellingPart::Any | SpellingPart::CharacterRun(_) => unreachable!(),
-                            SpellingPart::EmptyOrAbsolutePath | SpellingPart::EmptyOrLocalFilename | SpellingPart::EmptyOrNonOption | SpellingPart::CalendarBasename => true,
+                            SpellingPart::EmptyOrAbsolutePath | SpellingPart::EmptyOrLocalFilename | SpellingPart::EmptyOrNonOption | SpellingPart::CalendarBasename | SpellingPart::LiteralAlternatives(_) => true,
                         };
                     if reachable[index]
                         && let SpellingPart::Class(body) = part
@@ -608,6 +622,10 @@ pub fn argument_structure(arg: &ProjectedArg) -> ArgumentStructure {
             }
         }
         match &arg.runtime_argument_domain {
+            Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) => {
+                structure.static_prefix = native_path_common_prefix(values).unwrap_or_default();
+                structure.spelling = Some(vec![SpellingPart::LiteralAlternatives(values.clone())]);
+            }
             Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty) => {
                 structure.spelling = Some(vec![SpellingPart::EmptyOrLocalFilename]);
             }

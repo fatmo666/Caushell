@@ -153,6 +153,17 @@ fn explicit_configuration_still_uses_parsed_effects() {
 }
 
 #[test]
+fn literal_loop_preserves_native_arguments_through_redirects() {
+    let files = || Files::default().file("/workspace/logs/keep", "");
+    let command = r#"for version in A B; do git show "$version:README.md" 2>/dev/null | head; done"#;
+    let response = check(command, files());
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    let command = r#"for item in /workspace/logs/first /outside/second; do printf '%s' ok > "$item"; done"#;
+    let response = check(command, files());
+    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+}
+
+#[test]
 fn repeated_options_and_configuration_files_preserve_order() {
     for (arguments, decision) in [
         ("-K insecure.rc --no-insecure", Decision::Allow),

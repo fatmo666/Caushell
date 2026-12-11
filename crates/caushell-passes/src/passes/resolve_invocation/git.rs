@@ -670,6 +670,12 @@ fn searches_history_diffs(bound: &BoundInvocation) -> bool {
         })
 }
 
+fn hashes_files_through_conversion(bound: &BoundInvocation) -> bool {
+    bound.subcommand_path == ["hash-object"]
+        && bound.form_id.as_str() == "hash_files"
+        && !bound.applied_modifiers.iter().any(|id| id.as_str() == "no_filters")
+}
+
 fn apply_prior_git_effects(
     observations: &mut [(ResolveInvocationArtifactResult, SessionBindings)],
     before: usize,
@@ -682,6 +688,7 @@ fn apply_prior_git_effects(
         };
         if !declares_index(&raw.bound)
             && !searches_history_diffs(&raw.bound)
+            && !hashes_files_through_conversion(&raw.bound)
             && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
         {
             continue;
@@ -726,7 +733,8 @@ pub(super) fn refresh(
         matches!(&effect.target, EffectTarget::ToolConventionPath(target)
             if target.convention == "git.lost_found")
     });
-    if !declared_index && !history_search && hook_kind.is_none() && !writes_lost_found {
+    let filtered_file_hash = hashes_files_through_conversion(&resolved.bound);
+    if !declared_index && !history_search && !filtered_file_hash && hook_kind.is_none() && !writes_lost_found {
         return;
     }
     let diff = resolved.bound.subcommand_path == ["diff"];
@@ -1223,6 +1231,7 @@ pub(super) fn refresh(
             || bound.subcommand_path == ["status"]
             || bound.subcommand_path == ["add"]
             || checks_modified_paths
+            || filtered_file_hash
             || writes_worktree)
         && (!state.conversion_filter_keys().is_empty()
             || (writes_worktree && state.has_smudge_filter())

@@ -312,6 +312,35 @@ fn native_output_modes_still_check_shell_effects() {
 }
 
 #[test]
+fn native_command_modes_preserve_each_independent_effect() {
+    for (command, tool, form, expected) in [
+        ("git worktree list --porcelain", "git", "list_linked_worktrees", Decision::Allow),
+        ("git hash-object --no-filters src/lib.rs", "git", "hash_files", Decision::Allow),
+        ("git mv -n src/old.rs src/new.rs", "git", "inspect_move", Decision::Allow),
+        ("rustfmt --version", "rustfmt", "information", Decision::Allow),
+        ("java --class-path build -version", "java", "show_help", Decision::Allow),
+        ("java -cp build Example", "java", "launch_class", Decision::NeedApproval),
+        ("printf 'puts hello\n' | tclsh", "tclsh", "stdin_script", Decision::NeedApproval),
+        ("tclsh", "tclsh", "native_repl", Decision::NeedApproval),
+    ] {
+        let response = check(command);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+        assert!(
+            response.decision_trace.execution_semantics.iter().any(|item| {
+                item.normalized_command_name == tool && item.form_id == form
+            }),
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+    assert_ne!(
+        check("git mv src/lib.rs /outside/lib.rs").decision,
+        Decision::Allow
+    );
+    assert_ne!(check("git hash-object -w src/lib.rs").decision, Decision::Allow);
+}
+
+#[test]
 fn git_log_binds_explicit_display_formats_and_preserves_policy_guards() {
     for command in [
         "git log --pretty=format: --name-only | wc -l",
