@@ -58,6 +58,26 @@ forms:
       name: source_program
 subcommands:
   roots:
+    - name: version
+      forms:
+        - id: go_version
+          selector: {kind: no_arguments}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+      modifiers: []
+      children: []
+      default_behavior: reject_unknown
+    - name: env
+      option_scope: leading_options
+      option_matching: exact_names
+      forms:
+        - id: read_go_environment
+          parameters:
+            - {name: variables, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+      modifiers:
+        - {id: json, matcher: {kind: any_flag, flags: [-json, --json]}}
+      children: []
+      default_behavior: reject_unknown
     - name: test
       option_scope: permuted_options_with_forwarding
       option_matching: exact_names
@@ -65,7 +85,8 @@ subcommands:
         - id: test_packages
           selector: {kind: all, items: []}
           parameters:
-            - name: packages
+            - &go_packages
+              name: packages
               semantic: &plain {kind: plain_value}
               binding: {kind: remaining_positionals}
               cardinality: optional_many
@@ -75,8 +96,8 @@ subcommands:
                     target: {name: package_paths, semantic: {kind: path, role: read, purpose: in_process_code}}
             - {name: forwarded_args, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
           effects:
-            - {kind: read_path, target: {kind: slot, name: package_paths}}
-            - {kind: load_in_process_code, target: {kind: slot, name: package_paths}}
+            - &read_go_packages {kind: read_path, target: {kind: slot, name: package_paths}}
+            - &load_go_packages {kind: load_in_process_code, target: {kind: slot, name: package_paths}}
       modifiers:
         - {id: pass_test_arguments, matcher: {kind: any_flag, flags: [-args, --args]}, ends_option_scope: true}
         - id: compile_only
@@ -121,7 +142,8 @@ subcommands:
           matcher: {kind: any_flag, flags: [-outputdir, --outputdir, -test.outputdir, --test.outputdir]}
           parameters:
             - {name: output_directory, semantic: *plain, binding: *option_value, cardinality: required_many}
-        - id: test_binary
+        - &binary_output
+          id: test_binary
           matcher: {kind: any_flag, flags: [-o, --o]}
           parameters:
             - {name: test_binary, semantic: *plain, binding: *option_value, cardinality: required_many}
@@ -215,7 +237,8 @@ subcommands:
           effects:
             - {kind: dispatch_command, target: {kind: dispatch, command: wrapper_command}}
             - {kind: execute_payload, target: {kind: slot, name: wrapper_payload}}
-        - id: tool_wrapper
+        - &tool_wrapper
+          id: tool_wrapper
           matcher: {kind: any_flag, flags: [-toolexec, --toolexec]}
           parameters:
             - name: tool_wrapper
@@ -234,6 +257,26 @@ subcommands:
           effects:
             - {kind: dispatch_command, target: {kind: dispatch, command: tool_wrapper_command}}
             - {kind: execute_payload, target: {kind: slot, name: tool_wrapper_payload}}
+    - name: build
+      option_scope: leading_options
+      option_matching: exact_names
+      forms:
+        - id: build_packages
+          parameters: [*go_packages]
+          effects: [*read_go_packages, *load_go_packages]
+      modifiers:
+        - *binary_output
+        - *tool_wrapper
+        - id: build_switches
+          matcher: {kind: any_flag, flags: [-a, -n, -x, -v, -race, -msan, -asan, -trimpath, -work, -modcacherw, -json]}
+          parameters:
+            - {name: build_switch_values, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+        - id: build_options
+          matcher: {kind: any_flag, flags: [-p, -tags, -buildmode, -buildvcs, -mod]}
+          parameters:
+            - {name: build_option_values, semantic: *plain, binding: *option_value, cardinality: required_many}
+      children: []
+      default_behavior: reject_unknown
 extensions:
   caushell.profile/source_research:
   - https://gtfobins.org/gtfobins/go/

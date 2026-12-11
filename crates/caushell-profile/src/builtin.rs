@@ -1645,6 +1645,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/redis-cli.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "redis-server",
+        content: include_str!("../profiles/redis-server.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "apply_patch",
         content: include_str!("../profiles/apply_patch.yaml"),
     },

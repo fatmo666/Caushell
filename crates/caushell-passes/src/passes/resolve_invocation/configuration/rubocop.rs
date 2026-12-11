@@ -51,9 +51,11 @@ pub(super) fn resolve(
         .map(str::to_owned)
         .or_else(|| cli_root.and_then(|mut paths| paths.pop()));
     let selected = decoded_task_arguments(&resolved.bound, "config_paths");
+    let force_default_config = resolved.bound.applied_modifiers.iter()
+        .any(|modifier| modifier.as_str() == "force_default_config");
 
     let mut settings = RubocopCacheSettings::default();
-    if requested_root.is_none() || enabled.is_none() {
+    if !force_default_config && (requested_root.is_none() || enabled.is_none()) {
         let observations = program_source_observations(registry, request, entry, records);
         let (_, cwds) = super::super::super::compute_effective_cwd::source_scope_execution_cwds(
             parsed,

@@ -8,15 +8,21 @@ trust: {tier: tier_a, source: built_in}
 forms:
   - id: information
     selector: {kind: all, items: [{kind: has_modifier, modifier: information}, {kind: not, item: {kind: has_modifier, modifier: code}}]}
+  - id: check_script_syntax
+    selector: {kind: all, items: [ &syntax {kind: has_modifier, modifier: syntax}, {kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_modifier, modifier: code}}, {kind: not, item: {kind: has_modifier, modifier: information}} ]}
+    parameters:
+      - {name: script_path, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
+      - &script_args {name: script_args, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}
+    effects: [{kind: read_path, target: {kind: slot, name: script_path}}]
   - id: inline_code
     selector: {kind: has_modifier, modifier: code}
     parameters: [{name: script_args, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}]
     stream_contract: {stdin_mode: data_optional, stdout_mode: opaque, stderr_mode: opaque}
   - id: script_file
-    selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_modifier, modifier: code}}, {kind: not, item: {kind: has_modifier, modifier: information}}]}
+    selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: *syntax}, {kind: not, item: {kind: has_modifier, modifier: code}}, {kind: not, item: {kind: has_modifier, modifier: information}}]}
     parameters:
       - {name: script, semantic: {kind: payload, language: opaque, source: script_file_ref, recursive: true}, binding: {kind: next_positional}, cardinality: required_one, structured_projection: {branches: [], fallback: {name: script_path, semantic: {kind: path, role: read, purpose: script_source}}}}
-      - {name: script_args, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}
+      - *script_args
     effects: [{kind: read_path, target: {kind: slot, name: script_path}}, {kind: execute_payload, target: {kind: slot, name: script}}]
     stream_contract: {stdin_mode: data_optional, stdout_mode: opaque, stderr_mode: opaque}
   - id: stdin_script
@@ -30,6 +36,7 @@ forms:
     effects: [{kind: execute_payload, target: {kind: implicit_input, source: interactive_session}}]
     stream_contract: {stdin_mode: payload_optional, stdout_mode: opaque, stderr_mode: opaque}
 modifiers:
+  - {id: syntax, matcher: {kind: any_flag, flags: [-c]}}
   - id: code
     matcher: {kind: any_flag, flags: ['-e']}
     parameters: [{name: code, semantic: {kind: payload, language: opaque, source: inline_string, recursive: true}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]

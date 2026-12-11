@@ -1,0 +1,12 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: redis-server}
+trust: {tier: tier_a, source: built_in}
+option_scope: leading_options
+opaque_on_unresolved: true
+forms:
+  - id: information
+    selector: {kind: all, items: [{kind: has_modifier, modifier: information}, {kind: no_positional_args}]}
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-v, --version, -h, --help]}}

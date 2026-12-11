@@ -3921,10 +3921,11 @@ fn normalize_effect_target(raw: RawEffectTarget) -> Result<EffectTarget, Normali
                 environment_fallbacks: environment_fallbacks
                     .into_iter()
                     .map(|source| {
-                        if source.suffix.contains('\0')
-                            || source.suffix.split('/').any(|part| {
-                                part.is_empty() || part == "." || part == ".."
-                            })
+                        if let Some(suffix) = &source.suffix
+                            && (suffix.contains('\0')
+                                || suffix.split('/').any(|part| {
+                                    part.is_empty() || part == "." || part == ".."
+                                }))
                         {
                             return Err(NormalizeError::InvalidConfiguredPath(
                                 "environment fallback suffix must be a fixed relative child path".into(),
