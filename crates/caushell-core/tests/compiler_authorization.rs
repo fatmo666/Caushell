@@ -76,6 +76,7 @@ fn native_compile_operands_keep_unknown_outputs_deletion_and_deny_separate() {
 fn ordinary_linking_checks_the_explicit_output_and_keeps_other_boundaries() {
     for command in [
         "gcc source.c -lm -o build/tool",
+        "gcc source.c -lm -o build/tool && ./build/tool",
         "g++ -g -Lvendor -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic source.cc -o build/tool",
     ] {
         let result = with_namespace().check(request(command, 1));

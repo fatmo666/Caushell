@@ -203,9 +203,8 @@ forms:
           name: input_paths
       # Library search can introduce implicit reads. GNU ld gives the
       # command-line output priority over OUTPUT in an input linker script.
-      - &library_search_input
-        kind: load_config
-        target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}
+      - kind: read_path
+        target: {kind: configured_path, sources: [], missing: unknown, purpose: generic_operand}
     extensions: {caushell.form/require_proven_option_ownership: true}
 
   - id: compile_to_explicit_output
@@ -295,7 +294,8 @@ modifiers:
     # retain the fallback when the output or native driver behavior is unproved.
     effects_when: {unless_forms: [link_to_explicit_output]}
     effects:
-      - *library_search_input
+      - kind: load_config
+        target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}
       - kind: write_path
         target: {kind: configured_path, sources: [], missing: unknown, purpose: generic_operand}
   # GCC 13.3 documented optimization modes are complete single-prefix words.

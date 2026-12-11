@@ -22,11 +22,14 @@ forms:
       items:
         - {"kind":"not","item":{"kind":"has_modifier","modifier":"verbose"}}
         - {"kind":"all","items":[{"kind":"not","item":{"kind":"has_modifier","modifier":"information"}},{"kind":"has_positional_at","index":0}]}
-    parameters:
-      - name: "directory_paths"
-        semantic: {"kind":"path","role":"write","purpose":"generic_operand"}
+    parameters: &directory_operands
+      - name: "directory_operands"
+        semantic: {kind: plain_value}
         binding: {"kind":"remaining_positionals"}
         cardinality: "required_many"
+        structured_projection:
+          branches: [{matcher: {kind: regex_capture, pattern: '^$', group: 0}}]
+          fallback: {name: directory_paths, semantic: {kind: path, role: write, purpose: generic_operand}}
     effects: [{"kind":"write_path","namespace_effect":"directory_create","target":{"kind":"slot","name":"directory_paths"}}]
     stream_contract: {"stdin_mode":"ignored","stdout_mode":"opaque","stderr_mode":"opaque","stdout_dependency":"independent","stderr_dependency":"inputs"}
     remaining_selector: {"kind":"no_positional_args"}
@@ -36,11 +39,7 @@ forms:
       items:
         - {"kind":"has_modifier","modifier":"verbose"}
         - {"kind":"all","items":[{"kind":"not","item":{"kind":"has_modifier","modifier":"information"}},{"kind":"has_positional_at","index":0}]}
-    parameters:
-      - name: "directory_paths"
-        semantic: {"kind":"path","role":"write","purpose":"generic_operand"}
-        binding: {"kind":"remaining_positionals"}
-        cardinality: "required_many"
+    parameters: *directory_operands
     effects: [{"kind":"write_path","namespace_effect":"directory_create","target":{"kind":"slot","name":"directory_paths"}}]
     stream_contract: {"stdin_mode":"ignored","stdout_mode":"data","stderr_mode":"opaque","stdout_dependency":"inputs","stderr_dependency":"inputs"}
     remaining_selector: {"kind":"no_positional_args"}
