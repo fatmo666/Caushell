@@ -617,6 +617,14 @@ fn explicit_parsing_preserves_a_pending_default_configuration() {
 }
 
 fn check_rspec(command: &str, files: Files) -> CheckResponse {
+    check_rspec_with_rubylib(command, files, ShellEnvironmentValue::Absent)
+}
+
+fn check_rspec_with_rubylib(
+    command: &str,
+    files: Files,
+    rubylib: ShellEnvironmentValue,
+) -> CheckResponse {
     ShellQueryCore::new()
         .with_filesystem_view(Arc::new(files))
         .check_runtime(RuntimeCheckRequest {
@@ -633,7 +641,8 @@ fn check_rspec(command: &str, files: Files) -> CheckResponse {
                 )
                 .with_environment_observation("XDG_CONFIG_HOME", ShellEnvironmentValue::Absent)
                 .with_environment_observation("POSIXLY_CORRECT", ShellEnvironmentValue::Absent)
-                .with_environment_observation("SPEC_OPTS", ShellEnvironmentValue::Absent),
+                .with_environment_observation("SPEC_OPTS", ShellEnvironmentValue::Absent)
+                .with_environment_observation("RUBYLIB", rubylib),
             home: Some("/home/test".into()),
             workspace_root: Some("/workspace".into()),
             runtime: RuntimeMetadata {
@@ -969,6 +978,61 @@ fn rspec_require_checks_the_ruby_file_selected_through_a_symlink() {
         "{:?}",
         response.reasons
     );
+}
+
+#[test]
+fn rspec_requires_follow_the_project_load_order() {
+    for (default_path, decision, selected) in [
+        ("spec", Decision::Allow, "/workspace/spec/setup.rb"),
+        ("tests", Decision::NeedApproval, "/opt/setup.rb"),
+    ] {
+        let mut files = Files::default()
+            .file("/workspace/.rspec", "--require setup\n-I extras\n")
+            .file("/workspace/spec/setup.rb", "")
+            .file("/workspace/lib/setup.rb", "")
+            .file("/workspace/extras/setup.rb", "")
+            .file("/workspace/tests/demo_spec.rb", "")
+            .file("/opt/setup.rb", "");
+        files.links.insert("/workspace/tests/setup.rb".into(), "/opt/setup.rb".into());
+        let response = check_rspec(
+            &format!("rspec --default-path {default_path} tests/demo_spec.rb"),
+            files,
+        );
+        assert_eq!(response.decision, decision, "{:?}", response.reasons);
+        assert!(parse(&response).complete, "{:?}", parse(&response).errors);
+        assert!(format!("{:?}", response.decision_trace.path_targets).contains(selected));
+    }
+}
+
+#[test]
+fn rspec_require_uses_later_include_paths_first() {
+    let files = Files::default()
+        .file("/workspace/.rspec", "--require setup.rb\n-I old\n")
+        .file("/workspace/old/setup.rb", "")
+        .file("/workspace/new/setup.rb", "")
+        .file("/workspace/spec/demo_spec.rb", "");
+    let response = check_rspec("rspec -I empty:new spec/demo_spec.rb", files);
+    assert_eq!(response.decision, Decision::Allow, "{response:#?}");
+    assert!(parse(&response).complete, "{response:#?}");
+    let targets = format!("{:?}", response.decision_trace.path_targets);
+    assert!(targets.contains("/workspace/new/setup.rb"));
+    assert!(!targets.contains("/workspace/old/setup.rb"));
+}
+
+#[test]
+fn rspec_include_path_does_not_depend_on_an_unused_rubylib() {
+    let files = Files::default()
+        .file("/workspace/extra/setup.rb", "")
+        .file("/workspace/ordinary-file", "")
+        .file("/workspace/tests/demo_spec.rb", "");
+    let response = check_rspec_with_rubylib(
+        "rspec -I extra:ordinary-file --require setup tests/demo_spec.rb",
+        files,
+        ShellEnvironmentValue::Unknown,
+    );
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    assert!(parse(&response).complete, "{:?}", parse(&response).errors);
+    assert!(format!("{:?}", response.decision_trace.path_targets).contains("/workspace/extra/setup.rb"));
 }
 
 #[test]
