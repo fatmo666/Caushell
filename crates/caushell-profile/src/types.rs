@@ -2604,6 +2604,7 @@ pub enum NativeConfigurationSyntax {
     Bundler,
     Rake,
     Maven,
+    Cargo,
     Go,
     Npx,
     Yarn,

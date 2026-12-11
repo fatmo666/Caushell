@@ -675,8 +675,14 @@ pub(crate) fn collect_invocation_mutation_targets(
                 }
             }
             EffectTarget::ToolConventionPath(target) => {
+                let spelling = (effect.path_access == Some(caushell_profile::PathAccessKind::ContentOpen))
+                    .then(|| if target.path.starts_with('/') {
+                        target.path.clone()
+                    } else {
+                        format!("{cwd}/{}", target.path)
+                    });
                 targets.push(MutationTargetCandidate {
-                    spelling: None,
+                    spelling,
                     effect_index,
                     metadata_mutation: metadata_mutation.clone(),
                     implicit_incidental_cache: false,

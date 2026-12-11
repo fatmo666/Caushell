@@ -139,6 +139,7 @@ pub(crate) fn static_file_content_before_scoped_command(
     )],
     cwds: &[caushell_runner::EffectiveCwd],
     initial: Option<StaticFileContent>,
+    include_descendants: bool,
 ) -> StaticFileContent {
     if before_command_index > MAX_STATIC_FILE_EVENTS {
         return StaticFileContent::Unknown;
@@ -167,6 +168,7 @@ pub(crate) fn static_file_content_before_scoped_command(
             cwd,
             request.home.as_deref(),
             required_success,
+            include_descendants,
             &mut state,
         );
     }
@@ -214,6 +216,7 @@ fn historical_static_file_content(
                 cwd,
                 request.home.as_deref(),
                 false,
+                false,
                 &mut state,
             );
         }
@@ -232,6 +235,7 @@ fn update_static_file_content(
     cwd: Option<&str>,
     home: Option<&str>,
     required_success: bool,
+    include_descendants: bool,
     state: &mut StaticFileContent,
 ) {
     use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
@@ -283,6 +287,7 @@ fn update_static_file_content(
                             || path
                                 .strip_prefix(target)
                                 .is_some_and(|suffix| suffix.starts_with('/'))
+                            || include_descendants && Path::new(target).starts_with(path)
                     })
                 })
         })
@@ -315,6 +320,12 @@ fn update_static_file_content(
                     .as_ref()
                     .is_some_and(|t| !std::path::Path::new(&t.text).is_absolute()))
         {
+            *state = StaticFileContent::Unknown;
+            return;
+        }
+        if target.as_deref().is_some_and(|target| {
+            include_descendants && paths.iter().any(|path| Path::new(target).starts_with(path))
+        }) {
             *state = StaticFileContent::Unknown;
             return;
         }

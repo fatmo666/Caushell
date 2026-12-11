@@ -865,6 +865,7 @@ pub(super) fn refresh(
                     observations,
                     cwds,
                     content,
+                    false,
                 ));
             }
             source_visible_file_content(
@@ -878,6 +879,7 @@ pub(super) fn refresh(
                 &cwds,
                 &[],
                 content,
+                false,
             )
         }),
         paths: vec![],

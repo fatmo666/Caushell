@@ -4,6 +4,7 @@ use caushell_types::{
 use sha2::{Digest, Sha256};
 
 pub const MAX_FILE_CONTENT_BYTES: usize = 65_536;
+pub const MAX_SOURCE_FILE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileContentRead {
@@ -19,7 +20,7 @@ impl FileContentRead {
         identity: Option<FileContentIdentity>,
         bytes: Vec<u8>,
     ) -> Self {
-        if limit > MAX_FILE_CONTENT_BYTES || bytes.len() > limit {
+        if limit > MAX_SOURCE_FILE_BYTES || bytes.len() > limit {
             return Self::failed(
                 source,
                 path,
@@ -73,7 +74,7 @@ impl FileContentRead {
             && observation.source != FileContentSource::Unavailable
             && observation.path == path
             && observation.byte_limit == limit
-            && limit <= MAX_FILE_CONTENT_BYTES
+            && limit <= MAX_SOURCE_FILE_BYTES
             && bytes.len() <= limit
             && observation.bytes_observed == bytes.len()
             && observation.sha256.as_deref() == Some(content_sha256(bytes).as_str()))

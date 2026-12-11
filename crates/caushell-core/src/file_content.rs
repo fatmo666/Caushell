@@ -1,4 +1,4 @@
-use caushell_runner::{FileContentRead, MAX_FILE_CONTENT_BYTES};
+use caushell_runner::{FileContentRead, MAX_SOURCE_FILE_BYTES};
 use caushell_types::{FileContentIdentity, FileContentSource, FileContentStatus};
 
 pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
@@ -11,7 +11,7 @@ pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
             detail,
         )
     };
-    if limit > MAX_FILE_CONTENT_BYTES || path.len() > 16_384 {
+    if limit > MAX_SOURCE_FILE_BYTES || path.len() > 16_384 {
         return failed(
             FileContentStatus::TooLarge,
             "content observation budget exceeded".into(),

@@ -169,6 +169,38 @@ fn literal_loop_preserves_native_arguments_through_redirects() {
 }
 
 #[test]
+fn cargo_fmt_checks_the_paths_of_rustfmt_sources() {
+    let files = || {
+        Files::default()
+            .file("/workspace/Cargo.toml", "[package]\nname = 'example'\nversion = '0.1.0'\n")
+            .file("/workspace/src/lib.rs", "mod implementation;\n")
+            .file("/workspace/src/implementation.rs", "fn example() {}\n")
+    };
+
+    for command in ["cargo fmt", "cargo fmt --"] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    }
+
+    let mut linked = files().file("/outside/implementation.rs", "fn example() {}\n");
+    linked.links.insert(
+        "/workspace/src/implementation.rs".into(),
+        "/outside/implementation.rs".into(),
+    );
+    for response in [
+        check("cargo fmt", linked),
+        check("cargo fmt", files()
+            .file("/workspace/src/lib.rs", "#[path = \"../../outside/implementation.rs\"] mod implementation;\n")
+            .file("/outside/implementation.rs", "fn example() {}\n")),
+    ] {
+        assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+        assert!(response.decision_trace.decision_proposals.iter()
+            .any(|p| p.rule_id == RuleId::OutsideWorkspaceMutation), "{:?}", response.reasons);
+    }
+}
+
+
+#[test]
 fn repeated_options_and_configuration_files_preserve_order() {
     for (arguments, decision) in [
         ("-K insecure.rc --no-insecure", Decision::Allow),
