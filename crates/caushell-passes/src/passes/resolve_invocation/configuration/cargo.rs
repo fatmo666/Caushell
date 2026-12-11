@@ -16,23 +16,23 @@ use toml::{Table, Value};
 
 use super::{ConfigurationFiles, existing_path};
 use crate::path::{normalize_shell_path, shell_pattern_matches_path};
+use crate::support::PathMutationFilter;
 
 pub(super) fn resolve(
     cwd: Option<&str>,
     environment: &ExecutionEnvironment<'_>,
     files: &mut ConfigurationFiles<'_>,
-    directory_unchanged: &dyn Fn(&[&str]) -> bool,
+    directory_unchanged: &dyn Fn(&[&str], &PathMutationFilter<'_>) -> bool,
     ctx: &mut RunnerContext,
     bound: &mut BoundInvocation,
 ) {
-    for name in ["RUSTFMT", "CARGO", "CARGO_ALIAS_FMT"] {
-        if environment.scalar(name) != Ok(None) {
-            mark_configuration_pending(
-                bound,
-                format!("cargo fmt launcher {name} is set or unresolved"),
-            );
-            return;
-        }
+    if !matches!(environment.scalar("RUSTFMT"), Ok(None | Some("rustfmt"))) {
+        mark_configuration_pending(bound, "cargo fmt uses a custom or unresolved formatter");
+        return;
+    }
+    if environment.scalar("CARGO_ALIAS_FMT") != Ok(None) {
+        mark_configuration_pending(bound, "cargo fmt uses a configured or unresolved alias");
+        return;
     }
     if let Err(detail) = default_cargo_alias(cwd, environment, files) {
         mark_configuration_pending(bound, detail);
@@ -109,7 +109,10 @@ fn default_cargo_alias(
             {
                 return Err("cargo fmt dispatches through a configured alias");
             }
-            if config.contains_key("include") {
+            if config
+                .get("include")
+                .is_some_and(|include| !include.as_array().is_some_and(Vec::is_empty))
+            {
                 return Err(CONFIG);
             }
             break;
@@ -180,7 +183,7 @@ fn check_rustfmt_output_mode(
 
 struct FormatterSources<'a, 'files, 'env> {
     files: &'a mut ConfigurationFiles<'files>,
-    directory_unchanged: &'a dyn Fn(&[&str]) -> bool,
+    directory_unchanged: &'a dyn Fn(&[&str], &PathMutationFilter<'_>) -> bool,
     ctx: &'a mut RunnerContext,
     environment: &'a ExecutionEnvironment<'env>,
     plain_config_dirs: BTreeSet<PathBuf>,
@@ -267,8 +270,14 @@ impl FormatterSources<'_, '_, '_> {
         for component in pattern.split('/').filter(|part| !part.is_empty()) {
             if component.contains(['*', '?', '[']) {
                 let mut next = Vec::new();
+                let selects_member = |path: &Path, _| {
+                    path.components()
+                        .next()
+                        .and_then(|entry| entry.as_os_str().to_str())
+                        .is_some_and(|name| shell_pattern_matches_path(component, name))
+                };
                 for directory in &matches {
-                    for entry in self.entries(directory)? {
+                    for entry in self.entries(directory, &selects_member)? {
                         if matches!(
                             entry.kind,
                             DirectoryEntryKind::Directory | DirectoryEntryKind::Symlink
@@ -288,9 +297,13 @@ impl FormatterSources<'_, '_, '_> {
         Ok(matches)
     }
 
-    fn entries(&mut self, path: &Path) -> DiscoveryResult<Vec<DirectoryEntry>> {
+    fn entries(
+        &mut self,
+        path: &Path,
+        selects_entry: &PathMutationFilter<'_>,
+    ) -> DiscoveryResult<Vec<DirectoryEntry>> {
         let path = path_text(path)?;
-        if !(self.directory_unchanged)(&[path]) {
+        if !(self.directory_unchanged)(&[path], selects_entry) {
             return Err(DIRECTORY_UNRESOLVED);
         }
         let Some(directory) =
@@ -301,7 +314,7 @@ impl FormatterSources<'_, '_, '_> {
         if self.files.view.entry(&directory) != FilesystemEntry::Directory {
             return Ok(Vec::new());
         }
-        if directory != path && !(self.directory_unchanged)(&[&directory]) {
+        if directory != path && !(self.directory_unchanged)(&[&directory], selects_entry) {
             return Err(DIRECTORY_UNRESOLVED);
         }
         let entries = self.ctx.read_directory(&directory, 0);
@@ -368,7 +381,7 @@ impl FormatterSources<'_, '_, '_> {
                 self.target(directory.join("src/main.rs"))?;
             }
             let subdir = directory.join(subdir);
-            for entry in self.entries(&subdir)? {
+            for entry in self.entries(&subdir, &selects_auto_target)? {
                 if entry.name.starts_with('.') {
                     continue;
                 }
@@ -523,6 +536,20 @@ impl FormatterSources<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+fn selects_auto_target(entry: &Path, effect: Option<PathNamespaceEffect>) -> bool {
+    let mut parts = entry.iter();
+    let Some(first) = parts.next().and_then(|part| part.to_str()) else {
+        return false;
+    };
+    if first.starts_with('.') {
+        return false;
+    }
+    match parts.next() {
+        None => first.ends_with(".rs") || effect != Some(PathNamespaceEffect::RegularFileWrite),
+        Some(file) => file == "main.rs" && parts.next().is_none(),
     }
 }
 

@@ -288,7 +288,7 @@ fn resolve_project_configuration(
                 &cwds,
                 &context.source_scopes,
                 Some(StaticFileContent::Unobserved),
-                false,
+                None,
             )
         }
     };
@@ -307,10 +307,31 @@ fn resolve_project_configuration(
     };
     match syntax {
         NativeConfigurationSyntax::Cargo => {
-            let directory_unchanged = |paths: &[&str]| {
+            let directory_unchanged = |paths: &[&str], selects_entry: &crate::support::PathMutationFilter<'_>| {
+                let affects_entry = |target: &Path, effect| {
+                    let matches = |candidate: &Path| {
+                        paths.iter().any(|root| {
+                            Path::new(root).starts_with(candidate)
+                                || candidate.strip_prefix(root).is_ok_and(|entry| selects_entry(entry, effect))
+                        })
+                    };
+                    if matches(target) {
+                        return true;
+                    }
+                    let Some(spelling) = target.to_str() else {
+                        return false;
+                    };
+                    let (resolution, _) = NamespaceResolver::new(view.clone())
+                        .resolve(spelling, PathTargetAccess::Follow);
+                    match resolution {
+                        SemanticResolution::Resolved { value } => value.concrete_path()
+                            .is_some_and(|path| matches(Path::new(path))),
+                        _ => paths.iter().any(|root| target.starts_with(root)),
+                    }
+                };
                 matches!(source_visible_file_content(
                     registry, session, request, parsed, index, paths, &observations, &cwds,
-                    &context.source_scopes, Some(StaticFileContent::Unobserved), true,
+                    &context.source_scopes, Some(StaticFileContent::Unobserved), Some(&affects_entry),
                 ), StaticFileContent::Unobserved)
             };
             cargo::resolve(cwd, &environment, &mut files, &directory_unchanged, ctx, &mut resolved.bound);

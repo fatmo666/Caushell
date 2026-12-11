@@ -748,6 +748,6 @@ pub(super) fn known_content(
         &observations,
         &cwds,
         entry_content,
-        false,
+        None,
     )
 }

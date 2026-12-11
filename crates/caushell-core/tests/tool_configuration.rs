@@ -177,10 +177,13 @@ fn cargo_fmt_checks_the_paths_of_rustfmt_sources() {
             .file("/workspace/src/implementation.rs", "fn example() {}\n")
     };
 
-    for command in ["cargo fmt", "cargo fmt --"] {
+    for command in ["cargo fmt", "cargo fmt --", "CARGO=/unused-cargo cargo fmt", "RUSTFMT=rustfmt cargo fmt"] {
         let response = check(command, files());
         assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
     }
+
+    let empty_include = files().file("/workspace/.cargo/config.toml", "include = []\n");
+    assert_eq!(check("cargo fmt", empty_include).decision, Decision::Allow);
 
     let mut linked = files().file("/outside/implementation.rs", "fn example() {}\n");
     linked.links.insert(

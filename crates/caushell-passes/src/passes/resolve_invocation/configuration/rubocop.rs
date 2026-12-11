@@ -88,7 +88,7 @@ pub(super) fn resolve(
                         &cwds,
                         &context.source_scopes,
                         Some(StaticFileContent::Unobserved),
-                        false,
+                        None,
                     )
                 };
                 let parsed = match content {
@@ -156,7 +156,7 @@ fn resolve_options(
             source_visible_file_content(
                 registry, session, request, parsed, index, &[path],
                 &observations, &cwds, &context.source_scopes, Some(StaticFileContent::Unobserved),
-                false,
+                None,
             )
         };
         let mut words = match content {

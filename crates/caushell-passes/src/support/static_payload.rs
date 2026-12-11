@@ -10,7 +10,7 @@ use caushell_query::{
 };
 use caushell_runner::FilesystemView;
 use caushell_types::{
-    CheckRequest, CommandSequenceNo, PathTargetAccess, ProvenanceProduceKind, SemanticResolution,
+    CheckRequest, CommandSequenceNo, PathNamespaceEffect, PathTargetAccess, ProvenanceProduceKind, SemanticResolution,
     SessionId,
 };
 
@@ -81,6 +81,8 @@ mod observed_record_tests {
 }
 const MAX_STATIC_FILE_EVENTS: usize = 256;
 
+pub(crate) type PathMutationFilter<'a> = dyn Fn(&Path, Option<PathNamespaceEffect>) -> bool + 'a;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StaticFileContent {
     Unobserved,
@@ -139,7 +141,7 @@ pub(crate) fn static_file_content_before_scoped_command(
     )],
     cwds: &[caushell_runner::EffectiveCwd],
     initial: Option<StaticFileContent>,
-    include_descendants: bool,
+    directory_entry_mutation: Option<&PathMutationFilter<'_>>,
 ) -> StaticFileContent {
     if before_command_index > MAX_STATIC_FILE_EVENTS {
         return StaticFileContent::Unknown;
@@ -168,7 +170,7 @@ pub(crate) fn static_file_content_before_scoped_command(
             cwd,
             request.home.as_deref(),
             required_success,
-            include_descendants,
+            directory_entry_mutation,
             &mut state,
         );
     }
@@ -216,7 +218,7 @@ fn historical_static_file_content(
                 cwd,
                 request.home.as_deref(),
                 false,
-                false,
+                None,
                 &mut state,
             );
         }
@@ -235,7 +237,7 @@ fn update_static_file_content(
     cwd: Option<&str>,
     home: Option<&str>,
     required_success: bool,
-    include_descendants: bool,
+    directory_entry_mutation: Option<&PathMutationFilter<'_>>,
     state: &mut StaticFileContent,
 ) {
     use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
@@ -287,7 +289,11 @@ fn update_static_file_content(
                             || path
                                 .strip_prefix(target)
                                 .is_some_and(|suffix| suffix.starts_with('/'))
-                            || include_descendants && Path::new(target).starts_with(path)
+                    }) || directory_entry_mutation.is_some_and(|affects_entry| {
+                        let effect = bound
+                            .and_then(|invocation| invocation.effects.get(t.effect_index))
+                            .and_then(|effect| effect.namespace_effect);
+                        affects_entry(Path::new(target), effect)
                     })
                 })
         })
@@ -324,7 +330,9 @@ fn update_static_file_content(
             return;
         }
         if target.as_deref().is_some_and(|target| {
-            include_descendants && paths.iter().any(|path| Path::new(target).starts_with(path))
+            directory_entry_mutation.is_some_and(|affects_entry| {
+                affects_entry(Path::new(target), Some(PathNamespaceEffect::RegularFileWrite))
+            })
         }) {
             *state = StaticFileContent::Unknown;
             return;

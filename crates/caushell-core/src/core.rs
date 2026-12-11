@@ -2706,7 +2706,7 @@ mod tests {
     fn core_requires_approval_for_unknown_cargo_formatting_scope() {
         let mut core = ShellQueryCore::new();
         let mut request = sample_request("sess-cargo-fmt-1", 1, "cargo fmt");
-        for name in ["CARGO", "RUSTFMT", "CARGO_ALIAS_FMT", "CARGO_HOME", "HOME"] {
+        for name in ["RUSTFMT", "CARGO_ALIAS_FMT", "CARGO_HOME", "HOME"] {
             request.shell_state_before = request.shell_state_before
                 .with_environment_observation(name, caushell_types::ShellEnvironmentValue::Absent);
         }
