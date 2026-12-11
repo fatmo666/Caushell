@@ -1241,7 +1241,7 @@ subcommands:
       forms:
         - id: hash_stdin
           selector: {kind: all, items: [{kind: has_modifier, modifier: stdin}, {kind: no_positional_args}]}
-          stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: data}
+          stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: data, stdout_dependency: inputs}
       modifiers:
         - {id: stdin, matcher: {kind: any_flag, flags: [--stdin]}}
         - {id: no_filters, matcher: {kind: any_flag, flags: [--no-filters]}}
