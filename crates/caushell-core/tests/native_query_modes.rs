@@ -87,6 +87,43 @@ fn ordinary_metadata_and_format_queries_use_their_native_forms() {
 }
 
 #[test]
+fn stash_binds_paths_and_messages_without_hiding_worktree_writes() {
+    for (command, form) in [
+        ("git stash push src/example.rs", "push_stash"),
+        ("git stash push -m checkpoint -- src/example.rs", "push_stash"),
+        ("git stash push src/example.rs -m checkpoint", "push_stash"),
+        ("git stash -- src/example.rs", "push_stash_default"),
+        ("git stash save checkpoint before lint", "save_stash"),
+    ] {
+        let result = check(command);
+        assert!(
+            result.decision_trace.execution_semantics.iter().any(|semantics| {
+                semantics.normalized_command_name == "git" && semantics.form_id == form
+            }),
+            "{command}: {:?}",
+            result.reasons
+        );
+        assert!(
+            !result.reasons.iter().any(|reason| reason.contains("not fully modeled")),
+            "{command}: {:?}",
+            result.reasons
+        );
+        assert!(
+            result.decision_trace.path_targets.iter().any(|target| {
+                target.operation == PathTargetOperation::Write
+                    && target.slot_name == "repository_worktree"
+            }),
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+    assert_ne!(
+        check("git stash push src/example.rs --all").decision,
+        Decision::Allow
+    );
+}
+
+#[test]
 fn script_information_does_not_create_a_terminal_or_log_write() {
     for command in [
         "script --help",

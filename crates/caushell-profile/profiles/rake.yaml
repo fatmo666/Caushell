@@ -122,6 +122,10 @@ modifiers:
   ends_option_scope: true
 - id: task_display
   matcher: {kind: any_flag, flags: [-q, --quiet, -s, --silent, -v, --verbose]}
+- id: list_tasks
+  matcher: {kind: any_flag, flags: [-T, --tasks]}
+  parameters:
+  - {name: task_pattern, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: optional_next_arg}, cardinality: optional_many}
 - id: trace
   matcher: {kind: any_flag, flags: [-t, --trace]}
   parameters:

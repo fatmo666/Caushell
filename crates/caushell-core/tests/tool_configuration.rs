@@ -417,6 +417,13 @@ fn native_project_tools_use_known_content_from_a_preceding_command() {
             "task :demo do; end",
             "RAKEOPT=--trace rake demo",
         ),
+        (
+            "rake-task-list",
+            "rakefile",
+            "# old",
+            "task :demo do; end",
+            "RAKEOPT=--trace rake -T '^demo'",
+        ),
     ] {
         let cwd = root.join(directory);
         let config_path = cwd.join(config);

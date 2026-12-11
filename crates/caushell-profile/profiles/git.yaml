@@ -2939,7 +2939,7 @@ subcommands:
               binding:
                 kind: remaining_positionals_after_dash_dash
               cardinality: optional_many
-          effects:
+          effects: &stash_push_effects
             - kind: write_path
               target:
                 kind: tool_convention_path
@@ -3002,8 +3002,7 @@ subcommands:
           default_behavior: reject_unknown
           extensions: {}
         - name: push
-          aliases:
-            - save
+          option_scope: permuted_options
           forms:
             - id: push_stash
               selector:
@@ -3016,21 +3015,9 @@ subcommands:
                     role: target
                     purpose: generic_operand
                   binding:
-                    kind: remaining_positionals_after_dash_dash
+                    kind: remaining_positionals
                   cardinality: optional_many
-              effects:
-                - kind: write_path
-                  target:
-                    kind: tool_convention_path
-                    path: .git
-                    convention: git.repository_metadata
-                    purpose: generic_operand
-                - kind: write_path
-                  target:
-                    kind: mutation_scope
-                    scope_kind: repository_worktree
-                    path_set: tracked
-                - {kind: read_path, target: {kind: tool_convention_path, path: .git/index, convention: git.index, purpose: generic_operand}}
+              effects: *stash_push_effects
           modifiers:
             - id: message
               matcher:
@@ -3051,6 +3038,15 @@ subcommands:
           extensions:
             caushell.profile/known_limitations:
               - git stash push with --include-untracked or --all can also remove untracked or ignored files; this profile records the tracked-worktree restore surface and repository metadata update.
+        - name: save
+          option_scope: permuted_options
+          forms:
+            - id: save_stash
+              parameters:
+                - {name: message, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+              effects: *stash_push_effects
+          children: []
+          default_behavior: reject_unknown
         - name: apply
           aliases: []
           forms:
