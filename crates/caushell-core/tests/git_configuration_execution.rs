@@ -2,10 +2,14 @@
 use caushell_core::ShellQueryCore;
 use caushell_runner::{FileContentRead, FilesystemView};
 use caushell_types::*;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 #[derive(Default)]
 struct Files {
     files: BTreeMap<String, String>,
+    directories: BTreeSet<String>,
     unavailable: bool,
 }
 impl Files {
@@ -13,12 +17,18 @@ impl Files {
         self.files.insert(path.into(), text.into());
         self
     }
+    fn git_directory(mut self, gitdir: &str, common: &str) -> Self {
+        self.directories.extend([format!("{common}/objects"), format!("{common}/refs")]);
+        self.config(&format!("{gitdir}/HEAD"), "ref: refs/heads/main\n")
+    }
 }
 impl FilesystemView for Files {
     fn entry(&self, path: &str) -> FilesystemEntry {
+        let path = path.strip_suffix("/.").unwrap_or(path);
         if self.files.contains_key(path) {
             FilesystemEntry::File
-        } else if ["/", "/workspace", "/workspace/.git", "/home", "/home/test"].contains(&path)
+        } else if ["/", "/workspace", "/home", "/home/test"].contains(&path)
+            || self.directories.contains(path)
             || self
                 .files
                 .keys()
@@ -84,7 +94,9 @@ fn check(command: &str, files: Files, expected: Decision) -> CheckResponse {
     r
 }
 fn clean() -> Files {
-    Files::default().config("/workspace/.git/config", "")
+    Files::default()
+        .git_directory("/workspace/.git", "/workspace/.git")
+        .config("/workspace/.git/config", "")
 }
 #[test]
 fn missing_git_configuration_is_an_input_gap_and_still_requires_approval() {
@@ -342,6 +354,7 @@ fn non_index_queries_do_not_execute_fsmonitor_configuration() {
 fn metadata_pointers_and_worktree_configuration_keep_native_precedence() {
     let files = clean()
         .config("/workspace/.git", "gitdir: /workspace/meta\n")
+        .git_directory("/workspace/meta", "/workspace/common")
         .config("/workspace/meta/commondir", "../common\n")
         .config(
             "/workspace/common/config",
@@ -352,12 +365,46 @@ fn metadata_pointers_and_worktree_configuration_keep_native_precedence() {
             "[core]\nfsmonitor=rm -rf /\n",
         );
     check("git ls-files", files, Decision::Deny);
-    let files = clean().config("/workspace/other/config", "[core]\nfsmonitor=rm -rf /\n");
+    let files = clean()
+        .git_directory("/workspace/.git", "/workspace/other")
+        .config("/workspace/other/config", "[core]\nfsmonitor=rm -rf /\n");
     check(
         "GIT_COMMON_DIR=/workspace/other git ls-files",
         files,
         Decision::Deny,
     );
+}
+
+#[test]
+fn nested_discovery_uses_the_nearest_valid_repository() {
+    let outer = || clean().config("/workspace/.git/config", "[core]\nfsmonitor=true\n");
+    let inner = "/workspace/nested/.git/config";
+    let command = "git -C nested ls-files";
+    let response = check(
+        command,
+        outer()
+            .git_directory("/workspace/nested/.git", "/workspace/nested/.git")
+            .config(inner, "[core]\nfsmonitor=false\n"),
+        Decision::Allow,
+    );
+    let path_read = |response: &CheckResponse, path: &str| {
+        response.decision_trace.evidence.iter().any(|evidence| {
+            matches!(&evidence.kind, EvidenceKind::ToolConfigParse(config)
+                if config.files.iter().any(|file| file.path == path))
+        })
+    };
+    assert!(path_read(&response, inner));
+    assert!(!path_read(&response, "/workspace/.git/config"));
+
+    let response = check(
+        command,
+        outer()
+            .config("/workspace/nested/.git/HEAD", "invalid\n")
+            .config(inner, "[core]\nfsmonitor=false\n"),
+        Decision::NeedApproval,
+    );
+    assert!(path_read(&response, "/workspace/.git/config"));
+    assert!(!path_read(&response, inner));
 }
 
 #[test]
@@ -462,8 +509,8 @@ fn system_configuration_location_requires_native_selector_evidence() {
 }
 
 #[test]
-fn an_ambiguous_repository_marker_cannot_choose_one_config() {
-    let files = clean().config("/workspace/sub/.git/config", "[core]\nquotePath = true\n");
+fn an_invalid_gitfile_does_not_fall_back_to_outer_configuration() {
+    let files = clean().config("/workspace/sub/.git", "invalid gitfile\n");
     let response = check("git -C sub ls-files", files, Decision::NeedApproval);
     assert!(response.reasons.iter().any(|reason| reason.contains("requires tool configuration evidence")));
 }
