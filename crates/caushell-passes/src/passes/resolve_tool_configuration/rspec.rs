@@ -115,8 +115,8 @@ pub(super) fn expand(
     options.merge(cli);
     match environment.scalar("SPEC_OPTS") {
         Ok(Some(text)) if !text.is_empty() => {
-            let parsed = ruby_shell_words(text)
-                .and_then(|words| parse_words(&parse, command, words));
+            let parsed =
+                ruby_shell_words(text).and_then(|words| parse_words(&parse, command, words));
             match parsed {
                 Ok(mut parsed) => {
                     parsed.positionals = std::mem::take(&mut options.positionals);
@@ -128,20 +128,48 @@ pub(super) fn expand(
         Err(_) => expansion.error("RSpec SPEC_OPTS is unknown"),
         Ok(_) => {}
     }
+    let default_path = options
+        .value(&["--default-path"])
+        .unwrap_or("spec")
+        .to_owned();
     if options.positionals.is_empty()
-        && !options.flags.iter().any(|option| {
-            matches!(option.name.as_str(), "-h" | "--help" | "-v" | "--version")
-        })
+        && !options
+            .flags
+            .iter()
+            .any(|option| matches!(option.name.as_str(), "-h" | "--help" | "-v" | "--version"))
     {
-        let path = options.value(&["--default-path"]).unwrap_or("spec").to_owned();
-        options.positionals.push((path, span.clone()));
+        options
+            .positionals
+            .push((default_path.clone(), span.clone()));
     }
 
+    let load_paths = options
+        .flags
+        .iter()
+        .any(|option| {
+            matches!(option.name.as_str(), "-r" | "--require")
+                && option.value.as_deref().is_some_and(bare_require)
+        })
+        .then(|| {
+            rspec_load_paths(
+                expansion,
+                &options,
+                &default_path,
+                environment.scalar("RUBYLIB").ok(),
+            )
+        })
+        .flatten();
     for mut option in options.flags {
         if matches!(option.name.as_str(), "-r" | "--require")
             && let Some(path) = option.value.as_mut()
         {
-            resolve_require(expansion, path);
+            if let Some(resolved) =
+                require_path(expansion, path, load_paths.as_deref())
+            {
+                *path = resolved;
+            } else {
+                expansion.error("RSpec require target is unresolved");
+            }
         }
         expansion.push(&option.name, &option.span);
         if let Some(value) = option.value {
@@ -299,39 +327,151 @@ impl Options {
     }
 }
 
-fn resolve_require(expansion: &mut Expansion<'_>, spelling: &mut String) {
-    let explicit =
-        spelling.starts_with('/') || spelling.starts_with("./") || spelling.starts_with("../");
-    if spelling.ends_with(".rb") && explicit {
-        return;
+fn bare_require(spelling: &str) -> bool {
+    !spelling.starts_with(['/', '~']) && !spelling.starts_with("./") && !spelling.starts_with("../")
+}
+
+fn rspec_load_paths(
+    expansion: &Expansion<'_>,
+    options: &Options,
+    default_path: &str,
+    rubylib: Option<Option<&str>>,
+) -> Option<Vec<String>> {
+    let cwd = expansion.cwd?;
+    let mut namespace = NamespaceResolver::new(expansion.view.clone());
+    let mut project_dirs = Vec::new();
+    for directory in ["lib", default_path] {
+        if observed_entry(expansion, &mut namespace, &in_directory(cwd, directory))?
+            == FilesystemEntry::Directory
+        {
+            project_dirs.push(directory);
+        }
     }
-    if !explicit || Path::new(spelling).extension().is_some() {
-        expansion.error("RSpec require target is unresolved");
-        return;
+
+    // RSpec prepends -I entries, then lib and the effective default path.
+    let mut paths: Vec<String> = options
+        .flags
+        .iter()
+        .filter(|option| option.name == "-I")
+        .filter_map(|option| option.value.as_deref())
+        .flat_map(|value| value.split(':'))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    paths.reverse();
+    paths.extend(
+        rubylib
+            .flatten()
+            .into_iter()
+            .flat_map(|value| value.split(':'))
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned),
+    );
+    if project_dirs.is_empty() {
+        return Some(paths);
     }
-    let candidate = format!("{spelling}.rb");
-    let absolute = if candidate.starts_with('/') {
-        candidate.clone()
-    } else if let Some(cwd) = expansion.cwd {
-        format!("{cwd}/{candidate}")
+
+    // Existing entries keep their position when RSpec adds project directories.
+    rubylib?;
+    let mut root = ".";
+    for directory in Path::new(cwd).ancestors() {
+        let directory = directory.to_str()?;
+        let marker = in_directory(directory, "spec");
+        if observed_entry(expansion, &mut namespace, &marker)? != FilesystemEntry::Missing {
+            root = directory;
+            break;
+        }
+    }
+    for directory in project_dirs {
+        let path = in_directory(root, directory.trim_start_matches('/'));
+        if !paths.contains(&path) {
+            paths.insert(0, path);
+        }
+    }
+    Some(paths)
+}
+
+fn require_path(
+    expansion: &Expansion<'_>,
+    spelling: &str,
+    load_paths: Option<&[String]>,
+) -> Option<String> {
+    if spelling.is_empty() || spelling.starts_with('~') {
+        return None;
+    }
+    let bare = bare_require(spelling);
+    let filename = if spelling.ends_with(".rb") {
+        if !bare {
+            return Some(spelling.to_owned());
+        }
+        spelling.to_owned()
+    } else if Path::new(spelling).extension().is_none() {
+        format!("{spelling}.rb")
     } else {
-        expansion.error("RSpec require working directory is not known");
-        return;
+        return None;
     };
     let mut namespace = NamespaceResolver::new(expansion.view.clone());
-    let (resolution, observations) = namespace.resolve(&absolute, PathTargetAccess::Follow);
-    if let SemanticResolution::Resolved { value } = resolution
-        && let Some(path) = value.concrete_path()
-        && !super::touches(expansion.namespace_writes, path)
-        && !super::touches(expansion.namespace_writes, &normalize_shell_path(&absolute))
-        && observations.iter().any(|observation| {
-            observation.path == path && observation.entry == FilesystemEntry::File
-        })
-    {
-        *spelling = candidate;
-    } else {
-        expansion.error("RSpec require target is unresolved");
+    if !bare {
+        let path = if filename.starts_with('/') {
+            filename
+        } else {
+            in_directory(expansion.cwd?, &filename)
+        };
+        return (observed_entry(expansion, &mut namespace, &path)? == FilesystemEntry::File)
+            .then_some(path);
     }
+
+    for directory in load_paths? {
+        if directory.starts_with('~') {
+            return None;
+        }
+        let directory = normalize_shell_path(&in_directory(expansion.cwd?, directory));
+        if observed_entry(expansion, &mut namespace, &directory)? != FilesystemEntry::Directory {
+            continue;
+        }
+        let path = normalize_shell_path(&in_directory(&directory, &filename));
+        if observed_entry(expansion, &mut namespace, &path)? == FilesystemEntry::File {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn in_directory(directory: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", directory.trim_end_matches('/'))
+    }
+}
+
+fn observed_entry(
+    expansion: &Expansion<'_>,
+    namespace: &mut NamespaceResolver,
+    spelling: &str,
+) -> Option<FilesystemEntry> {
+    let (resolution, observations) = namespace.resolve(spelling, PathTargetAccess::Follow);
+    let SemanticResolution::Resolved { value } = resolution else {
+        return None;
+    };
+    let path = value.concrete_path()?;
+    if expansion.namespace_writes.iter().any(|write| {
+        write.as_ref().is_none_or(|write| {
+            caushell_query::path_is_within_root(path, write)
+                || observations
+                    .iter()
+                    .any(|entry| caushell_query::path_is_within_root(&entry.path, write))
+        })
+    }) {
+        return None;
+    }
+    if path == "/" {
+        return Some(FilesystemEntry::Directory);
+    }
+    observations
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .map(|entry| entry.entry)
 }
 
 fn config_words(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
