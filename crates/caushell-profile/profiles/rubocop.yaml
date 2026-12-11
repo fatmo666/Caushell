@@ -34,7 +34,7 @@ modifiers:
   - {id: autocorrect, matcher: {kind: any_flag, flags: [-a, -A, -x, --autocorrect, --autocorrect-all, --auto-correct, --auto-correct-all, --safe-auto-correct, --fix-layout]}}
   - {id: force_default_config, matcher: {kind: any_flag, flags: [--force-default-config]}}
   - id: switches
-    matcher: {kind: any_flag, flags: [--color, --no-color, --force-exclusion, --parallel, --no-parallel, --lint, -l, --display-cop-names, -D, --debug, -d, --safe]}
+    matcher: {kind: any_flag, flags: [--color, --no-color, --force-exclusion, --parallel, --no-parallel, --lint, -l, --display-cop-names, -D, --display-only-correctable, --debug, -d, --safe]}
   - id: filter
     matcher: {kind: any_flag, flags: [--only, --except, --fail-level]}
     parameters:
