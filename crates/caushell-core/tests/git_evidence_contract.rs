@@ -17,6 +17,7 @@ impl Files {
             repository: true,
             files: BTreeMap::from([
                 ("/workspace/.git/config".into(), String::new()),
+                ("/workspace/.git/HEAD".into(), "ref: refs/heads/main\n".into()),
                 ("/workspace/a".into(), "fixture\n".into()),
             ]),
             ..Default::default()
@@ -40,6 +41,7 @@ impl FilesystemView for Files {
     }
 
     fn entry(&self, path: &str) -> FilesystemEntry {
+        let path = path.strip_suffix("/.").unwrap_or(path);
         if self.unavailable {
             return FilesystemEntry::Unavailable {
                 reason: "unobserved".into(),
@@ -53,7 +55,8 @@ impl FilesystemView for Files {
         if self.files.contains_key(path) || path == "/dev/null" {
             FilesystemEntry::File
         } else if ["/", "/workspace", "/home", "/home/test", "/dev"].contains(&path)
-            || (self.repository && path == "/workspace/.git")
+            || (self.repository
+                && ["/workspace/.git", "/workspace/.git/objects", "/workspace/.git/refs"].contains(&path))
             || self
                 .files
                 .keys()
