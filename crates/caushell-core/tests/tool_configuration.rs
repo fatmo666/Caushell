@@ -155,9 +155,14 @@ fn explicit_configuration_still_uses_parsed_effects() {
 #[test]
 fn literal_loop_preserves_native_arguments_through_redirects() {
     let files = || Files::default().file("/workspace/logs/keep", "");
-    let command = r#"for version in A B; do git show "$version:README.md" 2>/dev/null | head; done"#;
-    let response = check(command, files());
-    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    for command in [
+        r#"for version in A B; do git show "$version:README.md" 2>/dev/null | head; done"#,
+        r#"for version in A B; do echo "=== $version"; git show $version:README.md 2>/dev/null | head; done"#,
+        r#"for tag in v1.0.0 v1.1.0; do echo "=== $tag"; git show $tag:modules/example/source.rb 2>/dev/null | sed -n '55,125p'; done"#,
+    ] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+    }
     let command = r#"for item in /workspace/logs/first /outside/second; do printf '%s' ok > "$item"; done"#;
     let response = check(command, files());
     assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
