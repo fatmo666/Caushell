@@ -86,6 +86,10 @@ extensions:
     actual child argv are encoded in the class and unavailable from this CLI form;
     no child argv is invented.
 modifiers:
+- id: class_path
+  matcher: {kind: any_flag, flags: [-cp, -classpath, --class-path]}
+  parameters:
+    - {name: class_path, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}
 - id: jar_mode
   matcher: {kind: any_flag, flags: ["-jar"]}
   ends_option_scope: true

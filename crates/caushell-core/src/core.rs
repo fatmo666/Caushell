@@ -2703,18 +2703,21 @@ mod tests {
     }
 
     #[test]
-    fn core_requires_approval_for_unknown_cargo_subcommand_under_default_resolve_policy() {
+    fn core_requires_approval_for_unknown_cargo_formatting_scope() {
         let mut core = ShellQueryCore::new();
+        let mut request = sample_request("sess-cargo-fmt-1", 1, "cargo fmt");
+        for name in ["RUSTFMT", "CARGO_ALIAS_FMT", "CARGO_HOME", "HOME"] {
+            request.shell_state_before = request.shell_state_before
+                .with_environment_observation(name, caushell_types::ShellEnvironmentValue::Absent);
+        }
 
-        let response = core.check(sample_request("sess-cargo-fmt-1", 1, "cargo fmt"));
+        let response = core.check(request);
 
         assert_eq!(response.decision, Decision::NeedApproval);
         assert!(
-            response
-                .decision_trace
-                .decision_proposals
-                .iter()
-                .any(|p| p.rule_id == RuleId::SelectionError)
+            response.reasons.iter().any(|reason| reason.contains("cargo fmt manifest is unresolved")),
+            "{:?}",
+            response.reasons
         );
     }
 

@@ -196,6 +196,8 @@ pub enum RuntimeArgumentDomain {
         prefix: String,
         suffix: String,
     },
+    /// Exactly one decoded argv field, chosen from a complete finite set.
+    LiteralSet { values: Vec<String> },
     /// Producer argv-spelling anchors, including the root itself and emitted
     /// descendant spellings. Preserve slashes/dots until string transforms
     /// finish; normalized containment alone is not this stronger contract.
@@ -364,6 +366,14 @@ impl RuntimeArgumentDomain {
                 return Self::TextTemplate {
                     prefix: format!("{prefix}{inner_prefix}"),
                     suffix: format!("{inner_suffix}{suffix}"),
+                };
+            }
+            Self::LiteralSet { values } => {
+                if values.iter().any(|value| prefix.len() + value.len() + suffix.len() > 4096) {
+                    return Self::Unbounded;
+                }
+                return Self::LiteralSet {
+                    values: values.iter().map(|value| format!("{prefix}{value}{suffix}")).collect(),
                 };
             }
         };

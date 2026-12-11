@@ -4,7 +4,7 @@ pub use directory::{DirectoryRead, DirectoryReadBudget, directory_path_is_resolv
 mod file_content;
 mod filesystem;
 mod runtime_file;
-pub use file_content::{FileContentRead, MAX_FILE_CONTENT_BYTES, content_sha256};
+pub use file_content::{FileContentRead, MAX_FILE_CONTENT_BYTES, MAX_SOURCE_FILE_BYTES, content_sha256};
 pub use filesystem::{ExecutionAccountHome, FilesystemView, UnavailableFilesystem};
 pub use runtime_file::{MAX_RUNTIME_FILE_BYTES, runtime_file_matches};
 mod mutation;

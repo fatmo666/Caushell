@@ -1,65 +1,169 @@
-//! Evidence-valued discovery. Failure to prove absence is never NotRepository.
+//! Resolve the first repository Git can use in the directory walk.
 use super::*;
+use crate::support::ExecutionEnvironment;
 use caushell_types::FilesystemEntry;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
+pub(super) struct Layout {
+    pub gitdir: String,
+    pub common: String,
+}
+
+#[derive(Debug)]
 pub(super) enum Repository {
-    WorkTree(String),
-    Bare(String),
+    WorkTree { root: String, layout: Layout },
+    Bare(Layout),
+    Initialized(String),
     Absent,
     Unknown,
 }
-pub(super) fn discover(inputs: &mut Inputs<'_>, cwd: &str) -> Repository {
+
+pub(super) fn discover(
+    inputs: &mut Inputs<'_>,
+    cwd: &str,
+    environment: &ExecutionEnvironment<'_>,
+    initialized: Option<&str>,
+) -> Repository {
     let mut path = cwd.to_owned();
-    let mut candidate = None;
-    // Searching past a native ceiling/mount is a conservative superset. Only
-    // absence through the filesystem root is a negative certificate. Symlinks
-    // and same-action namespace changes pass through Inputs::entry.
     for _ in 0..32 {
-        let dot = crate::path::join_shell_path(&path, ".git");
-        match inputs.entry(&dot) {
-            FilesystemEntry::Directory | FilesystemEntry::File => {
-                // A marker may be rejected by native Git. Keep looking so it
-                // cannot hide a different repository whose config could load.
-                if candidate
-                    .replace(Repository::WorkTree(path.clone()))
-                    .is_some()
-                {
-                    return Repository::Unknown;
-                }
-            }
-            FilesystemEntry::Missing => (),
-            _ => return Repository::Unknown,
+        if initialized == Some(path.as_str()) {
+            return Repository::Initialized(path);
         }
-        // Bare repositories do not have a .git marker. A missing HEAD rules
-        // them out independently of object-directory environment overrides.
-        match inputs.entry_with_access(
-            &crate::path::join_shell_path(&path, "HEAD"),
-            PathTargetAccess::Entry,
-        ) {
-            FilesystemEntry::Missing => (),
-            FilesystemEntry::File | FilesystemEntry::Symlink { .. } => {
-                if inputs.entry(&crate::path::join_shell_path(&path, "objects"))
-                    == FilesystemEntry::Directory
-                    && inputs.entry(&crate::path::join_shell_path(&path, "refs"))
-                        == FilesystemEntry::Directory
+        let marker = crate::path::join_shell_path(&path, ".git");
+        let gitdir = match inputs.entry(&marker) {
+            FilesystemEntry::Directory => Some(marker),
+            FilesystemEntry::File => match inputs.read(&marker) {
+                Content::Known(pointer) => match pointer
+                    .trim_end_matches(['\r', '\n'])
+                    .strip_prefix("gitdir: ")
+                    .filter(|target| !target.is_empty() && !target.contains('\0'))
                 {
-                    if candidate.replace(Repository::Bare(path.clone())).is_some() {
-                        return Repository::Unknown;
+                    Some(target) => {
+                        let target = relative_to(&path, target);
+                        match layout(inputs, &target, cwd, environment) {
+                            Ok(Some(layout)) => return Repository::WorkTree { root: path, layout },
+                            // A gitfile with an invalid target aborts Git's walk.
+                            _ => return Repository::Unknown,
+                        }
                     }
-                } else {
-                    return Repository::Unknown;
-                }
-            }
+                    None => return Repository::Unknown,
+                },
+                _ => return Repository::Unknown,
+            },
+            FilesystemEntry::Missing => None,
             _ => return Repository::Unknown,
+        };
+        if let Some(gitdir) = gitdir {
+            match layout(inputs, &gitdir, cwd, environment) {
+                Ok(Some(layout)) => return Repository::WorkTree { root: path, layout },
+                Ok(None) => (),
+                Err(()) => return Repository::Unknown,
+            }
+        }
+        match layout(inputs, &path, cwd, environment) {
+            Ok(Some(layout)) => return Repository::Bare(layout),
+            Ok(None) => (),
+            Err(()) => return Repository::Unknown,
         }
         if path == "/" {
-            return candidate.unwrap_or(Repository::Absent);
+            return Repository::Absent;
         }
         path = path
             .rsplit_once('/')
-            .map_or("/", |(p, _)| if p.is_empty() { "/" } else { p })
-            .into();
+            .map_or(
+                "/",
+                |(parent, _)| if parent.is_empty() { "/" } else { parent },
+            )
+            .to_owned();
     }
     Repository::Unknown
+}
+
+fn layout(
+    inputs: &mut Inputs<'_>,
+    gitdir: &str,
+    cwd: &str,
+    environment: &ExecutionEnvironment<'_>,
+) -> Result<Option<Layout>, ()> {
+    let head = crate::path::join_shell_path(gitdir, "HEAD");
+    let valid_head = match inputs.entry_with_access(&head, PathTargetAccess::Entry) {
+        FilesystemEntry::Symlink { target } => target.starts_with("refs/"),
+        FilesystemEntry::File => match inputs.read(&head) {
+            Content::Known(text) => head_spelling_is_valid(&text),
+            Content::Absent => false,
+            Content::Unknown(_) => return Err(()),
+        },
+        FilesystemEntry::Missing | FilesystemEntry::Directory => false,
+        FilesystemEntry::Unavailable { .. } => return Err(()),
+    };
+    if !valid_head {
+        return Ok(None);
+    }
+
+    let gitdir = inputs.working_directory(gitdir).ok_or(())?;
+    let common = match environment.scalar("GIT_COMMON_DIR").map_err(|_| ())? {
+        Some(path) if !path.is_empty() => relative_to(cwd, path),
+        Some(_) => return Err(()),
+        None => match inputs.read(&crate::path::join_shell_path(&gitdir, "commondir")) {
+            Content::Absent => gitdir.clone(),
+            Content::Known(path) => {
+                let path = path.trim_end_matches(['\r', '\n']);
+                if path.is_empty() || path.contains('\0') {
+                    return Err(());
+                }
+                relative_to(&gitdir, path)
+            }
+            Content::Unknown(_) => return Err(()),
+        },
+    };
+    let common = inputs.working_directory(&common).ok_or(())?;
+    let objects = match environment.scalar("GIT_OBJECT_DIRECTORY").map_err(|_| ())? {
+        Some("") => return Ok(None),
+        Some(path) => relative_to(cwd, path),
+        None => crate::path::join_shell_path(&common, "objects"),
+    };
+    let refs = crate::path::join_shell_path(&common, "refs");
+    for path in [&objects, &refs] {
+        match inputs.entry(path) {
+            FilesystemEntry::Directory => {
+                // Resolving the dot entry tests traversal of the directory itself.
+                let dot = format!("{path}/.");
+                let entry = inputs.view.entry(&dot);
+                inputs.evidence.namespace_observations.push(
+                    caushell_types::FilesystemObservation {
+                        source: inputs.view.source(),
+                        path: dot,
+                        entry: entry.clone(),
+                    },
+                );
+                match entry {
+                    FilesystemEntry::Directory => (),
+                    FilesystemEntry::Missing => return Ok(None),
+                    _ => return Err(()),
+                }
+            }
+            FilesystemEntry::Missing => return Ok(None),
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(Layout { gitdir, common }))
+}
+
+fn relative_to(base: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", base.trim_end_matches('/'))
+    }
+}
+
+fn head_spelling_is_valid(text: &str) -> bool {
+    text.strip_prefix("ref:").is_some_and(|reference| {
+        reference
+            .trim_start_matches(|ch: char| ch.is_ascii_whitespace())
+            .starts_with("refs/")
+    }) || text
+        .as_bytes()
+        .get(..40)
+        .is_some_and(|prefix| prefix.iter().all(u8::is_ascii_hexdigit))
 }

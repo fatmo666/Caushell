@@ -984,6 +984,7 @@ fn config_defined_task_frontier_entries(
             &execution_cwds,
             source_scopes,
             initial,
+            None,
         )
     };
     let content = if matches!(dialect, ManifestTaskDialect::Pnpm | ManifestTaskDialect::Yarn) {
@@ -1081,6 +1082,7 @@ fn source_visible_file_content(
     execution_cwds: &[caushell_runner::EffectiveCwd],
     source_scopes: &[PayloadSourceScope],
     entry_content: Option<crate::support::StaticFileContent>,
+    directory_entry_mutation: Option<&crate::support::PathMutationFilter<'_>>,
 ) -> crate::support::StaticFileContent {
     let mut content = entry_content;
     for scope in source_scopes {
@@ -1108,6 +1110,7 @@ fn source_visible_file_content(
             &observations,
             &cwds,
             content,
+            directory_entry_mutation,
         ));
     }
     let content = crate::support::static_file_content_before_scoped_command(
@@ -1120,6 +1123,7 @@ fn source_visible_file_content(
         &observations,
         &execution_cwds,
         content,
+        directory_entry_mutation,
     );
     content
 }
@@ -12303,6 +12307,7 @@ fn script_file_payload_candidates_from_literal_writes(
                     &observations,
                     &cwds,
                     &context.source_scopes,
+                    None,
                     None,
                 ) {
                     crate::support::StaticFileContent::Known(text) => Some(text),

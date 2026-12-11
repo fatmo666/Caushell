@@ -276,7 +276,7 @@ pub(super) fn preserves_literal_iteration_state(
     bindings: &SessionBindings,
     registry: Option<&caushell_profile::ProfileRegistry>,
 ) -> bool {
-    use caushell_profile::{EffectKind, ProfileSourceKind, VariablePresence};
+    use caushell_profile::{EffectKind, ProfileExecutionDomain, ProfileSourceKind, VariablePresence};
 
     let Some(registry) = registry else {
         return false;
@@ -287,8 +287,6 @@ pub(super) fn preserves_literal_iteration_state(
     };
     if iteration.top_level_span != iteration.span
         || iteration.conditional_execution
-        // Existing scalar attributes may change assignment semantics. An
-        // absent receiver is a fresh, ordinary shell variable.
         || bindings.variable_presence(&iteration.variable) != VariablePresence::Absent
         || bindings.shell_state_uncertainty().is_some()
         || parsed.for_loops.iter().any(|item| in_body(&item.span))
@@ -299,9 +297,16 @@ pub(super) fn preserves_literal_iteration_state(
         || parsed.shell_evaluations.iter().any(|item| {
             in_body(&item.input.span)
                 && !matches!(&item.kind, caushell_parse::ShellEvaluationKind::ParameterReference { name }
-                    if name == &iteration.variable)
+                    if name == &iteration.variable ||
+                       caushell_profile::exact_scalar_shell_parameter_value(
+                           bindings, &caushell_profile::ShellParameterReference::Variable(name.clone()),
+                       ).is_some())
         })
-        || parsed.redirections.iter().any(|item| in_body(&item.span))
+        || parsed.redirections.iter().any(|item| {
+            in_body(&item.span) && item.file_descriptor.as_deref().is_some_and(|fd| {
+                !fd.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
     {
         return false;
     }
@@ -320,8 +325,15 @@ pub(super) fn preserves_literal_iteration_state(
                 return false;
             }
             registry.lookup(name).profile.is_some_and(|profile| {
-                profile.trust.source == ProfileSourceKind::BuiltIn
-                    && profile.subcommands.is_none()
+                if profile.trust.source != ProfileSourceKind::BuiltIn {
+                    return false;
+                }
+                // A process with its own shell frame does not change the caller's
+                // loop variable or IFS by writing files or using the network.
+                if profile.identity.execution_domain == ProfileExecutionDomain::External {
+                    return true;
+                }
+                profile.subcommands.is_none()
                     && profile.dispatch_overrides.is_empty()
                     && profile.native_variable_writes.is_none()
                     && profile

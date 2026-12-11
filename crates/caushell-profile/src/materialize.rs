@@ -3012,9 +3012,8 @@ pub fn materialize_argument_domain(
     {
         return None;
     }
-    if !whole_double_quoted
-        && bindings.shell_kind() == caushell_types::ShellKind::Bash
-        && let Some(domain) = literal_loop_path_fields(arg, bindings)
+    if bindings.shell_kind() == caushell_types::ShellKind::Bash
+        && let Some(domain) = literal_loop_fields(arg, bindings)
     {
         return Some(domain);
     }
@@ -3092,7 +3091,7 @@ pub fn materialize_argument_domain(
     None
 }
 
-fn literal_loop_path_fields(
+fn literal_loop_fields(
     arg: &ProjectedArg,
     bindings: &SessionBindings,
 ) -> Option<caushell_types::RuntimeArgumentDomain> {
@@ -3100,57 +3099,47 @@ fn literal_loop_path_fields(
     use caushell_types::RuntimeArgumentDomain::PathSet;
 
     let parts = caushell_parse::scalar_word_parts(&arg.text, arg.quoted, &arg.node_kind, true)?;
-    let mut references = parts.iter().filter(|part| !matches!(part, Literal(_)));
-    let (Parameter(reference) | UnquotedParameter(reference)) = references.next()? else {
-        return None;
-    };
-    if references.next().is_some() {
-        return None;
+    let mut iteration = None;
+    for part in &parts {
+        let reference = match part {
+            Literal(_) => continue,
+            Parameter(source) | UnquotedParameter(source) => exact_shell_parameter_reference(source)?,
+            _ => return None,
+        };
+        if let ShellParameterReference::Variable(name) = &reference
+            && let Some(ArgumentDomainBinding {
+                domain: PathSet { roots, may_escape: false, .. },
+                complete_literal_members: true,
+            }) = bindings.argument_domains.get(name)
+        {
+            if iteration.replace((name.clone(), roots)).is_some() {
+                return None;
+            }
+        } else if !matches!(
+            reference, ShellParameterReference::Variable(_) | ShellParameterReference::Positional(_)
+        ) || exact_scalar_shell_parameter_value(bindings, &reference).is_none() {
+            return None;
+        }
     }
-    let ShellParameterReference::Variable(name) = exact_shell_parameter_reference(reference)?
-    else {
-        return None;
-    };
-    let ArgumentDomainBinding {
-        domain:
-            PathSet {
-                roots: members,
-                may_escape: false,
-                ..
-            },
-        complete_literal_members: true,
-    } = bindings.argument_domains.get(&name)?
-    else {
-        return None;
-    };
+    let (name, members) = iteration?;
     let mut proof_bindings = bindings.clone();
-    let mut paths = Vec::with_capacity(members.len());
+    let mut values = Vec::with_capacity(members.len());
     for member in members {
         proof_bindings.insert_exact_scalar(&name, member);
         let fragments =
             crate::materialize_shell_field_fragments(parts.clone(), &proof_bindings, |_| None)?;
         let fields = crate::materialize_bash_field_fragments(&fragments, &proof_bindings)?;
-        let [path] = fields.as_slice() else {
+        let [value] = fields.as_slice() else {
             return None;
         };
-        if !path.starts_with('/') || path.len() > 4096 || path.contains('\0') {
+        if value.len() > 4096 || value.contains('\0') {
             return None;
         }
-        paths.push(path.clone());
+        values.push(value.clone());
     }
-    paths.sort();
-    paths.dedup();
-    if paths.is_empty() {
-        return None;
-    }
-    Some(PathSet {
-        roots: paths,
-        may_escape: false,
-        basename_suffix: None,
-        no_adjacent_slashes: false,
-        dot_relative_components: false,
-        execdir_leaf: false,
-    })
+    values.sort();
+    values.dedup();
+    (!values.is_empty()).then_some(caushell_types::RuntimeArgumentDomain::LiteralSet { values })
 }
 
 fn parameter_argument_domain<'a>(

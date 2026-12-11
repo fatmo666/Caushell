@@ -567,7 +567,10 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             PathTargetOperation::Delete | PathTargetOperation::MoveSource
                         ) {
                             PathTargetAccess::Entry
-                        } else if slot_uses_content_open(bound, &target.slot_name, effect.kind) {
+                        } else if slot_uses_content_open(bound, &target.slot_name, effect.kind)
+                            || (matches!(effect.target, EffectTarget::ToolConventionPath(_))
+                                && effect.path_access == Some(caushell_profile::PathAccessKind::ContentOpen))
+                        {
                             PathTargetAccess::Follow
                         } else {
                             PathTargetAccess::Either

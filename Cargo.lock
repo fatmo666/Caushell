@@ -178,6 +178,8 @@ dependencies = [
  "caushell-types",
  "roxmltree",
  "serde_json",
+ "syn",
+ "toml",
 ]
 
 [[package]]

@@ -670,6 +670,12 @@ fn searches_history_diffs(bound: &BoundInvocation) -> bool {
         })
 }
 
+fn hashes_files_through_conversion(bound: &BoundInvocation) -> bool {
+    bound.subcommand_path == ["hash-object"]
+        && bound.form_id.as_str() == "hash_files"
+        && !bound.applied_modifiers.iter().any(|id| id.as_str() == "no_filters")
+}
+
 fn apply_prior_git_effects(
     observations: &mut [(ResolveInvocationArtifactResult, SessionBindings)],
     before: usize,
@@ -682,6 +688,7 @@ fn apply_prior_git_effects(
         };
         if !declares_index(&raw.bound)
             && !searches_history_diffs(&raw.bound)
+            && !hashes_files_through_conversion(&raw.bound)
             && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
         {
             continue;
@@ -726,7 +733,8 @@ pub(super) fn refresh(
         matches!(&effect.target, EffectTarget::ToolConventionPath(target)
             if target.convention == "git.lost_found")
     });
-    if !declared_index && !history_search && hook_kind.is_none() && !writes_lost_found {
+    let filtered_file_hash = hashes_files_through_conversion(&resolved.bound);
+    if !declared_index && !history_search && !filtered_file_hash && hook_kind.is_none() && !writes_lost_found {
         return;
     }
     let diff = resolved.bound.subcommand_path == ["diff"];
@@ -857,6 +865,7 @@ pub(super) fn refresh(
                     observations,
                     cwds,
                     content,
+                    None,
                 ));
             }
             source_visible_file_content(
@@ -870,6 +879,7 @@ pub(super) fn refresh(
                 &cwds,
                 &[],
                 content,
+                None,
             )
         }),
         paths: vec![],
@@ -894,7 +904,9 @@ pub(super) fn refresh(
     };
     let cwd = cwd.as_deref().and_then(|path| inputs.working_directory(path));
     let mut repository = repository::Repository::Unknown;
-    if let Some(base) = &cwd {
+    if let Some(base) = &cwd
+        && environment.scalar("GIT_DIR") == Ok(None)
+    {
         let mut candidates = scope_observations
             .iter()
             .filter_map(|(obs, cwds)| {
@@ -906,15 +918,14 @@ pub(super) fn refresh(
             &observations,
             &cwds,
         ));
-        repository = if let Some(root) = candidates.into_iter().max_by_key(String::len) {
-            repository::Repository::WorkTree(root)
-        } else {
-            repository::discover(&mut inputs, base)
-        };
+        let initialized = candidates.into_iter().max_by_key(String::len);
+        repository = repository::discover(&mut inputs, base, &environment, initialized.as_deref());
     }
-    let mut root = match &repository {
-        repository::Repository::WorkTree(root) => Some(root.clone()),
-        _ => None,
+    let (mut root, discovered) = match &repository {
+        repository::Repository::WorkTree { root, layout } => (Some(root.clone()), Some(layout)),
+        repository::Repository::Bare(layout) => (None, Some(layout)),
+        repository::Repository::Initialized(root) => (Some(root.clone()), None),
+        _ => (None, None),
     };
     let mut state = GitConfiguration::default();
     let mut named_inputs = Vec::new();
@@ -971,10 +982,9 @@ pub(super) fn refresh(
         }
         Ok(None) => {
             local = match &repository {
-                repository::Repository::WorkTree(root) => {
+                repository::Repository::Initialized(root) => {
                     Some(crate::path::join_shell_path(root, ".git"))
                 }
-                repository::Repository::Bare(dir) => Some(dir.clone()),
                 _ => None,
             };
         }
@@ -982,7 +992,10 @@ pub(super) fn refresh(
     }
     let mut common_dir = None;
     let mut resolved_gitdir = None;
-    if let Some(mut gitdir) = local {
+    if let Some(layout) = discovered {
+        common_dir = Some(layout.common.clone());
+        resolved_gitdir = Some(layout.gitdir.clone());
+    } else if let Some(mut gitdir) = local {
         let mut gitdir_known = true;
         if matches!(
             inputs.view.entry(&gitdir),
@@ -1019,17 +1032,13 @@ pub(super) fn refresh(
             },
             _ => None,
         };
-        if let Some(common) = &common_dir {
-            resolved_gitdir = Some(gitdir.clone());
-            inputs.convention = "git.local_config".into();
-            inputs.file(
-                &mut state,
-                &crate::path::join_shell_path(common, "config"),
-                0,
-            );
-        } else {
-            state.unresolved("Git common configuration directory unresolved");
+        if common_dir.is_some() {
+            resolved_gitdir = Some(gitdir);
         }
+    }
+    if let (Some(gitdir), Some(common)) = (&resolved_gitdir, &common_dir) {
+        inputs.convention = "git.local_config".into();
+        inputs.file(&mut state, &crate::path::join_shell_path(common, "config"), 0);
         match state.get("extensions.worktreeconfig") {
             GitConfigValue::Absent => (),
             GitConfigValue::Known { value, .. } => match git_boolean(value.as_deref()) {
@@ -1037,7 +1046,7 @@ pub(super) fn refresh(
                     inputs.convention = "git.worktree_config".into();
                     inputs.file(
                         &mut state,
-                        &crate::path::join_shell_path(&gitdir, "config.worktree"),
+                        &crate::path::join_shell_path(gitdir, "config.worktree"),
                         0,
                     )
                 }
@@ -1223,6 +1232,7 @@ pub(super) fn refresh(
             || bound.subcommand_path == ["status"]
             || bound.subcommand_path == ["add"]
             || checks_modified_paths
+            || filtered_file_hash
             || writes_worktree)
         && (!state.conversion_filter_keys().is_empty()
             || (writes_worktree && state.has_smudge_filter())

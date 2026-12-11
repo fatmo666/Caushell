@@ -153,6 +153,57 @@ fn explicit_configuration_still_uses_parsed_effects() {
 }
 
 #[test]
+fn literal_loop_preserves_native_arguments_through_redirects() {
+    let files = || Files::default().file("/workspace/logs/keep", "");
+    for command in [
+        r#"for version in A B; do git show "$version:README.md" 2>/dev/null | head; done"#,
+        r#"for version in A B; do echo "=== $version"; git show $version:README.md 2>/dev/null | head; done"#,
+        r#"for tag in v1.0.0 v1.1.0; do echo "=== $tag"; git show $tag:modules/example/source.rb 2>/dev/null | sed -n '55,125p'; done"#,
+    ] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+    }
+    let command = r#"for item in /workspace/logs/first /outside/second; do printf '%s' ok > "$item"; done"#;
+    let response = check(command, files());
+    assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+}
+
+#[test]
+fn cargo_fmt_checks_the_paths_of_rustfmt_sources() {
+    let files = || {
+        Files::default()
+            .file("/workspace/Cargo.toml", "[package]\nname = 'example'\nversion = '0.1.0'\n")
+            .file("/workspace/src/lib.rs", "mod implementation;\n")
+            .file("/workspace/src/implementation.rs", "fn example() {}\n")
+    };
+
+    for command in ["cargo fmt", "cargo fmt --", "CARGO=/unused-cargo cargo fmt", "RUSTFMT=rustfmt cargo fmt"] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    }
+
+    let empty_include = files().file("/workspace/.cargo/config.toml", "include = []\n");
+    assert_eq!(check("cargo fmt", empty_include).decision, Decision::Allow);
+
+    let mut linked = files().file("/outside/implementation.rs", "fn example() {}\n");
+    linked.links.insert(
+        "/workspace/src/implementation.rs".into(),
+        "/outside/implementation.rs".into(),
+    );
+    for response in [
+        check("cargo fmt", linked),
+        check("cargo fmt", files()
+            .file("/workspace/src/lib.rs", "#[path = \"../../outside/implementation.rs\"] mod implementation;\n")
+            .file("/outside/implementation.rs", "fn example() {}\n")),
+    ] {
+        assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+        assert!(response.decision_trace.decision_proposals.iter()
+            .any(|p| p.rule_id == RuleId::OutsideWorkspaceMutation), "{:?}", response.reasons);
+    }
+}
+
+
+#[test]
 fn repeated_options_and_configuration_files_preserve_order() {
     for (arguments, decision) in [
         ("-K insecure.rc --no-insecure", Decision::Allow),

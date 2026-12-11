@@ -127,6 +127,7 @@ pub(super) fn resolve(
                                 &cwds,
                                 &context.source_scopes,
                                 Some(StaticFileContent::Unobserved),
+                                None,
                             ),
                             StaticFileContent::Unobserved
                         ))

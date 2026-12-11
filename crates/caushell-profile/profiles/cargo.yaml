@@ -1,6 +1,7 @@
 dsl_version: caushell.profile/v1alpha1
 kind: command_profile
 option_scope: leading_options
+native_configuration: cargo
 
 identity:
   canonical_name: cargo
@@ -191,6 +192,18 @@ subcommands:
             - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: transform_data, target: {kind: none}}
             - {kind: read_path, target: {kind: slot, name: input_paths}}
+        - id: format_in_place
+          selector:
+            kind: all
+            items:
+              - {kind: no_positional_args}
+              - {kind: not, item: {kind: has_modifier, modifier: check}}
+              - {kind: not, item: {kind: has_modifier, modifier: all}}
+          effects:
+            - {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
+            - {kind: load_config, target: {kind: tool_convention_path, path: rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
+            - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
       modifiers:
         - {id: check, matcher: {kind: any_flag, flags: [--check]}}
         - {id: all, matcher: {kind: any_flag, flags: [--all]}}

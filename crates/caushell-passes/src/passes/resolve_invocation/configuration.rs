@@ -1,3 +1,4 @@
+mod cargo;
 mod go;
 mod javac;
 mod node_package;
@@ -59,7 +60,8 @@ pub(super) fn resolve_native_configuration(
             | NativeConfigurationSyntax::Maven
             | NativeConfigurationSyntax::Phpunit
             | NativeConfigurationSyntax::Yarn
-            | NativeConfigurationSyntax::CTest),
+            | NativeConfigurationSyntax::CTest
+            | NativeConfigurationSyntax::Cargo),
         ) => {
             resolve_project_configuration(
                 syntax, profile, registry, session, request, entry, context, records, ctx,
@@ -192,7 +194,12 @@ impl ConfigurationFile {
     }
 
     fn with_text<T>(&self, view: &dyn FilesystemView, read: impl FnOnce(&str) -> T) -> Option<T> {
-        let cap = caushell_runner::MAX_FILE_CONTENT_BYTES;
+        self.with_text_limited(view, caushell_runner::MAX_FILE_CONTENT_BYTES, read)
+    }
+
+    fn with_text_limited<T>(
+        &self, view: &dyn FilesystemView, cap: usize, read: impl FnOnce(&str) -> T,
+    ) -> Option<T> {
         if let Some(text) = &self.known {
             return (text.len() <= cap).then(|| read(text));
         }
@@ -232,13 +239,13 @@ fn resolve_project_configuration(
     entry: &mut ExpandedFrontierEntry,
     context: &ProgramSourceContext,
     records: &[ExecutionUnitResolveRecord],
-    ctx: &RunnerContext,
+    ctx: &mut RunnerContext,
 ) {
     let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
         return;
     };
     let form = resolved.bound.form_id.as_str();
-    if matches!(
+    if (syntax == NativeConfigurationSyntax::Cargo && form != "format_in_place") || matches!(
         (syntax, form),
         (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit, "information")
     ) || (syntax == NativeConfigurationSyntax::Bundler && form != "exec_child")
@@ -281,6 +288,7 @@ fn resolve_project_configuration(
                 &cwds,
                 &context.source_scopes,
                 Some(StaticFileContent::Unobserved),
+                None,
             )
         }
     };
@@ -298,6 +306,36 @@ fn resolve_project_configuration(
         return;
     };
     match syntax {
+        NativeConfigurationSyntax::Cargo => {
+            let directory_unchanged = |paths: &[&str], selects_entry: &crate::support::PathMutationFilter<'_>| {
+                let affects_entry = |target: &Path, effect| {
+                    let matches = |candidate: &Path| {
+                        paths.iter().any(|root| {
+                            Path::new(root).starts_with(candidate)
+                                || candidate.strip_prefix(root).is_ok_and(|entry| selects_entry(entry, effect))
+                        })
+                    };
+                    if matches(target) {
+                        return true;
+                    }
+                    let Some(spelling) = target.to_str() else {
+                        return false;
+                    };
+                    let (resolution, _) = NamespaceResolver::new(view.clone())
+                        .resolve(spelling, PathTargetAccess::Follow);
+                    match resolution {
+                        SemanticResolution::Resolved { value } => value.concrete_path()
+                            .is_some_and(|path| matches(Path::new(path))),
+                        _ => paths.iter().any(|root| target.starts_with(root)),
+                    }
+                };
+                matches!(source_visible_file_content(
+                    registry, session, request, parsed, index, paths, &observations, &cwds,
+                    &context.source_scopes, Some(StaticFileContent::Unobserved), Some(&affects_entry),
+                ), StaticFileContent::Unobserved)
+            };
+            cargo::resolve(cwd, &environment, &mut files, &directory_unchanged, ctx, &mut resolved.bound);
+        }
         NativeConfigurationSyntax::Maven => {
             resolve_maven_launcher_configuration(
                 profile,

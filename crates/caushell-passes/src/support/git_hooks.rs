@@ -51,7 +51,9 @@ pub(crate) fn hook_kind(bound: &caushell_profile::BoundInvocation) -> Option<Git
         [sub] if sub == "checkout" && invocation_has_modifier(bound, "conflict_stage") => {
             Some(GitHookKind::CheckoutPaths)
         }
-        [sub] if sub == "add" && bound.form_id.as_str() == "update_index" => {
+        [sub] if sub == "add" && bound.form_id.as_str() == "update_index"
+            || sub == "mv" && bound.form_id.as_str() == "move_worktree_entries" =>
+        {
             Some(GitHookKind::IndexUpdate)
         }
         _ => None,

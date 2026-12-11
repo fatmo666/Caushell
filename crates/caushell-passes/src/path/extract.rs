@@ -116,6 +116,7 @@ pub(crate) struct RedirectionPathFactCandidate {
     pub redirection_index: usize,
     pub slot_name: String,
     pub resolution: PathResolution,
+    pub literal_paths: bool,
     pub cwd_dependent: bool,
     pub role: PathRole,
 }
@@ -207,6 +208,9 @@ fn runtime_input_path_depends_on_cwd(
              | RuntimeArgumentDomain::CalendarFilename { prefix, .. }) => !prefix.starts_with('/'),
         Some(RuntimeArgumentDomain::PathSet { roots, .. }) => {
             roots.is_empty() || roots.iter().any(|root| !root.starts_with('/'))
+        }
+        Some(RuntimeArgumentDomain::LiteralSet { values }) => {
+            values.iter().any(|value| !value.starts_with('/'))
         }
         Some(RuntimeArgumentDomain::PathTemplate { roots, prefix, .. }) => {
             !(prefix.starts_with('/')
@@ -314,6 +318,18 @@ fn semantic_value_text(value: SemanticValueRef<'_>) -> &str {
         SemanticValueRef::Original(BoundValue::Argument { text, .. }) => text,
         SemanticValueRef::Original(BoundValue::ImplicitInput { .. }) => "",
     }
+}
+
+fn enumerated_path_operand(value: SemanticValueRef<'_>) -> bool {
+    let source = match value {
+        SemanticValueRef::Original(source) => source,
+        SemanticValueRef::Projected { source, value }
+            if value.preserves_source && value.path_domain.is_none() => source,
+        _ => return false,
+    };
+    matches!(source, BoundValue::ImplicitInput {
+        domain: Some(caushell_types::RuntimeArgumentDomain::LiteralSet { .. }), ..
+    })
 }
 
 fn semantic_code_path_resolution(
@@ -632,16 +648,26 @@ pub(crate) fn collect_invocation_mutation_targets(
                         }
                         let (resolution, cwd_dependent) =
                             semantic_path_resolution(value, resolved, cwd, home);
-                        targets.push(MutationTargetCandidate {
-                            spelling: None,
+                        let resolution = effect_path_scope(effect, bound, resolution);
+                        let literal_paths = effect.path_scope.is_none() && enumerated_path_operand(value);
+                        let paths = match resolution {
+                            PathResolution::BoundedPathSet { roots, may_escape: false }
+                                if literal_paths =>
+                            {
+                                roots.into_iter().map(|path| PathResolution::Concrete { path }).collect()
+                            }
+                            other => vec![other],
+                        };
+                        targets.extend(paths.into_iter().map(|resolution| MutationTargetCandidate {
+                            spelling: literal_paths.then(|| resolution.concrete_path().map(str::to_owned)).flatten(),
                             effect_index,
                             metadata_mutation: metadata_mutation.clone(),
                             implicit_incidental_cache: false,
                             operation: effect.kind,
                             slot_name: slot.as_str().to_string(),
                             cwd_dependent,
-                            resolution: effect_path_scope(effect, bound, resolution),
-                        });
+                            resolution,
+                        }));
                     }
                     if saw_value {
                         continue;
@@ -649,8 +675,14 @@ pub(crate) fn collect_invocation_mutation_targets(
                 }
             }
             EffectTarget::ToolConventionPath(target) => {
+                let spelling = (effect.path_access == Some(caushell_profile::PathAccessKind::ContentOpen))
+                    .then(|| if target.path.starts_with('/') {
+                        target.path.clone()
+                    } else {
+                        format!("{cwd}/{}", target.path)
+                    });
                 targets.push(MutationTargetCandidate {
-                    spelling: None,
+                    spelling,
                     effect_index,
                     metadata_mutation: metadata_mutation.clone(),
                     implicit_incidental_cache: false,
@@ -913,7 +945,22 @@ pub(crate) fn collect_redirection_path_facts(
             bindings,
             parsed_command.shell_kind,
         ) {
-            paths.push(path);
+            if path.literal_paths
+                && let PathResolution::BoundedPathSet { roots, may_escape: false } = &path.resolution
+            {
+                paths.extend(roots.iter().map(|spelling| {
+                    let mut alternative = path.clone();
+                    alternative.resolution = PathResolution::Concrete { path: spelling.clone() };
+                    if let Some(target) = &mut alternative.fact.target {
+                        target.text = spelling.clone();
+                        target.quoted = true;
+                        target.node_kind = "raw_string".into();
+                    }
+                    alternative
+                }));
+            } else {
+                paths.push(path);
+            }
         }
     }
     paths
@@ -998,6 +1045,7 @@ pub(crate) fn collect_redirection_path_fact(
         redirection_index,
         slot_name,
         resolution,
+        literal_paths: matches!(domain, Some(caushell_types::RuntimeArgumentDomain::LiteralSet { .. })),
         cwd_dependent: domain.as_ref().map_or_else(
             || {
                 fact.target.as_ref().is_none_or(|target| {

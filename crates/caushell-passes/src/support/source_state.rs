@@ -165,6 +165,7 @@ fn path_content(
             &scope.observations,
             &scope.cwds,
             content,
+            None,
         ));
     }
     match content? {
