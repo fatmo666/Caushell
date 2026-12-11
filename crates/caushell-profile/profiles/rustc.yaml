@@ -49,6 +49,42 @@ forms:
       capabilities:
       - run_command
       - spawn_shell
+- id: print_sysroot
+  selector:
+    kind: all
+    items:
+    - &sysroot_query
+      kind: all
+      items:
+      - &query {kind: has_modifier, modifier: print}
+      - {kind: not, item: {kind: has_modifier, modifier: information}}
+      - {kind: not, item: {kind: has_modifier, modifier: explain}}
+    - kind: not
+      item: &stdin_input {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: '-'}}
+  remaining_selector: &single_input {kind: no_positional_args}
+  parameters: &query_input
+  - name: print_input
+    semantic: {kind: plain_value}
+    binding: {kind: next_positional}
+    cardinality: optional_one
+    structured_projection:
+      branches: [{matcher: {kind: literal, value: '-'}, target: null}]
+      fallback: {name: print_input_path, semantic: {kind: path, role: read, purpose: generic_operand}}
+  effects: &query_effects
+  - kind: read_path
+    path_access: content_open
+    target: {kind: slot, name: print_input_path}
+  - kind: write_path
+    path_access: content_open
+    namespace_effect: regular_file_write
+    target: {kind: slot, name: print_output_path}
+  stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data, stdout_dependency: independent, stderr_dependency: inputs}
+- id: print_sysroot_stdin
+  selector: {kind: all, items: [*sysroot_query, *stdin_input]}
+  remaining_selector: *single_input
+  parameters: *query_input
+  effects: *query_effects
+  stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: data, stdout_dependency: independent, stderr_dependency: inputs}
 - id: compile_source
   selector:
     kind: all
@@ -69,6 +105,7 @@ forms:
       item:
         kind: has_modifier
         modifier: information
+    - {kind: not, item: *query}
   parameters:
   - name: source_path
     semantic:
@@ -105,6 +142,7 @@ forms:
       item:
         kind: has_modifier
         modifier: information
+    - {kind: not, item: *query}
   parameters:
   - name: source_path
     semantic:
@@ -128,6 +166,26 @@ forms:
       name: output_path
   extensions: {caushell.form/require_proven_option_ownership: true}
 modifiers:
+- id: edition
+  matcher: {kind: any_flag, flags: [--edition]}
+  parameters:
+  - name: edition
+    semantic: {kind: plain_value}
+    binding: &option_value {kind: following_matched_flag, operand_mode: equals_or_next_arg}
+    cardinality: required_one
+- id: print
+  matcher: {kind: any_flag, flags: [--print]}
+  parameters:
+  - name: print_request
+    semantic: {kind: plain_value}
+    binding: *option_value
+    cardinality: required_many
+    value_constraints: [{kind: require_match, pattern: '\Asysroot(?:=[\s\S]+)?\z'}]
+    structured_projection:
+      branches:
+      - {matcher: {kind: literal, value: 'sysroot=-'}}
+      - matcher: {kind: regex_capture, pattern: '\Asysroot=([\s\S]+)\z', group: 1}
+        target: {name: print_output_path, semantic: {kind: path, role: write, purpose: generic_operand}}
 - id: explain
   matcher:
     kind: any_flag
@@ -163,6 +221,7 @@ subcommands:
 extensions:
   caushell.profile/source_research:
   - https://doc.rust-lang.org/rustc/command-line-arguments.html
+  - https://doc.rust-lang.org/rustc/command-line-arguments/print-options.html
   - https://gtfobins.org/gtfobins/rustc/
   caushell.profile/known_limitations:
   - Compilation reads Rust source; when -o is absent, the compiler chooses an output
