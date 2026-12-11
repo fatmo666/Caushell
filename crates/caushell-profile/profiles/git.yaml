@@ -2099,18 +2099,13 @@ subcommands:
             - kind: network_endpoint
               target:
                 kind: none
-            - kind: write_path
-              target:
-                kind: tool_convention_path
-                path: .git/FETCH_HEAD
-                convention: git.fetch_head
-                purpose: generic_operand
-            - kind: write_path
-              target:
-                kind: tool_convention_path
-                path: .git
-                convention: git.repository_metadata
-                purpose: generic_operand
+            - {kind: write_path, target: {kind: tool_convention_path, path: FETCH_HEAD, convention: git.fetch_head, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: objects, convention: git.fetch_objects, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: refs, convention: git.fetch_refs, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: logs/refs, convention: git.fetch_reflogs, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: packed-refs, convention: git.fetch_packed_refs, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: shallow, convention: git.fetch_shallow, purpose: generic_operand}}
+            - {kind: write_path, target: {kind: tool_convention_path, path: config, convention: git.fetch_config, purpose: generic_operand}}
       modifiers:
         - id: dry_run
           matcher:
@@ -2125,10 +2120,6 @@ subcommands:
               - "--upload-pack"
               - "-j"
               - "--jobs"
-              - "--depth"
-              - "--shallow-since"
-              - "--shallow-exclude"
-              - "--deepen"
               - "--refmap"
               - "-o"
               - "--server-option"
@@ -2143,6 +2134,14 @@ subcommands:
                 operand_mode: next_arg
               cardinality: optional_many
 
+        - id: shallow_depth
+          matcher: {kind: any_flag, flags: [--depth, --deepen, --shallow-since, --shallow-exclude]}
+          parameters:
+            - {name: shallow_value, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: optional_many}
+        - {id: shallow_update, matcher: {kind: any_flag, flags: [--unshallow, --update-shallow]}}
+        - {id: set_upstream, matcher: {kind: any_flag, flags: [--set-upstream]}}
+        - {id: negotiate_only, matcher: {kind: any_flag, flags: [--negotiate-only]}}
+
         - id: mode
           matcher:
             kind: any_flag
@@ -2152,7 +2151,6 @@ subcommands:
               - "-q"
               - "--quiet"
               - "--all"
-              - "--set-upstream"
               - "-a"
               - "--append"
               - "--atomic"
@@ -2162,6 +2160,7 @@ subcommands:
               - "--multiple"
               - "-t"
               - "--tags"
+              - "--no-tags"
               - "-n"
               - "-p"
               - "--prune"
@@ -2174,14 +2173,11 @@ subcommands:
               - "-u"
               - "--update-head-ok"
               - "--progress"
-              - "--unshallow"
               - "--refetch"
-              - "--update-shallow"
               - "-4"
               - "--ipv4"
               - "-6"
               - "--ipv6"
-              - "--negotiate-only"
               - "--stdin"
       children: []
       default_behavior: reject_unknown

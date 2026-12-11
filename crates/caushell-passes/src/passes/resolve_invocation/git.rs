@@ -689,6 +689,7 @@ fn apply_prior_git_effects(
         if !declares_index(&raw.bound)
             && !searches_history_diffs(&raw.bound)
             && !hashes_files_through_conversion(&raw.bound)
+            && !declares_fetch_writes(&raw.bound)
             && crate::support::git_hooks::hook_kind(&raw.bound).is_none()
         {
             continue;
@@ -706,6 +707,70 @@ fn apply_prior_git_effects(
             // Raw argument binding cannot rule out a configured executable.
             raw.bound.operation_semantics_unresolved = true;
         }
+    }
+}
+
+fn declares_fetch_writes(bound: &BoundInvocation) -> bool {
+    bound.effects.iter().any(|effect| {
+        matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+            if target.convention == "git.fetch_objects")
+    })
+}
+
+fn bind_fetch_paths(
+    bound: &mut BoundInvocation,
+    gitdir: Option<&str>,
+    common_dir: Option<&str>,
+    objects: Option<&str>,
+    no_repository: bool,
+) {
+    let has = |id| bound.applied_modifiers.iter().any(|modifier| modifier.as_str() == id);
+    let changes_shallow = has("shallow_depth") || has("shallow_update");
+    let sets_upstream = has("set_upstream");
+    let writes = !no_repository && !has("negotiate_only");
+    let mut missing_target = false;
+    bound.effects.retain_mut(|effect| {
+        let EffectTarget::ToolConventionPath(target) = &mut effect.target else {
+            return true;
+        };
+        let path = match target.convention.as_str() {
+            "git.local_config" => {
+                if let Some(common) = common_dir {
+                    target.path = crate::path::join_shell_path(common, "config");
+                }
+                return true;
+            }
+            "git.fetch_head" if writes => {
+                effect.path_access = Some(caushell_profile::PathAccessKind::ContentOpen);
+                gitdir.map(|dir| crate::path::join_shell_path(dir, &target.path))
+            }
+            "git.fetch_objects" if writes => objects.map(str::to_owned),
+            "git.fetch_shallow" if writes && changes_shallow => {
+                common_dir.map(|dir| crate::path::join_shell_path(dir, &target.path))
+            }
+            "git.fetch_config" if writes && sets_upstream => {
+                common_dir.map(|dir| crate::path::join_shell_path(dir, &target.path))
+            }
+            "git.fetch_refs" | "git.fetch_reflogs" | "git.fetch_packed_refs" if writes => {
+                common_dir.map(|dir| crate::path::join_shell_path(dir, &target.path))
+            }
+            id if id.starts_with("git.fetch_") => return false,
+            _ => return true,
+        };
+        if let Some(path) = path {
+            target.path = path;
+        } else {
+            missing_target = true;
+        }
+        true
+    });
+    if missing_target {
+        bound.operation_semantics_unresolved = true;
+        bound.residuals.push(caushell_profile::Residual::new(
+            caushell_profile::ResidualKind::UnboundControlSurface,
+            caushell_profile::ResidualSurface::Control,
+            "Git fetch write location unresolved",
+        ));
     }
 }
 
@@ -734,7 +799,14 @@ pub(super) fn refresh(
             if target.convention == "git.lost_found")
     });
     let filtered_file_hash = hashes_files_through_conversion(&resolved.bound);
-    if !declared_index && !history_search && !filtered_file_hash && hook_kind.is_none() && !writes_lost_found {
+    let fetch = declares_fetch_writes(&resolved.bound);
+    if !declared_index
+        && !history_search
+        && !filtered_file_hash
+        && hook_kind.is_none()
+        && !writes_lost_found
+        && !fetch
+    {
         return;
     }
     let diff = resolved.bound.subcommand_path == ["diff"];
@@ -1437,6 +1509,20 @@ pub(super) fn refresh(
                 }
         });
     if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        if fetch {
+            let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
+                Ok(Some(path)) if !path.is_empty() => cwd.as_ref().map(|base| absolute(base, path)),
+                Ok(None) => common_dir.as_ref().map(|dir| crate::path::join_shell_path(dir, "objects")),
+                _ => None,
+            };
+            bind_fetch_paths(
+                &mut resolved.bound,
+                resolved_gitdir.as_deref(),
+                common_dir.as_deref(),
+                objects.as_deref(),
+                no_repository,
+            );
+        }
         if let Some(index_path) = index_path {
             for effect in &mut resolved.bound.effects {
                 if let EffectTarget::ToolConventionPath(target) = &mut effect.target
