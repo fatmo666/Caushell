@@ -1540,7 +1540,7 @@ pub struct ConfiguredPathTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfiguredPathEnvironmentFallback {
     pub environment: EnvironmentValueSource,
-    pub suffix: String,
+    pub suffix: Option<String>,
 }
 
 /// A tool-level default, not shell expansion. Empty-value handling is declared

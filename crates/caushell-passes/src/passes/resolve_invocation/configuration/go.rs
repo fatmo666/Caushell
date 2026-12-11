@@ -23,7 +23,8 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
     let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
         return;
     };
-    if resolved.bound.subcommand_path != ["test"] {
+    let test = resolved.bound.subcommand_path == ["test"];
+    if !test && resolved.bound.subcommand_path != ["build"] {
         return;
     }
 
@@ -47,19 +48,20 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
             .rev()
             .filter(|flag| {
                 let name = go_flag_name(flag);
-                matches!(
-                    name,
-                    "c" | "o"
-                        | "coverprofile"
-                        | "outputdir"
-                        | "blockprofile"
-                        | "cpuprofile"
-                        | "memprofile"
-                        | "mutexprofile"
-                        | "trace"
-                        | "exec"
-                        | "toolexec"
-                ) && occupied.insert(name)
+                let supported = matches!(name, "o" | "toolexec")
+                    || (test
+                        && matches!(
+                            name,
+                            "c" | "coverprofile"
+                                | "outputdir"
+                                | "blockprofile"
+                                | "cpuprofile"
+                                | "memprofile"
+                                | "mutexprofile"
+                                | "trace"
+                                | "exec"
+                        ));
+                supported && occupied.insert(name)
             })
             .collect();
         let mut input = command.clone();
@@ -79,6 +81,10 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
             resolved.bound = rebound;
             resolved.materialized_projection.invocation = combined;
         }
+    }
+
+    if !test {
+        return;
     }
 
     let arguments = &resolved.materialized_projection.invocation.args;

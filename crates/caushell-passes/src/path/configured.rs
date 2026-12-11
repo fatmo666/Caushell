@@ -231,11 +231,14 @@ pub(crate) fn resolve_configured_path(
     let selected = selected.or_else(|| {
         target.environment_fallbacks.iter().find_map(|source| {
             crate::support::environment_default(&source.environment, record).map(|value| {
-                match value {
-                    SemanticValueResolution::Known(directory) => SemanticValueResolution::Known(
-                        format!("{}/{}", directory.trim_end_matches('/'), source.suffix),
-                    ),
-                    unresolved => unresolved,
+                match (value, &source.suffix) {
+                    (SemanticValueResolution::Known(directory), Some(suffix)) => {
+                        SemanticValueResolution::Known(format!(
+                            "{}/{suffix}",
+                            directory.trim_end_matches('/')
+                        ))
+                    }
+                    (value, _) => value,
                 }
             })
         })

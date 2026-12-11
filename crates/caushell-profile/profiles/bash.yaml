@@ -222,6 +222,7 @@ forms:
 
 modifiers:
   - {id: command_string_mode, matcher: {kind: any_flag, flags: ['-c']}}
+  - {id: skip_startup_files, matcher: {kind: any_flag, flags: [--norc, --noprofile]}}
   - id: startup_shopt
     matcher: {kind: any_flag, flags: ["-O"]}
     constraints: [{kind: requires_flag, flag: "-c"}]

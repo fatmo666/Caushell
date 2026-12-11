@@ -1236,6 +1236,21 @@ subcommands:
       default_behavior: reject_unknown
       extensions: {}
 
+    - name: hash-object
+      option_scope: leading_options
+      forms:
+        - id: hash_stdin
+          selector: {kind: all, items: [{kind: has_modifier, modifier: stdin}, {kind: no_positional_args}]}
+          stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: data, stdout_dependency: inputs}
+      modifiers:
+        - {id: stdin, matcher: {kind: any_flag, flags: [--stdin]}}
+        - {id: no_filters, matcher: {kind: any_flag, flags: [--no-filters]}}
+        - id: object_type
+          matcher: {kind: any_flag, flags: [-t]}
+          parameters:
+            - {name: object_type, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+      children: []
+      default_behavior: reject_unknown
     - name: log
       option_scope: permuted_options
       aliases: [whatchanged]
@@ -1335,7 +1350,7 @@ subcommands:
                 kind: none
             - {kind: open_interactive_escape_surface, target: {kind: none}, surface: {kind: pager, requires_stdout_tty: true, capabilities: [spawn_shell, run_command, launch_external_editor]}}
       modifiers:
-        - {id: history_modes, matcher: {kind: any_flag, flags: ["--oneline", "--all", "--graph", "--no-decorate"]}}
+        - {id: history_modes, matcher: {kind: any_flag, flags: ["--oneline", "--all", "--graph", "--no-decorate", "--source"]}}
         - id: history_message_filter
           matcher: {kind: any_flag, flags: [--grep]}
           parameters:
@@ -1423,6 +1438,38 @@ subcommands:
           stream_contract: {stdin_mode: data_optional, stdout_mode: data, stderr_mode: opaque}
       modifiers:
         - {id: search_modes, matcher: {kind: any_flag, flags: ["-n", "--line-number", "-P", "--perl-regexp", "-E", "--extended-regexp", "-G", "--basic-regexp", "-F", "--fixed-strings", "-h", "--no-filename", "-i", "--ignore-case", "-v", "--invert-match"]}}
+        - {id: file_list, matcher: {kind: any_flag, flags: [-l, --files-with-matches, --name-only, -L, --files-without-match]}}
+      children: []
+      default_behavior: reject_unknown
+      extensions: {}
+
+    - name: format-patch
+      option_scope: permuted_options
+      forms:
+        - id: stdout_patches_no_pager
+          selector:
+            kind: all
+            items: [{kind: has_modifier, modifier: stdout}, {kind: has_modifier, modifier: no_pager}]
+          parameters: &format_patch_revisions
+            - {name: revisions, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          effects: &format_patch_output
+            - {kind: read_path, target: {kind: none}}
+            - {kind: transform_data, target: {kind: none}}
+          stream_contract: &format_patch_streams {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
+        - id: stdout_patches
+          selector:
+            kind: all
+            items: [{kind: has_modifier, modifier: stdout}, {kind: not, item: {kind: has_modifier, modifier: no_pager}}]
+          parameters: *format_patch_revisions
+          effects: *format_patch_output
+          stream_contract: *format_patch_streams
+      modifiers:
+        - id: stdout
+          matcher: {kind: any_flag, flags: [--stdout]}
+          effects_when: {unless_forms: [stdout_patches_no_pager]}
+          effects: [{kind: open_interactive_escape_surface, target: {kind: none}, surface: {kind: pager, requires_stdout_tty: true, capabilities: [spawn_shell, run_command, launch_external_editor]}}]
+        - {id: patch_count, matcher: {kind: any_flag, flags: ["-0", "-1", "-2", "-3", "-4", "-5", "-6", "-7", "-8", "-9"]}}
+        - {id: keep_subject, matcher: {kind: any_flag, flags: [-k, --keep-subject]}}
       children: []
       default_behavior: reject_unknown
       extensions: {}

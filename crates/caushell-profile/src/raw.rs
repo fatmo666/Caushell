@@ -1324,7 +1324,7 @@ impl Default for RawEffectTarget {
 #[serde(deny_unknown_fields)]
 pub struct RawConfiguredPathEnvironmentFallback {
     pub environment: RawEnvironmentValueSource,
-    pub suffix: String,
+    pub suffix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

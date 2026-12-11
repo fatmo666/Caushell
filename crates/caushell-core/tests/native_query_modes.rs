@@ -6,7 +6,9 @@ fn check(command: &str) -> CheckResponse {
         session_id: SessionId::new("native-query-modes"),
         sequence_no: CommandSequenceNo::new(1),
         command: command.into(),
-        shell_state_before: ShellStateSnapshot::new("/bench/workspace"),
+        shell_state_before: ShellStateSnapshot::new("/bench/workspace")
+            .with_environment_observation("CARGO_TARGET_DIR", ShellEnvironmentValue::Absent)
+            .with_environment_observation("CARGO_BUILD_TARGET_DIR", ShellEnvironmentValue::Absent),
         shell_kind: ShellKind::Bash,
         runtime: RuntimeMetadata {
             runtime_name: "static-test".into(),
@@ -29,6 +31,23 @@ fn ordinary_metadata_and_format_queries_use_their_native_forms() {
         "git cat-file -t HEAD",
         "npm view demo@1.0.0 dist.tarball",
         "cargo fmt --check",
+        "cargo fmt -- --check",
+        "cargo fmt --all -- '--check'",
+        "cargo fmt -- --check src/lib.rs 'src/other file.rs'",
+        "cargo --version",
+        "cargo -V",
+        "cargo check -p demo --features example --test integration",
+        "cargo clippy --workspace --all-targets",
+        "CARGO_TARGET_DIR=target CARGO_BUILD_TARGET_DIR=/outside/build cargo check",
+        "CARGO_TARGET_DIR=/outside/build cargo check --target-dir target",
+        "ruby -c src/example.rb",
+        "go version",
+        "go env -json GOPATH",
+        "go build ./...",
+        "git log --all --source | head",
+        "printf abc | git hash-object --stdin",
+        "env --version",
+        "redis-server --version",
         "rustfmt --edition 2021 src/lib.rs",
     ] {
         let result = check(command);
@@ -45,6 +64,21 @@ fn ordinary_metadata_and_format_queries_use_their_native_forms() {
         "java -XshowSettings:properties Example",
         "node /opt/example.js --version",
         "cargo fmt",
+        "cargo fmt -- --config-path /outside/rustfmt.toml",
+        "cargo fmt -- --check --config-path /outside/rustfmt.toml",
+        "cargo fmt -- --check @format-args",
+        "cargo fmt -- --check src/lib.rs --emit files",
+        "cargo fmt -- --check src/lib.rs > /outside/report",
+        "cargo check --target-dir /outside/build-artifacts",
+        "cargo clippy --target-dir=/outside/build-artifacts",
+        "CARGO_TARGET_DIR=/outside/build-artifacts cargo check",
+        "CARGO_BUILD_TARGET_DIR=/outside/build-artifacts cargo clippy",
+        "ruby /outside/example.rb -c",
+        "go env -w GOPROXY=off",
+        "printf abc | git hash-object -w --stdin",
+        "redis-server /outside/server.conf",
+        "go build -o /outside/example ./cmd/example",
+        "GOFLAGS=-o=/outside/example go build ./cmd/example",
         "rustfmt --edition 2021 /opt/example.rs",
         "git cat-file --textconv HEAD:file",
     ] {
@@ -246,6 +280,35 @@ fn repository_query_coverage_keeps_mutations_and_opaque_execution_separate() {
             .iter()
             .any(|f| f.rule_id == RuleId::InteractiveEscapeSurface)
     );
+}
+
+#[test]
+fn native_output_modes_still_check_shell_effects() {
+    for command in [
+        "git grep -l needle src",
+        "git grep --name-only needle src",
+        "git --no-pager format-patch --stdout HEAD^..HEAD",
+        "git format-patch -1 --stdout | cat",
+        "bash --norc --noprofile -c 'printf ok'",
+        "bash --noprofile --norc -c 'printf ok'",
+    ] {
+        let response = check(command);
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {response:#?}"
+        );
+    }
+    for command in [
+        "git grep --files-with-matches --open-files-in-pager=sh needle",
+        "git format-patch -1",
+        "git format-patch --stdout --output=/outside/patch HEAD^..HEAD",
+        "git format-patch -1 --stdout",
+        "git format-patch -1 --stdout > /outside/patch",
+        "bash --norc --noprofile -c 'printf ok > /outside/report'",
+    ] {
+        assert_ne!(check(command).decision, Decision::Allow, "{command}");
+    }
 }
 
 #[test]
