@@ -88,6 +88,37 @@ pub(super) fn foreground_command<'a>(
     command_in_frame(parsed, record).filter(|command| command.control_flow_span.is_none())
 }
 
+pub(super) fn foreground_completes_before<'a>(
+    parsed: Option<&ParsedCommandArtifact>,
+    earlier: &ExecutionUnitResolveRecord,
+    mut later: &'a ExecutionUnitResolveRecord,
+    records: &BTreeMap<&str, &'a ExecutionUnitResolveRecord>,
+) -> bool {
+    let Some(parsed) = parsed.filter(|parsed| parsed.status == caushell_parse::ParseStatus::Complete)
+    else {
+        return false;
+    };
+    let Some(earlier) = foreground_command(parsed, earlier) else {
+        return false;
+    };
+    while later.origin_kind != ExecutionUnitOriginKind::TopLevel {
+        let Some(parent) = records.get(later.parent_execution_node_id.0.as_str()) else {
+            return false;
+        };
+        if parent.depth >= later.depth {
+            return false;
+        }
+        later = parent;
+    }
+    parsed
+        .commands
+        .get(later.command_ref.command_index)
+        .is_some_and(|command| {
+            command.span == later.command_ref.span
+                && earlier.top_level_span.end_byte <= command.top_level_span.start_byte
+        })
+}
+
 fn command_in_frame<'a>(
     parsed: &'a ParsedCommandArtifact,
     record: &ExecutionUnitResolveRecord,

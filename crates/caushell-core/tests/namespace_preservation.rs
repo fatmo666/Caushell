@@ -175,6 +175,73 @@ fn bash_pid_redirect_keeps_the_directory_proof_and_namespace_checks() {
 }
 
 #[test]
+fn a_later_formatter_does_not_invalidate_an_earlier_file_redirection() {
+    for entry in [FilesystemEntry::File, FilesystemEntry::Missing] {
+        for command in [
+            "printf 'package test\\n' > source.go && gofmt -w source.go",
+            "cat >> source.go <<'EOF'\n// comment\nEOF\ngofmt -w source.go",
+            "printf 'package test\\n' > source.go && gofmt -w source.go | cat",
+        ] {
+            allowed(command, Namespace::ordinary().set("/workspace/source.go", entry.clone()));
+        }
+    }
+    let temp_command = "printf 'package test\\n' > /tmp/source.go && gofmt -w /tmp/source.go";
+    allowed(temp_command, Namespace::ordinary());
+    allowed(
+        temp_command,
+        Namespace::ordinary()
+            .set("/private", FilesystemEntry::Directory)
+            .set("/private/tmp", FilesystemEntry::Directory)
+            .set("/tmp", FilesystemEntry::Symlink { target: "/private/tmp".into() }),
+    );
+
+    let command = "printf 'package test\\n' > source.go && gofmt -w source.go";
+    let link = FilesystemEntry::Symlink { target: "/outside/secret".into() };
+    let result = check(command, Namespace::ordinary().set("/workspace/source.go", link));
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+
+    for command in [
+        "printf 'package test\\n' > source.go & gofmt -w source.go",
+        "printf 'package test\\n' > source.go | gofmt -w source.go",
+    ] {
+        let result = check(command, Namespace::ordinary().set("/workspace/source.go", FilesystemEntry::File));
+        assert!(result.decision_trace.path_targets.iter().any(|target| {
+            matches!(&target.resolution, SemanticResolution::Unresolved { gap }
+                if gap.kind == SemanticGapKind::NamespaceMutation)
+        }), "{command}: {:?}", result.reasons);
+    }
+    let outside = check(
+        "printf 'package test\\n' > /outside/source.go && gofmt -w /outside/source.go",
+        Namespace::ordinary(),
+    );
+    assert_eq!(outside.decision, Decision::NeedApproval, "{:?}", outside.reasons);
+}
+
+#[test]
+fn a_later_formatter_does_not_invalidate_an_earlier_regular_copy() {
+    for command in [
+        "cp input.go output.go && gofmt -w output.go",
+        "cp input.go output.go; gofmt -w output.go | cat",
+    ] {
+        for entry in [FilesystemEntry::File, FilesystemEntry::Missing] {
+            allowed(
+                command,
+                Namespace::ordinary()
+                    .set("/workspace/input.go", FilesystemEntry::File)
+                    .set("/workspace/output.go", entry),
+            );
+        }
+        let result = check(
+            command,
+            Namespace::ordinary()
+                .set("/workspace/input.go", FilesystemEntry::File)
+                .set("/workspace/output.go", FilesystemEntry::Symlink { target: "/outside/source.go".into() }),
+        );
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn removing_an_ordinary_leaf_preserves_its_parent_lookup() {
     for present in [false, true] {
         let mut ns = Namespace::ordinary();

@@ -315,7 +315,32 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                             return false;
                         }
                     }
-                    overlaps
+                    // A later rewrite cannot change a path already used by a
+                    // completed foreground write.
+                    if !overlaps
+                        || inputs[*other].declared_namespace_effect
+                            != Some(PathNamespaceEffect::FileOrDirectoryTreeWrite)
+                    {
+                        return overlaps;
+                    }
+                    let target = &inputs[index];
+                    let writes_ordinary_leaf = target.namespace_effect
+                        == Some(PathNamespaceEffect::RegularFileWrite)
+                        && matches!(
+                            &resolution,
+                            SemanticResolution::Resolved {
+                                value: PathResolution::Concrete { path },
+                            } if namespace_state::ordinary_leaf(path, &observations)
+                        );
+                    !((target.fact.effect_key.starts_with("redirect:") || writes_ordinary_leaf)
+                        && records
+                            .get(target.fact.source_node_id.as_str())
+                            .zip(records.get(inputs[*other].fact.source_node_id.as_str()))
+                            .is_some_and(|(earlier, later)| {
+                                directory_setup::foreground_completes_before(
+                                    ctx.parsed_command(), earlier, later, &records,
+                                )
+                            }))
                 });
             if comparisons > 65536 {
                 resolution = unresolved(

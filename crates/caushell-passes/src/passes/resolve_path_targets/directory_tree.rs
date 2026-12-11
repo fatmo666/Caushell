@@ -5,7 +5,7 @@ use crate::path::namespace::{NamespaceResolver, unresolved};
 use caushell_profile::DirectoryFileSelection;
 use caushell_runner::{DirectoryReadBudget, FilesystemView};
 use caushell_types::*;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 pub(super) fn resolve(
     input: &Input,
@@ -116,10 +116,24 @@ pub(super) fn resolve(
                                     caushell_query::path_is_within_root(&path, entry)
                                 })
                         {
-                            return Err(
-                                "missing bounded target root lacks an observed execution directory"
-                                    .into(),
-                            );
+                            let observed_parent = Path::new(&path).parent().is_some_and(|parent| {
+                                observations.iter().any(|observation| {
+                                    observation.entry == FilesystemEntry::Directory
+                                        && Path::new(&observation.path) == parent
+                                })
+                            });
+                            if !accepts_file
+                                || evidence.roots.as_slice() != std::slice::from_ref(&path)
+                                || !observed_parent
+                            {
+                                return Err(
+                                    "missing bounded target root lacks an observed execution directory"
+                                        .into(),
+                                );
+                            }
+                            // Another command can create this entry before use.
+                            // Retain the subtree bound for overlap checks.
+                            file_only = false;
                         }
                     }
                     continue;
