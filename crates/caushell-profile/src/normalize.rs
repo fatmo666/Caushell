@@ -3369,6 +3369,7 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
         path_access: raw.path_access,
         namespace_effect: raw.namespace_effect,
         directory_file_selection: None,
+        excluded_path_component: None,
         path_scope: raw.path_scope.map(|scope| match scope {
             crate::RawPathScope::Subtree {
                 escape_modifiers,

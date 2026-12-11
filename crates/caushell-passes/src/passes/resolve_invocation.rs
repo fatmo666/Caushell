@@ -3,7 +3,7 @@ mod argument_fields;
 mod command_name_substitution;
 mod configuration;
 mod pipeline_operand_proofs;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use caushell_profile::{
     ArgumentBindingSource, BoundParameter, BoundValue, EffectKind, EffectTarget,
@@ -985,6 +985,7 @@ fn config_defined_task_frontier_entries(
             source_scopes,
             initial,
             None,
+            Some(&ctx.filesystem_view()),
         )
     };
     let content = if matches!(dialect, ManifestTaskDialect::Pnpm | ManifestTaskDialect::Yarn) {
@@ -1083,6 +1084,7 @@ fn source_visible_file_content(
     source_scopes: &[PayloadSourceScope],
     entry_content: Option<crate::support::StaticFileContent>,
     directory_entry_mutation: Option<&crate::support::PathMutationFilter<'_>>,
+    filesystem: Option<&Arc<dyn caushell_runner::FilesystemView>>,
 ) -> crate::support::StaticFileContent {
     let mut content = entry_content;
     for scope in source_scopes {
@@ -1111,6 +1113,7 @@ fn source_visible_file_content(
             &cwds,
             content,
             directory_entry_mutation,
+            filesystem,
         ));
     }
     let content = crate::support::static_file_content_before_scoped_command(
@@ -1124,6 +1127,7 @@ fn source_visible_file_content(
         &execution_cwds,
         content,
         directory_entry_mutation,
+        filesystem,
     );
     content
 }
@@ -12307,6 +12311,7 @@ fn script_file_payload_candidates_from_literal_writes(
                     &observations,
                     &cwds,
                     &context.source_scopes,
+                    None,
                     None,
                     None,
                 ) {

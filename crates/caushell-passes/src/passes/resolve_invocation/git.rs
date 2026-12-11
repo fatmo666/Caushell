@@ -676,6 +676,27 @@ fn hashes_files_through_conversion(bound: &BoundInvocation) -> bool {
         && !bound.applied_modifiers.iter().any(|id| id.as_str() == "no_filters")
 }
 
+fn writes_patch_worktree(effect: &caushell_profile::Effect) -> bool {
+    matches!(
+        effect.target,
+        EffectTarget::MutationScope(caushell_profile::MutationScopeTarget::RepositoryWorktree {
+            path_set: caushell_types::RepositoryWorktreePathSet::PatchSelectedTracked, ..
+        })
+    ) && effect.kind == EffectKind::WritePath
+}
+
+fn uses_protected_patch_paths(bound: &BoundInvocation) -> bool {
+    bound.subcommand_path == ["apply"]
+        && !declares_index(bound)
+        && !bound.operation_semantics_unresolved
+        && bound.residuals.is_empty()
+        && !bound.owned_option_flags.iter().any(|flag| {
+            matches!(flag, ArgumentBindingSource::FollowingFlag { flag_name, .. }
+                if matches!(flag_name.as_str(), "--unsafe-paths" | "-N" | "--intent-to-add"))
+        })
+        && bound.effects.iter().any(writes_patch_worktree)
+}
+
 fn apply_prior_git_effects(
     observations: &mut [(ResolveInvocationArtifactResult, SessionBindings)],
     before: usize,
@@ -686,7 +707,9 @@ fn apply_prior_git_effects(
         let ResolveInvocationArtifactResult::Resolved(raw) = result else {
             continue;
         };
-        if !declares_index(&raw.bound)
+        let protected_patch = uses_protected_patch_paths(&raw.bound);
+        if !protected_patch
+            && !declares_index(&raw.bound)
             && !searches_history_diffs(&raw.bound)
             && !hashes_files_through_conversion(&raw.bound)
             && !declares_fetch_writes(&raw.bound)
@@ -703,7 +726,7 @@ fn apply_prior_git_effects(
         {
             *result = record.result.clone();
             *bindings = record.bindings.clone();
-        } else {
+        } else if !protected_patch {
             // Raw argument binding cannot rule out a configured executable.
             raw.bound.operation_semantics_unresolved = true;
         }
@@ -800,7 +823,9 @@ pub(super) fn refresh(
     });
     let filtered_file_hash = hashes_files_through_conversion(&resolved.bound);
     let fetch = declares_fetch_writes(&resolved.bound);
-    if !declared_index
+    let protected_patch = uses_protected_patch_paths(&resolved.bound);
+    if !protected_patch
+        && !declared_index
         && !history_search
         && !filtered_file_hash
         && hook_kind.is_none()
@@ -919,7 +944,7 @@ pub(super) fn refresh(
         })
         .sum::<usize>();
     let mut inputs = Inputs {
-        view: filesystem,
+        view: filesystem.clone(),
         visible: Box::new(|p| {
             // Start from the request's entry view, then apply source-visible
             // effects from the enclosing scopes and the current command list.
@@ -938,6 +963,7 @@ pub(super) fn refresh(
                     cwds,
                     content,
                     None,
+                    Some(&filesystem),
                 ));
             }
             source_visible_file_content(
@@ -952,6 +978,7 @@ pub(super) fn refresh(
                 &[],
                 content,
                 None,
+                Some(&filesystem),
             )
         }),
         paths: vec![],
@@ -1508,7 +1535,19 @@ pub(super) fn refresh(
                     ConfiguredExecutionValue::Command { .. } => true,
                 }
         });
-    if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+    if protected_patch && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        // The native patch path check protects .git. A configured conversion
+        // helper has its own effects and cannot prove that exclusion.
+        if inputs.evidence.complete
+            && state.conversion_filter_keys().is_empty()
+            && !state.has_smudge_filter()
+        {
+            for effect in resolved.bound.effects.iter_mut().filter(|effect| writes_patch_worktree(effect)) {
+                effect.excluded_path_component = Some(".git");
+            }
+        }
+        resolved.bound.native_configuration_resolved = true;
+    } else if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
         if fetch {
             let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
                 Ok(Some(path)) if !path.is_empty() => cwd.as_ref().map(|base| absolute(base, path)),

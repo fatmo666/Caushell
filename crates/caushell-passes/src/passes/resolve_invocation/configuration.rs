@@ -273,6 +273,7 @@ fn resolve_project_configuration(
         &context.entry_cwd,
         &observations,
     );
+    let view = ctx.filesystem_view();
     let source_content = |paths: &[&str]| {
         if index == 0 && context.source_scopes.is_empty() {
             StaticFileContent::Unobserved
@@ -289,10 +290,10 @@ fn resolve_project_configuration(
                 &context.source_scopes,
                 Some(StaticFileContent::Unobserved),
                 None,
+                Some(&view),
             )
         }
     };
-    let view = ctx.filesystem_view();
     let mut files = ConfigurationFiles {
         namespace: NamespaceResolver::new(view.clone()),
         view: view.as_ref(),
@@ -331,7 +332,7 @@ fn resolve_project_configuration(
                 };
                 matches!(source_visible_file_content(
                     registry, session, request, parsed, index, paths, &observations, &cwds,
-                    &context.source_scopes, Some(StaticFileContent::Unobserved), Some(&affects_entry),
+                    &context.source_scopes, Some(StaticFileContent::Unobserved), Some(&affects_entry), Some(&view),
                 ), StaticFileContent::Unobserved)
             };
             cargo::resolve(cwd, &environment, &mut files, &directory_unchanged, ctx, &mut resolved.bound);

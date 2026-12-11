@@ -128,6 +128,7 @@ pub(super) fn resolve(
                                 &context.source_scopes,
                                 Some(StaticFileContent::Unobserved),
                                 None,
+                                Some(&view),
                             ),
                             StaticFileContent::Unobserved
                         ))

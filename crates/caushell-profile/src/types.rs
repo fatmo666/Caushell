@@ -1647,6 +1647,8 @@ pub struct Effect {
     pub directory_file_selection: Option<DirectoryFileSelection>,
     /// Opt-in root-inclusive traversal domain, distinct from a single entry.
     pub path_scope: Option<PathScope>,
+    /// Path component excluded by a resolved native write scope.
+    pub excluded_path_component: Option<&'static str>,
     pub interactive_escape_surface: Option<InteractiveEscapeSurface>,
     pub catastrophic: CatastrophicEffectMetadata,
     pub host_risk: HostRiskEffectMetadata,
@@ -1673,6 +1675,7 @@ impl Effect {
             namespace_effect: None,
             directory_file_selection: None,
             path_scope: None,
+            excluded_path_component: None,
             interactive_escape_surface: None,
             catastrophic: CatastrophicEffectMetadata::default(),
             host_risk: HostRiskEffectMetadata::default(),

@@ -737,7 +737,8 @@ pub(super) fn known_content(
         );
     }
     let request = ctx.request();
-    let entry_content = current_file_content_at_entry(request, ctx.filesystem_view().as_ref());
+    let filesystem = ctx.filesystem_view();
+    let entry_content = current_file_content_at_entry(request, filesystem.as_ref());
     static_file_content_before_scoped_command(
         QuerySession::new(session.graph(), session.summary()),
         registry,
@@ -749,5 +750,6 @@ pub(super) fn known_content(
         &cwds,
         entry_content,
         None,
+        Some(&filesystem),
     )
 }
