@@ -98,6 +98,31 @@ fn clean() -> Files {
         .git_directory("/workspace/.git", "/workspace/.git")
         .config("/workspace/.git/config", "")
 }
+
+#[test]
+fn patch_write_scope_preserves_repository_metadata() {
+    for command in [
+        "git apply input.patch && git status --short",
+        "git apply --check input.patch && git apply input.patch && git status --short && git diff --stat",
+    ] {
+        check(command, clean(), Decision::Allow);
+    }
+
+    for command in [
+        "git apply input.patch && git config --local core.fsmonitor true && git status --short",
+        "git -c filter.fixture.smudge=cat apply input.patch && git status --short",
+        "git apply --unsafe-paths input.patch && git status --short",
+    ] {
+        check(command, clean(), Decision::NeedApproval);
+    }
+
+    let separate_metadata = Files::default()
+        .config("/workspace/.git", "gitdir: metadata\n")
+        .git_directory("/workspace/metadata", "/workspace/metadata")
+        .config("/workspace/metadata/config", "");
+    check("git apply input.patch && git status --short", separate_metadata, Decision::NeedApproval);
+}
+
 #[test]
 fn missing_git_configuration_is_an_input_gap_and_still_requires_approval() {
     let mut files = clean();

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use caushell_graph::{NodeId, NodeKind};
 use caushell_parse::{CommandFact, CommandTokenKind, ParsedCommandArtifact, RedirectionKind};
@@ -142,6 +143,7 @@ pub(crate) fn static_file_content_before_scoped_command(
     cwds: &[caushell_runner::EffectiveCwd],
     initial: Option<StaticFileContent>,
     directory_entry_mutation: Option<&PathMutationFilter<'_>>,
+    filesystem: Option<&Arc<dyn FilesystemView>>,
 ) -> StaticFileContent {
     if before_command_index > MAX_STATIC_FILE_EVENTS {
         return StaticFileContent::Unknown;
@@ -171,6 +173,7 @@ pub(crate) fn static_file_content_before_scoped_command(
             request.home.as_deref(),
             required_success,
             directory_entry_mutation,
+            filesystem,
             &mut state,
         );
     }
@@ -219,11 +222,31 @@ fn historical_static_file_content(
                 request.home.as_deref(),
                 false,
                 None,
+                None,
                 &mut state,
             );
         }
     }
     state
+}
+
+fn observed_path_exclusion(
+    filesystem: Option<&Arc<dyn FilesystemView>>,
+    path: &str,
+    root: &str,
+    excluded_component: &str,
+) -> bool {
+    let Some(filesystem) = filesystem else {
+        return false;
+    };
+    if !Path::new(path).strip_prefix(root).is_ok_and(|relative| {
+        relative.components().any(|part| part == Component::Normal(excluded_component.as_ref()))
+    }) {
+        return false;
+    }
+    let (resolution, _) =
+        NamespaceResolver::new(filesystem.clone()).resolve(path, PathTargetAccess::Follow);
+    matches!(resolution, SemanticResolution::Resolved { value } if value.concrete_path() == Some(path))
 }
 
 fn update_static_file_content(
@@ -238,6 +261,7 @@ fn update_static_file_content(
     home: Option<&str>,
     required_success: bool,
     directory_entry_mutation: Option<&PathMutationFilter<'_>>,
+    filesystem: Option<&Arc<dyn FilesystemView>>,
     state: &mut StaticFileContent,
 ) {
     use caushell_profile::{EffectKind, ResolveInvocationArtifactResult};
@@ -284,16 +308,18 @@ fn update_static_file_content(
         .any(|t| {
             (t.cwd_dependent && cwd.is_none())
                 || t.resolution.concrete_path().is_none_or(|target| {
+                    let effect = bound.and_then(|invocation| invocation.effects.get(t.effect_index));
                     paths.iter().any(|path| {
-                        target == *path
+                        (target == *path
                             || path
                                 .strip_prefix(target)
-                                .is_some_and(|suffix| suffix.starts_with('/'))
+                                .is_some_and(|suffix| suffix.starts_with('/')))
+                            && !effect.and_then(|effect| effect.excluded_path_component)
+                                .is_some_and(|component| {
+                                    observed_path_exclusion(filesystem, path, target, component)
+                                })
                     }) || directory_entry_mutation.is_some_and(|affects_entry| {
-                        let effect = bound
-                            .and_then(|invocation| invocation.effects.get(t.effect_index))
-                            .and_then(|effect| effect.namespace_effect);
-                        affects_entry(Path::new(target), effect)
+                        affects_entry(Path::new(target), effect.and_then(|effect| effect.namespace_effect))
                     })
                 })
         })
