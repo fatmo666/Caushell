@@ -46,6 +46,7 @@ fn startup_paths(r: &CheckResponse) -> Vec<String> {
 fn startup_policies_follow_execution_exports_through_all_assignment_forms() {
     let cases = [
         "BASH_ENV=/work/external/startup.sh bash -c 'printf BODY'",
+        "BASH_ENV=/work/external/startup.sh bash --norc --noprofile -c 'printf BODY'",
         "export BASH_ENV=/work/external/startup.sh; bash -c 'printf BODY'",
         "BASH_ENV=/work/external/startup.sh; export BASH_ENV; bash -c 'printf BODY'",
         "f() { export BASH_ENV=/work/external/startup.sh; }; f; bash -c 'printf BODY'",

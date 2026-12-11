@@ -166,24 +166,31 @@ subcommands:
       option_scope: leading_options
       forms:
         - id: check_formatting
-          selector: {kind: has_modifier, modifier: check}
-          remaining_selector: {kind: no_positional_args}
-          effects: &format_check
+          selector:
+            kind: any
+            items:
+              - kind: all
+                items:
+                  - {kind: has_modifier, modifier: check}
+                  - {kind: no_positional_args}
+              - kind: all
+                items:
+                  - {kind: has_dash_dash}
+                  - {kind: not, item: {kind: has_positional_before_dash_dash_at, index: 0}}
+                  - {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: --check}}
+          parameters:
+            - {name: rustfmt_check, semantic: *plain, binding: {kind: next_positional_after_dashdash}, cardinality: optional_one}
+            - name: input_paths
+              semantic: {kind: path, role: read, purpose: generic_operand}
+              binding: {kind: remaining_positionals_after_dash_dash}
+              cardinality: optional_many
+              value_constraints: [{kind: require_match, pattern: '\A[^@-][\s\S]*\z'}]
+          effects:
             - {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
             - {kind: load_config, target: {kind: tool_convention_path, path: rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: transform_data, target: {kind: none}}
-        - id: check_forwarded_formatting
-          selector:
-            kind: all
-            items:
-              - {kind: has_dash_dash}
-              - {kind: not, item: {kind: has_positional_before_dash_dash_at, index: 0}}
-              - {kind: exact_positional_count, count: 1}
-              - {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: --check}}
-          parameters:
-            - {name: rustfmt_options, semantic: *plain, binding: {kind: remaining_positionals_after_dash_dash}, cardinality: required_one}
-          effects: *format_check
+            - {kind: read_path, target: {kind: slot, name: input_paths}}
       modifiers:
         - {id: check, matcher: {kind: any_flag, flags: [--check]}}
         - {id: all, matcher: {kind: any_flag, flags: [--all]}}
