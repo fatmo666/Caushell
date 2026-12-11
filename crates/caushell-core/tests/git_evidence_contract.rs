@@ -144,6 +144,44 @@ fn check(command: &str, files: Files, expected: Decision) -> CheckResponse {
 }
 
 #[test]
+fn fetch_binds_metadata_to_the_effective_repository() {
+    for option in ["", "--depth 10", "--depth=10", "--dry-run --depth=10"] {
+        let mut files = Files::clean();
+        files.repository = false;
+        files.files.extend([
+            ("/workspace/.git".into(), "gitdir: metadata/worktree\n".into()),
+            ("/workspace/metadata/worktree/HEAD".into(), "ref: refs/heads/main\n".into()),
+            ("/workspace/metadata/worktree/commondir".into(), "..\n".into()),
+            ("/workspace/metadata/objects/pack/.keep".into(), String::new()),
+            ("/workspace/metadata/refs/heads/main".into(), String::new()),
+        ]);
+        let response = check(&format!("git fetch {option} origin"), files, Decision::Allow);
+        let writes = response.decision_trace.path_targets.iter()
+            .filter(|target| target.operation == PathTargetOperation::Write)
+            .filter_map(|target| target.spelling.as_deref())
+            .collect::<Vec<_>>();
+        if option.starts_with("--dry-run") {
+            assert!(writes.is_empty(), "{writes:?}");
+            continue;
+        }
+        assert!(writes.contains(&"/workspace/metadata/worktree/FETCH_HEAD"), "{writes:?}");
+        assert!(writes.contains(&"/workspace/metadata/objects"), "{writes:?}");
+        assert!(writes.contains(&"/workspace/metadata/refs"), "{writes:?}");
+        assert_eq!(writes.contains(&"/workspace/metadata/shallow"), !option.is_empty());
+    }
+}
+
+#[test]
+fn fetch_follows_the_fetch_head_target() {
+    let mut files = Files::clean();
+    files.links.insert("/workspace/.git/FETCH_HEAD".into(), "/opt/fetch-result".into());
+    files.files.insert("/opt/fetch-result".into(), String::new());
+
+    let response = check("git fetch origin", files, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|reason| reason.contains("/opt/fetch-result")));
+}
+
+#[test]
 fn observed_git_consumer_preserves_the_producer_proof() {
     for command in [
         "find . -name a | xargs git diff --",
