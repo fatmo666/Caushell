@@ -5,7 +5,8 @@ use std::{
 
 use caushell_profile::{
     BoundInvocation, Effect, EffectKind, EffectTarget, ExecutionEnvironment, PathAccessKind,
-    PathPurpose, ToolConventionPathTarget, mark_configuration_pending,
+    PathPurpose, ProjectedArgKind, ProjectedInvocation, ToolConventionPathTarget, argument_structure,
+    mark_configuration_pending,
 };
 use caushell_runner::{MAX_SOURCE_FILE_BYTES, RunnerContext};
 use caushell_types::{
@@ -16,7 +17,64 @@ use toml::{Table, Value};
 
 use super::{ConfigurationFiles, existing_path};
 use crate::path::{normalize_shell_path, shell_pattern_matches_path};
-use crate::support::PathMutationFilter;
+use crate::support::{PathMutationFilter, config_tasks::decoded_task_arguments};
+
+fn forwarded_arguments(invocation: &ProjectedInvocation) -> Option<Vec<String>> {
+    invocation.args.iter()
+        .skip_while(|arg| arg.kind != ProjectedArgKind::DashDash)
+        .skip(1)
+        .map(|arg| argument_structure(arg).exact_value().map(str::to_owned))
+        .collect()
+}
+
+pub(super) fn resolve_clippy_arguments(bound: &mut BoundInvocation, invocation: &ProjectedInvocation) {
+    let Some(arguments) = forwarded_arguments(invocation) else {
+        mark_configuration_pending(bound, "Clippy compiler arguments are unresolved");
+        return;
+    };
+    let mut arguments = arguments.iter().map(String::as_str);
+    while let Some(argument) = arguments.next() {
+        let (option, inline) = argument
+            .split_once('=')
+            .map_or((argument, None), |(name, value)| (name, Some(value)));
+        if matches!(option, "--cap-lints" | "--diagnostic-width") {
+            let value = inline.or_else(|| arguments.next());
+            let recognized = if option == "--diagnostic-width" {
+                value.is_some_and(|width| width.parse::<usize>().is_ok())
+            } else {
+                matches!(value, Some("allow" | "warn" | "force-warn" | "deny" | "forbid"))
+            };
+            if !recognized {
+                mark_configuration_pending(bound, "Clippy forwards unmodeled compiler arguments");
+                return;
+            }
+            continue;
+        }
+        let level = ["-A", "-W", "-D", "-F"]
+            .into_iter()
+            .find_map(|flag| argument.strip_prefix(flag));
+        let lint = match level {
+            Some("") => arguments.next(),
+            Some(lint) => Some(lint),
+            None => match option {
+                "--allow" | "--warn" | "--deny" | "--forbid" | "--force-warn" => {
+                    inline.or_else(|| arguments.next())
+                }
+                _ => None,
+            },
+        };
+        if !lint.is_some_and(|name| {
+            !name.is_empty()
+                && name.as_bytes()[0].is_ascii_alphabetic()
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':')
+                })
+        }) {
+            mark_configuration_pending(bound, "Clippy forwards unmodeled compiler arguments");
+            return;
+        }
+    }
+}
 
 pub(super) fn resolve(
     cwd: Option<&str>,
@@ -25,6 +83,7 @@ pub(super) fn resolve(
     directory_unchanged: &dyn Fn(&[&str], &PathMutationFilter<'_>) -> bool,
     ctx: &mut RunnerContext,
     bound: &mut BoundInvocation,
+    invocation: &ProjectedInvocation,
 ) {
     if !matches!(environment.scalar("RUSTFMT"), Ok(None | Some("rustfmt"))) {
         mark_configuration_pending(bound, "cargo fmt uses a custom or unresolved formatter");
@@ -38,6 +97,19 @@ pub(super) fn resolve(
         mark_configuration_pending(bound, detail);
         return;
     }
+    let Some(packages) = decoded_task_arguments(bound, "format_packages") else {
+        mark_configuration_pending(bound, "cargo fmt package selection is unresolved");
+        return;
+    };
+    let Some(additional_sources) = decoded_task_arguments(bound, "additional_sources") else {
+        mark_configuration_pending(bound, SOURCE_UNRESOLVED);
+        return;
+    };
+    if forwarded_arguments(invocation).as_deref() != Some(additional_sources.as_slice()) {
+        mark_configuration_pending(bound, "cargo fmt forwards unmodeled formatter arguments");
+        return;
+    }
+    let all = bound.applied_modifiers.iter().any(|modifier| modifier.as_str() == "all");
     let mut discovery = FormatterSources {
         files,
         directory_unchanged,
@@ -47,8 +119,18 @@ pub(super) fn resolve(
         sources: BTreeSet::new(),
         visited: BTreeSet::new(),
         unresolved_source: None,
+        packages: if all { &[] } else { &packages },
+        all,
     };
-    if let Err(detail) = discovery.find_project(cwd) {
+    let result = (|| {
+        let directory = Path::new(cwd.ok_or(MANIFEST_UNRESOLVED)?);
+        discovery.find_project(directory)?;
+        for path in additional_sources {
+            discovery.target(directory.join(path))?;
+        }
+        Ok::<_, &'static str>(())
+    })();
+    if let Err(detail) = result {
         let reason = match discovery.unresolved_source.as_deref() {
             Some(path) => format!("{detail}: {path}"),
             None => detail.to_owned(),
@@ -190,28 +272,86 @@ struct FormatterSources<'a, 'files, 'env> {
     sources: BTreeSet<String>,
     visited: BTreeSet<(String, PathBuf, PathBuf)>,
     unresolved_source: Option<String>,
+    packages: &'env [String],
+    all: bool,
 }
 
 impl FormatterSources<'_, '_, '_> {
-    fn find_project(&mut self, cwd: Option<&str>) -> DiscoveryResult<()> {
-        let cwd = Path::new(cwd.ok_or(MANIFEST_UNRESOLVED)?);
+    fn find_project(&mut self, cwd: &Path) -> DiscoveryResult<()> {
         let mut root_manifest = None;
         for parent in cwd.ancestors() {
             let path = parent.join(MANIFEST);
             if let Some(document) = self.read_manifest(&path)? {
-                root_manifest = Some((parent, document));
+                root_manifest = Some(document);
                 break;
             }
         }
-        let (root, (root_manifest, document)) = root_manifest.ok_or(MANIFEST_UNRESOLVED)?;
+        let (manifest, document) = root_manifest.ok_or(MANIFEST_UNRESOLVED)?;
+        let mut projects = VecDeque::from([(manifest, document)]);
+        let mut seen = BTreeSet::new();
+        while let Some((manifest, document)) = projects.pop_front() {
+            let (manifest, document) = if self.all || !self.packages.is_empty() {
+                self.workspace_for(manifest, document)?
+            } else {
+                (manifest, document)
+            };
+            if !seen.insert(manifest.clone()) {
+                continue;
+            }
+            let mut external = Vec::new();
+            self.workspace_targets(&manifest, &document, &mut external)?;
+            for path in external {
+                if let Some(project) = self.read_manifest(&path)? {
+                    projects.push_back(project);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn workspace_for(&mut self, manifest: PathBuf, document: Table) -> DiscoveryResult<(PathBuf, Table)> {
+        if document.get("workspace").is_some() {
+            return Ok((manifest, document));
+        }
+        let directory = manifest.parent().ok_or(MANIFEST_UNRESOLVED)?;
+        if let Some(root) = document.get("package")
+            .and_then(|package| package.get("workspace"))
+            .and_then(Value::as_str)
+        {
+            return self.read_manifest(&directory.join(root).join(MANIFEST))?
+                .ok_or(MANIFEST_UNRESOLVED);
+        }
+        for parent in directory.ancestors().skip(1) {
+            if let Some((root, candidate)) = self.read_manifest(&parent.join(MANIFEST))?
+                && let Some(workspace) = candidate.get("workspace").and_then(Value::as_table)
+            {
+                let relative = directory.strip_prefix(parent).unwrap_or(directory);
+                if !excluded_member(relative, &string_list(workspace, "exclude")?) {
+                    return Ok((root, candidate));
+                }
+                break;
+            }
+        }
+        Ok((manifest, document))
+    }
+
+    fn workspace_targets(
+        &mut self,
+        root_manifest: &Path,
+        document: &Table,
+        external: &mut Vec<PathBuf>,
+    ) -> DiscoveryResult<()> {
+        let root = root_manifest.parent().ok_or(MANIFEST_UNRESOLVED)?;
+        let empty_workspace = Table::new();
         let workspace = document.get("workspace").and_then(Value::as_table);
         self.package_targets(
-            root_manifest.parent().ok_or(MANIFEST_UNRESOLVED)?,
-            &document,
+            root,
+            document,
         )?;
-        let Some(workspace) = workspace else {
+        if workspace.is_none() && !self.all {
             return Ok(());
-        };
+        }
+        let workspace = workspace.unwrap_or(&empty_workspace);
 
         let exclusions = string_list(workspace, "exclude")?;
         let mut pending = VecDeque::new();
@@ -220,15 +360,23 @@ impl FormatterSources<'_, '_, '_> {
                 pending.push_back(path.join(MANIFEST));
             }
         }
-        enqueue_local_dependencies(root, root, &document, workspace, &mut pending)?;
+        pending.extend(local_dependencies(root, root, document, workspace)?);
 
-        let mut seen = BTreeSet::from([root_manifest]);
+        let mut seen = BTreeSet::from([root_manifest.to_path_buf()]);
         while let Some(path) = pending.pop_front() {
-            let parent = path.parent().ok_or(MANIFEST_UNRESOLVED)?;
-            let relative = parent.strip_prefix(root).unwrap_or(parent);
-            if exclusions.iter().any(|pattern| {
-                shell_pattern_matches_path(pattern, relative.to_str().unwrap_or_default())
-            }) {
+            let canonical = normalize_shell_path(path_text(&path)?);
+            let lexical = Path::new(&canonical);
+            let Ok(relative) = lexical.strip_prefix(root) else {
+                if self.all {
+                    external.push(path);
+                }
+                continue;
+            };
+            let excluded = relative.parent().is_some_and(|dir| excluded_member(dir, &exclusions));
+            if excluded {
+                if self.all {
+                    external.push(path);
+                }
                 continue;
             }
             let spelling = path_text(&path)?;
@@ -242,7 +390,12 @@ impl FormatterSources<'_, '_, '_> {
             }
             let (manifest, document) = self.read_manifest(&path)?.ok_or(MANIFEST_UNRESOLVED)?;
             self.package_targets(manifest.parent().ok_or(MANIFEST_UNRESOLVED)?, &document)?;
-            enqueue_local_dependencies(root, parent, &document, workspace, &mut pending)?;
+            pending.extend(local_dependencies(
+                root,
+                manifest.parent().ok_or(MANIFEST_UNRESOLVED)?,
+                &document,
+                workspace,
+            )?);
         }
         Ok(())
     }
@@ -328,6 +481,12 @@ impl FormatterSources<'_, '_, '_> {
         let Some(package) = manifest.get("package").and_then(Value::as_table) else {
             return Ok(());
         };
+        if !self.packages.is_empty()
+            && !package.get("name").and_then(Value::as_str)
+                .is_some_and(|name| self.packages.iter().any(|selected| selected == name))
+        {
+            return Ok(());
+        }
         let lib = manifest.get("lib").and_then(Value::as_table);
         if lib.is_some() || package.get("autolib").and_then(Value::as_bool) != Some(false) {
             let path = lib.and_then(|lib| lib.get("path")).and_then(Value::as_str);
@@ -405,11 +564,11 @@ impl FormatterSources<'_, '_, '_> {
     }
 
     fn target(&mut self, path: PathBuf) -> DiscoveryResult<()> {
-        self.source(&path, None)
+        self.source(&path, None).map(|_| ())
     }
 
     // Cargo canonicalizes root targets. Rustfmt resolves modules from their source paths.
-    fn source(&mut self, path: &Path, module: Option<&str>) -> DiscoveryResult<()> {
+    fn source(&mut self, path: &Path, module: Option<&str>) -> DiscoveryResult<bool> {
         let result = self.load_source(path, module);
         if result.is_err() && self.unresolved_source.is_none() {
             self.unresolved_source = path.to_str().map(str::to_owned);
@@ -417,16 +576,16 @@ impl FormatterSources<'_, '_, '_> {
         result
     }
 
-    fn load_source(&mut self, path: &Path, module: Option<&str>) -> DiscoveryResult<()> {
+    fn load_source(&mut self, path: &Path, module: Option<&str>) -> DiscoveryResult<bool> {
         let Some(file) = self
             .files
             .find(path_text(path)?)
             .map_err(|_| SOURCE_UNRESOLVED)?
         else {
-            return Ok(());
+            return Ok(false);
         };
         if !file.is_regular(self.files.view) {
-            return Ok(());
+            return Ok(false);
         }
         let parent = if module.is_some() {
             path.parent()
@@ -466,7 +625,7 @@ impl FormatterSources<'_, '_, '_> {
             parent.to_path_buf(),
             module_dir.clone(),
         )) {
-            return Ok(());
+            return Ok(true);
         }
         self.sources.insert(path_text(path)?.to_owned());
         if self.visited.len() > 4096 {
@@ -476,7 +635,8 @@ impl FormatterSources<'_, '_, '_> {
             .with_text_limited(self.files.view, MAX_SOURCE_FILE_BYTES, syn::parse_file)
             .ok_or("cargo fmt could not read Rust source")?
             .map_err(|_| "cargo fmt could not parse Rust source")?;
-        self.modules(&ast.items, parent, &module_dir)
+        self.modules(&ast.items, parent, &module_dir)?;
+        Ok(true)
     }
 
     fn modules(&mut self, items: &[Item], parent: &Path, module_dir: &Path) -> DiscoveryResult<()> {
@@ -500,8 +660,10 @@ impl FormatterSources<'_, '_, '_> {
                         for path in conditional {
                             self.source(&parent.join(path), Some(""))?;
                         }
-                        self.source(&module_dir.join(format!("{ident}.rs")), Some(&ident))?;
-                        self.source(&module_dir.join(&ident).join("mod.rs"), Some(&ident))?;
+                        // Rustfmt errors if both standard module spellings exist.
+                        if !self.source(&module_dir.join(format!("{ident}.rs")), Some(&ident))? {
+                            self.source(&module_dir.join(&ident).join("mod.rs"), Some(&ident))?;
+                        }
                     }
                 }
                 Item::Macro(item)
@@ -553,13 +715,19 @@ fn selects_auto_target(entry: &Path, effect: Option<PathNamespaceEffect>) -> boo
     }
 }
 
-fn enqueue_local_dependencies(
+fn excluded_member(relative: &Path, exclusions: &[&str]) -> bool {
+    exclusions.iter().any(|pattern| {
+        shell_pattern_matches_path(pattern, relative.to_str().unwrap_or_default())
+    })
+}
+
+fn local_dependencies(
     root: &Path,
     directory: &Path,
     document: &Table,
     workspace: &Table,
-    pending: &mut VecDeque<PathBuf>,
-) -> DiscoveryResult<()> {
+) -> DiscoveryResult<Vec<PathBuf>> {
+    let mut manifests = Vec::new();
     let targets = document.get("target").and_then(Value::as_table);
     let sections = std::iter::once(document).chain(
         targets
@@ -587,15 +755,12 @@ fn enqueue_local_dependencies(
                     .and_then(|dep| dep.get("path"))
                     .and_then(Value::as_str)
                 {
-                    let path = base.join(path);
-                    if Path::new(&normalize_shell_path(path_text(&path)?)).starts_with(root) {
-                        pending.push_back(path.join(MANIFEST));
-                    }
+                    manifests.push(base.join(path).join(MANIFEST));
                 }
             }
         }
     }
-    Ok(())
+    Ok(manifests)
 }
 
 fn string_list<'a>(table: &'a Table, key: &str) -> DiscoveryResult<Vec<&'a str>> {

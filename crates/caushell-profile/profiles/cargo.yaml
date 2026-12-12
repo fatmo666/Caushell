@@ -154,10 +154,19 @@ subcommands:
       children: []
       default_behavior: reject_unknown
     - name: clippy
-      option_scope: permuted_options
+      option_scope: permuted_options_with_forwarding
       forms:
         - id: clippy_project
-          selector: *project_build
+          selector:
+            kind: any
+            items:
+              - *project_build
+              - kind: all
+                items:
+                  - {kind: has_dash_dash}
+                  - {kind: not, item: {kind: has_positional_before_dash_dash_at, index: 0}}
+          parameters:
+            - {name: lint_arguments, semantic: *plain, binding: {kind: remaining_positionals_after_dash_dash}, cardinality: optional_many}
           effects: *build_check_effects
       modifiers: *build_options
       children: []
@@ -187,7 +196,7 @@ subcommands:
               cardinality: optional_many
               value_constraints: [{kind: require_match, pattern: '\A[^@-][\s\S]*\z'}]
           effects:
-            - {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
+            - &cargo_manifest {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
             - {kind: load_config, target: {kind: tool_convention_path, path: rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: transform_data, target: {kind: none}}
@@ -196,20 +205,53 @@ subcommands:
           selector:
             kind: all
             items:
-              - {kind: no_positional_args}
               - {kind: not, item: {kind: has_modifier, modifier: check}}
-              - {kind: not, item: {kind: has_modifier, modifier: all}}
+              - kind: any
+                items:
+                  - {kind: no_positional_args}
+                  - kind: all
+                    items:
+                      - {kind: has_dash_dash}
+                      - {kind: not, item: {kind: has_positional_before_dash_dash_at, index: 0}}
+                      - {kind: not, item: {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: --check}}}
+          parameters:
+            - name: additional_sources
+              semantic: {kind: path, role: write, purpose: generic_operand}
+              binding: {kind: remaining_positionals_after_dash_dash}
+              cardinality: optional_many
+              value_constraints: [{kind: require_match, pattern: '\A[^@-][\s\S]*\z'}]
           effects:
-            - {kind: load_config, target: {kind: tool_convention_path, path: Cargo.toml, convention: cargo.manifest, purpose: project_config}}
+            - *cargo_manifest
             - {kind: load_config, target: {kind: tool_convention_path, path: rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
             - {kind: load_config, target: {kind: tool_convention_path, path: .rustfmt.toml, convention: rustfmt.config, purpose: tool_config}}
           stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
       modifiers:
         - {id: check, matcher: {kind: any_flag, flags: [--check]}}
         - {id: all, matcher: {kind: any_flag, flags: [--all]}}
+        - id: format_packages
+          matcher: {kind: any_flag, flags: [-p, --package]}
+          parameters:
+            - {name: format_packages, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: value_list}, cardinality: required_many}
       children: []
       default_behavior: reject_unknown
       extensions: {}
+
+    - name: metadata
+      option_scope: permuted_options
+      forms:
+        - id: workspace_metadata
+          selector: {kind: all, items: [{kind: has_modifier, modifier: no_dependencies}, {kind: no_positional_args}]}
+          effects: [*cargo_manifest]
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+      modifiers:
+        - {id: no_dependencies, matcher: {kind: any_flag, flags: [--no-deps]}}
+        - {id: metadata_flags, matcher: {kind: any_flag, flags: [--offline, --locked, --frozen, --quiet, -q]}}
+        - id: metadata_version
+          matcher: {kind: any_flag, flags: [--format-version]}
+          parameters:
+            - {name: metadata_version, semantic: *plain, binding: *option_value, cardinality: required_many}
+      children: []
+      default_behavior: reject_unknown
 
     - name: help
       aliases: []

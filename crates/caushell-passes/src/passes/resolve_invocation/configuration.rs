@@ -243,10 +243,17 @@ fn resolve_project_configuration(
     records: &[ExecutionUnitResolveRecord],
     ctx: &mut RunnerContext,
 ) {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = &entry.result else {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else {
         return;
     };
     let form = resolved.bound.form_id.as_str();
+    if syntax == NativeConfigurationSyntax::Cargo && form == "clippy_project" {
+        cargo::resolve_clippy_arguments(
+            &mut resolved.bound,
+            &resolved.materialized_projection.invocation,
+        );
+        return;
+    }
     if (syntax == NativeConfigurationSyntax::Cargo && form != "format_in_place") || matches!(
         (syntax, form),
         (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit | NativeConfigurationSyntax::Bison, "information")
@@ -340,7 +347,10 @@ fn resolve_project_configuration(
                     &context.source_scopes, Some(StaticFileContent::Unobserved), Some(&affects_entry), Some(&view),
                 ), StaticFileContent::Unobserved)
             };
-            cargo::resolve(cwd, &environment, &mut files, &directory_unchanged, ctx, &mut resolved.bound);
+            cargo::resolve(
+                cwd, &environment, &mut files, &directory_unchanged, ctx, &mut resolved.bound,
+                &resolved.materialized_projection.invocation,
+            );
         }
         NativeConfigurationSyntax::Maven => {
             resolve_maven_launcher_configuration(

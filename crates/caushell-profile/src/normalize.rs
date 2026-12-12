@@ -2773,6 +2773,7 @@ fn normalize_flag_operand_mode(raw: RawFlagOperandMode) -> FlagOperandMode {
         RawFlagOperandMode::NextPositional => FlagOperandMode::NextPositional,
         RawFlagOperandMode::NextArg => FlagOperandMode::NextArg,
         RawFlagOperandMode::EqualsOrNextArg => FlagOperandMode::EqualsOrNextArg,
+        RawFlagOperandMode::ValueList => FlagOperandMode::ValueList,
         RawFlagOperandMode::ZipPatternList => FlagOperandMode::ZipPatternList,
         RawFlagOperandMode::OptionalNextArg => FlagOperandMode::OptionalNextArg,
         RawFlagOperandMode::SecondArg => FlagOperandMode::SecondArg,

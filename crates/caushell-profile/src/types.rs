@@ -803,6 +803,8 @@ pub enum FlagOperandMode {
     NextArg,
     /// Accept an exact option followed by a separate argument or `=value`.
     EqualsOrNextArg,
+    /// One inline value or a separated list ending at the next option.
+    ValueList,
     /// Zip include/exclude patterns: one attached value, or a separated list.
     ZipPatternList,
     /// Attached/inline value, otherwise the immediate non-option argv value.

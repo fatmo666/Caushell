@@ -639,6 +639,7 @@ pub enum RawFlagOperandMode {
     NextPositional,
     NextArg,
     EqualsOrNextArg,
+    ValueList,
     ZipPatternList,
     OptionalNextArg,
     SecondArg,

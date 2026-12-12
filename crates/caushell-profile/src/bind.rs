@@ -3783,6 +3783,18 @@ impl<'p, 'm> BindingState<'p, 'm> {
                         if delimiter {
                             self.consumed[end] = true;
                         }
+                    } else if operand_mode == FlagOperandMode::ValueList {
+                        let (end, _) = crate::option_scope::option_value_list(
+                            &self.projection.args,
+                            index + 1,
+                            scope.end_index,
+                            self.projection.option_prefixes,
+                        );
+                        for preceding in index..end.saturating_sub(1) {
+                            values.extend(self.consume_immediate_arg_after(
+                                preceding, scope, binding_source.clone(), value_constraints,
+                            ));
+                        }
                     } else if let Some(value) = self.consume_flag_operand_after(
                         index,
                         scope,
@@ -3887,7 +3899,8 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 }
                 Some(value)
             }
-            FlagOperandMode::ZipPatternList
+            FlagOperandMode::ValueList
+            | FlagOperandMode::ZipPatternList
             | FlagOperandMode::InlineOnly
             | FlagOperandMode::WordAttached
             | FlagOperandMode::OptionalWordAttached
@@ -5535,7 +5548,7 @@ fn owned_flag_token_binding_match<'a>(
         return Some(FlagTokenMatch::LongInlineOperand(value));
     }
     if matching == OptionMatchingPolicy::ExactNames
-        && mode == FlagOperandMode::EqualsOrNextArg
+        && matches!(mode, FlagOperandMode::EqualsOrNextArg | FlagOperandMode::ValueList)
         && let Some(value) = token.strip_prefix(flag).and_then(|suffix| suffix.strip_prefix('='))
     {
         return Some(FlagTokenMatch::LongInlineOperand(value));
@@ -5580,6 +5593,9 @@ fn owned_flag_token_binding_match<'a>(
     let mut value = &tail[offset + ch.len_utf8()..];
     if mode == FlagOperandMode::OptionalShortOctalPrefix {
         value = &value[..crate::option_scope::octal_prefix_len(value)];
+    }
+    if mode == FlagOperandMode::ValueList && let Some(operand) = value.strip_prefix('=') {
+        return Some(FlagTokenMatch::ShortAttachedOperand(operand));
     }
     Some(if value.is_empty() {
         FlagTokenMatch::Exact
@@ -5775,6 +5791,7 @@ fn modifier_allows_short_attached(modifier: &Modifier) -> bool {
             parameter.binding,
             BindingSpec::FollowingMatchedFlag {
                 operand_mode: FlagOperandMode::NextArg
+                    | FlagOperandMode::ValueList
                     | FlagOperandMode::OptionalNextArg
                     | FlagOperandMode::InlineOrShortAttached
                     | FlagOperandMode::OptionalInlineOrShortAttached,

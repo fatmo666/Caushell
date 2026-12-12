@@ -423,6 +423,28 @@ pub(crate) fn zip_pattern_list(
     (next, false, unresolved)
 }
 
+pub(crate) fn option_value_list(
+    args: &[crate::ProjectedArg],
+    start: usize,
+    end: usize,
+    prefixes: OptionPrefixPolicy,
+) -> (usize, bool) {
+    let mut unresolved = false;
+    for (index, arg) in args.iter().enumerate().take(end).skip(start) {
+        let structure = crate::argument_structure(arg);
+        if let Some(value) = structure.exact_value() {
+            if prefixes.is_option(value) || prefixes.is_terminator(value) {
+                return (index, unresolved);
+            }
+        } else if structure.may_start_with("-")
+            || prefixes == OptionPrefixPolicy::DashAndPlus && structure.may_start_with("+")
+        {
+            unresolved = true;
+        }
+    }
+    (end, unresolved)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EarlyOptionRejection {
     None,
@@ -651,6 +673,7 @@ pub(crate) fn scan_leading_options(
                             mode,
                             Some(
                                 FlagOperandMode::EqualsOrNextArg
+                                    | FlagOperandMode::ValueList
                                     | FlagOperandMode::InlineOnly
                                     | FlagOperandMode::OptionalInlineOnly
                                     | FlagOperandMode::InlineOrShortAttached
@@ -799,6 +822,7 @@ pub(crate) fn scan_leading_options(
                         mode,
                         Some(
                             FlagOperandMode::NextArg
+                                | FlagOperandMode::ValueList
                                 | FlagOperandMode::ZipPatternList
                                 | FlagOperandMode::WordAttached
                                 | FlagOperandMode::OptionalWordAttached
@@ -823,6 +847,11 @@ pub(crate) fn scan_leading_options(
         let mut list_delimiter = false;
         let extra = if inline {
             0
+        } else if mode == Some(FlagOperandMode::ValueList) {
+            let (end, unresolved) =
+                option_value_list(&projection.args, index + 1, scope.end_index, prefixes);
+            result.ownership_unresolved |= unresolved;
+            end - index - 1
         } else {
             match mode {
                 Some(
@@ -865,7 +894,9 @@ pub(crate) fn scan_leading_options(
         result
             .flags
             .extend(token_flags.into_iter().map(|name| (index, name)));
-        if index + extra >= scope.end_index {
+        if index + extra >= scope.end_index
+            || mode == Some(FlagOperandMode::ValueList) && !inline && extra == 0
+        {
             result.scope.end_index = scope.end_index;
             result.error = Some(format!("missing operand for {token:?}"));
             return result;
