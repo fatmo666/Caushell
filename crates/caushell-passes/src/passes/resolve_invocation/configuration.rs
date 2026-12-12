@@ -257,7 +257,7 @@ fn resolve_project_configuration(
     if (syntax == NativeConfigurationSyntax::Cargo && form != "format_in_place") || matches!(
         (syntax, form),
         (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit | NativeConfigurationSyntax::Bison, "information")
-    ) || (syntax == NativeConfigurationSyntax::Bundler && form != "exec_child")
+    ) || (syntax == NativeConfigurationSyntax::Bundler && !matches!(form, "exec_child" | "installed_gem_path"))
         || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
         || (syntax == NativeConfigurationSyntax::Yarn
             && node_package::yarn_binary(registry, &resolved.bound).is_none())

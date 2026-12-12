@@ -61,6 +61,24 @@ subcommands:
           effects: [{kind: write_path, target: {kind: slot, name: install_path}}]
       children: []
       default_behavior: reject_unknown
+    - name: show
+      option_scope: permuted_options
+      forms:
+        - *information_form
+        - id: installed_gem_path
+          selector: *running
+          parameters:
+            - {name: gem_name, semantic: {kind: plain_value}, binding: {kind: positional_at, index: 0}, cardinality: optional_one}
+          effects:
+            - *gemfile_read
+            - *gemfile_evaluate
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+      modifiers:
+        - *command_information
+        - *gemfile
+        - {id: display_paths, matcher: {kind: any_flag, flags: [--paths]}}
+      children: []
+      default_behavior: reject_unknown
     - name: exec
       option_scope: leading_options
       forms:
