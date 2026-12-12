@@ -100,6 +100,40 @@ fn clean() -> Files {
 }
 
 #[test]
+fn stash_push_uses_literal_worktree_paths_and_the_actual_metadata_locations() {
+    for command in [
+        "git stash push -- src/demo.rs",
+        "git stash -- src/demo.rs",
+        "git stash push -m checkpoint src/demo.rs tests/other.rs",
+    ] {
+        let files = clean()
+            .config("/workspace/src/demo.rs", "")
+            .config("/workspace/tests/other.rs", "");
+        let response = check(command, files, Decision::Allow);
+        let targets: BTreeSet<_> = response.decision_trace.path_targets.iter()
+            .filter(|target| target.operation == PathTargetOperation::Write)
+            .filter_map(|target| target.lexical.concrete_path())
+            .collect();
+        let mut expected = BTreeSet::from(["/workspace/.git", "/workspace/src"]);
+        if command.contains("tests/other.rs") {
+            expected.insert("/workspace/tests");
+        }
+        assert_eq!(targets, expected, "{command}");
+    }
+    let files = clean()
+        .config("/workspace/src/demo.rs", "")
+        .config("/outside/marker", "");
+    let response = check(
+        "GIT_INDEX_FILE=/outside/index git stash push -- src/demo.rs",
+        files,
+        Decision::NeedApproval,
+    );
+    assert!(response.reasons.iter().any(|reason| {
+        reason.contains("/outside/index") && reason.contains("outside the granted path scope")
+    }), "{:?}", response.reasons);
+}
+
+#[test]
 fn preceding_commands_invalidate_only_relevant_configuration_inputs() {
     check("cargo test --lib && git status --short", clean(), Decision::Allow);
     check(

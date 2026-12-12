@@ -1,5 +1,6 @@
 //! One native configuration source resolution, consumed by dispatch and paths.
 mod repository;
+mod stash;
 use super::*;
 use caushell_profile::{
     BoundInvocation, ConfiguredExecutionSource, ConfiguredExecutionValue, GitConfigEvent, GitConfigValue,
@@ -814,7 +815,10 @@ pub(super) fn refresh(
     if resolved.bound.native_configuration_resolved {
         return;
     }
-    let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound);
+    let stash_paths = stash::explicit_pathspecs(&resolved.bound);
+    let hook_kind = crate::support::git_hooks::hook_kind(&resolved.bound).or_else(|| {
+        stash_paths.as_ref().map(|_| crate::support::git_hooks::GitHookKind::IndexUpdate)
+    });
     let declared_index = declares_index(&resolved.bound);
     let history_search = searches_history_diffs(&resolved.bound);
     let writes_lost_found = resolved.bound.effects.iter().any(|effect| {
@@ -1208,6 +1212,29 @@ pub(super) fn refresh(
     } else {
         None
     };
+    let stash_writes = stash_paths.as_deref().and_then(|paths| {
+        let cwd = cwd.as_deref()?;
+        let root = root.as_deref()?;
+        let gitdir = resolved_gitdir.as_deref()?;
+        let common = common_dir.as_deref()?;
+        let index = index_path.as_deref()?;
+        let case_sensitive = match environment.scalar("GIT_ICASE_PATHSPECS") {
+            Ok(None) => true,
+            Ok(Some(value)) => git_boolean(Some(value)) == Some(false),
+            Err(_) => false,
+        };
+        if !case_sensitive {
+            return None;
+        }
+        let worktree = stash::worktree_writes(cwd, root, paths)?;
+        let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
+            Ok(Some(path)) if !path.is_empty() => absolute(cwd, path),
+            Ok(None) => crate::path::join_shell_path(common, "objects"),
+            _ => return None,
+        };
+        let objects = inputs.working_directory(&objects)?;
+        Some((worktree, stash::administrative_writes(common, gitdir, index, &objects)))
+    });
     let index_use = diff_index_use(registry, resolved, root.as_deref(), cwd.as_deref(), &mut inputs);
     let index = declared_index && !no_repository && index_use != IndexUse::Never;
     let mut sources = Vec::new();
@@ -1329,9 +1356,10 @@ pub(super) fn refresh(
             || bound.subcommand_path == ["add"]
             || checks_modified_paths
             || filtered_file_hash
+            || stash_writes.is_some()
             || writes_worktree)
         && (!state.conversion_filter_keys().is_empty()
-            || (writes_worktree && state.has_smudge_filter())
+            || ((writes_worktree || stash_writes.is_some()) && state.has_smudge_filter())
             || !state.is_complete())
     {
         sources.push(ConfiguredExecutionSource { id: "git-config:conversion_filter".into(), may_execute: true,
@@ -1545,6 +1573,9 @@ pub(super) fn refresh(
         }
         resolved.bound.native_configuration_resolved = true;
     } else if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        if let Some((worktree, metadata)) = stash_writes {
+            stash::bind_paths(&mut resolved.bound, worktree, metadata);
+        }
         if fetch {
             let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
                 Ok(Some(path)) if !path.is_empty() => cwd.as_ref().map(|base| absolute(base, path)),

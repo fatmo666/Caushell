@@ -111,6 +111,9 @@ pub(crate) fn git_hook_stages(
             stages
         }
         GitHookKind::CheckoutPaths => vec!["post-index-change", "post-checkout"],
+        GitHookKind::IndexUpdate if invocation.subcommand_path.first().is_some_and(|name| name == "stash") => {
+            vec!["post-index-change", "reference-transaction"]
+        }
         GitHookKind::IndexUpdate => vec!["post-index-change"],
     }
 }
