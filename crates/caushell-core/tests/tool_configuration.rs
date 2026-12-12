@@ -1083,6 +1083,24 @@ fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
             Decision::Allow,
             None,
         ),
+        (
+            "cache",
+            "rubocop --no-server --cache false demo.rb",
+            Decision::Allow,
+            Some("/workspace/cache/rubocop_cache/server/workspace"),
+        ),
+        (
+            "/opt/cache",
+            "rubocop --no-server --cache false demo.rb",
+            Decision::NeedApproval,
+            Some("/opt/cache/rubocop_cache/server/workspace"),
+        ),
+        (
+            "/opt/cache",
+            "rubocop --no-server --cache-root cache --cache false demo.rb",
+            Decision::Allow,
+            Some("/workspace/cache/rubocop_cache/server/workspace"),
+        ),
     ] {
         let files = Files::default()
             .file(
@@ -1101,6 +1119,22 @@ fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
             .collect();
         assert_eq!(outputs, output.into_iter().collect::<Vec<_>>());
     }
+}
+
+#[test]
+fn rubocop_no_server_uses_the_nearest_project_cache() {
+    let command = "cd project/spec && rubocop --no-server --cache false --cache-root /workspace/cache demo.rb";
+    let files = Files::default()
+        .file("/workspace/Gemfile", "")
+        .file("/workspace/project/gems.rb", "")
+        .file("/workspace/project/spec/demo.rb", "");
+    let result = check(command, files);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    let outputs: Vec<_> = result.decision_trace.path_targets.iter()
+        .filter(|fact| fact.operation == PathTargetOperation::Write)
+        .filter_map(|fact| fact.lexical.concrete_path())
+        .collect();
+    assert_eq!(outputs, ["/workspace/cache/rubocop_cache/server/workspace+project"]);
 }
 
 #[test]
