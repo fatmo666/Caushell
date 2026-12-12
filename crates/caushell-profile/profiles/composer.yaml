@@ -1,6 +1,6 @@
 dsl_version: caushell.profile/v1alpha1
 kind: command_profile
-option_scope: permuted_options
+option_scope: leading_options
 opaque_on_unresolved: true
 identity:
   canonical_name: composer
@@ -9,98 +9,96 @@ trust:
   tier: tier_a
   source: built_in
 forms:
-- id: list_scripts
-  selector: {kind: all, items: [{kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^(run-script|run)$'}}, {kind: has_modifier, modifier: list_scripts}, {kind: not, item: {kind: has_modifier, modifier: information}}]}
-  parameters:
-  - {name: operation, semantic: {kind: plain_value}, binding: {kind: positional_at, index: 0}, cardinality: required_one}
-  - {name: arguments, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
-- id: validate_file
-  selector:
-    kind: all
-    items:
-    - {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: validate}}
-    - {kind: not, item: {kind: has_modifier, modifier: information}}
-  parameters:
-  - {name: operation, semantic: {kind: plain_value}, binding: {kind: positional_at, index: 0}, cardinality: required_one}
-  - {name: config_files, semantic: {kind: path, role: read, purpose: tool_config}, binding: {kind: next_positional}, cardinality: optional_many}
-  effects:
-  - {kind: read_path, path_access: content_open, target: {kind: slot, name: config_files}}
-  stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
-- id: show_help
-  selector:
-    kind: has_modifier
-    modifier: information
-  parameters:
-  - name: ignored_tail
-    semantic:
-      kind: plain_value
-    binding:
-      kind: remaining_args
-    cardinality: optional_many
-- id: run_script
-  selector:
-    kind: all
-    items:
-    - {kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^(run-script|run)$'}}
-    - {kind: not, item: {kind: has_modifier, modifier: list_scripts}}
-    - kind: not
-      item:
-        kind: has_modifier
-        modifier: information
-  parameters:
-  - name: operation
-    semantic:
-      kind: plain_value
-    binding:
-      kind: positional_at
-      index: 0
-    cardinality: required_one
-  - name: script_name
-    semantic:
-      kind: plain_value
-    binding:
-      kind: next_positional
-    cardinality: required_one
-  - name: script_args
-    semantic: {kind: plain_value}
-    binding: {kind: remaining_args}
-    cardinality: optional_many
-  effects:
-  - kind: load_config
-    target:
-      kind: tool_convention_path
-      path: composer.json
-      convention: composer.script_definition
-      purpose: task_config
-  - kind: execute_config_defined_task
-    target:
-      kind: tool_convention_path
-      path: composer.json
-      convention: composer.script_definition
-      purpose: task_config
+  - &help_form
+    id: show_help
+    selector: &help {kind: has_modifier, modifier: information}
+    parameters:
+      - {name: ignored_tail, semantic: &plain {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}
+modifiers:
+  - &information
+    id: information
+    matcher: {kind: any_flag, flags: [--help, -h, --version, -V]}
+    ends_option_scope: true
+  - &execution_flags
+    id: execution_flag
+    matcher: {kind: any_flag, flags: [--dev, --no-dev, --no-interaction, -n, --no-plugins, --no-scripts, --quiet, -q, --verbose, -v, --ansi, --no-ansi]}
+  - &working_directory
+    id: working_directory
+    matcher: {kind: any_flag, flags: [--working-dir, -d]}
+    parameters: [{name: working_directory, semantic: *plain, binding: &following {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}]
+    effects: [{kind: set_execution_working_directory, target: {kind: configured_path, sources: [{slot: working_directory, projection: {kind: identity}}], missing: unknown}}]
+  - &script_list {id: list_scripts, matcher: {kind: any_flag, flags: [--list, -l]}}
+  - &script_timeout
+    id: timeout
+    matcher: {kind: any_flag, flags: [--timeout]}
+    parameters: [{name: timeout, semantic: *plain, binding: *following, cardinality: required_one}]
 subcommands:
+  roots:
+  - name: run-script
+    aliases: [run]
+    option_scope: permuted_options
+    forms:
+    - *help_form
+    - id: list_scripts
+      selector: {kind: all, items: [&not_help {kind: not, item: *help}, &list_scripts {kind: has_modifier, modifier: list_scripts}]}
+      parameters:
+      - {name: arguments, semantic: *plain, binding: {kind: remaining_positionals}, cardinality: optional_many}
+    - id: run_script
+      selector: {kind: all, items: [*not_help, {kind: not, item: *list_scripts}]}
+      parameters:
+      - {name: script_name, semantic: *plain, binding: &positional {kind: next_positional}, cardinality: required_one}
+      - {name: script_args, semantic: *plain, binding: {kind: remaining_args}, cardinality: optional_many}
+      effects:
+      - {kind: load_config, target: &script_definition {kind: tool_convention_path, path: composer.json, convention: composer.script_definition, purpose: task_config}}
+      - {kind: execute_config_defined_task, target: *script_definition}
+    modifiers:
+    - *information
+    - *execution_flags
+    - *working_directory
+    - *script_list
+    - *script_timeout
+    default_behavior: reject_unknown
+  - name: show
+    aliases: [info]
+    option_scope: permuted_options
+    forms:
+    - *help_form
+    - id: show_packages
+      selector: *not_help
+      parameters:
+      - {name: package, semantic: *plain, binding: *positional, cardinality: optional_one}
+      - {name: version, semantic: *plain, binding: *positional, cardinality: optional_one}
+      stream_contract: &query_stream {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+    modifiers:
+    - *information
+    - *execution_flags
+    - *working_directory
+    - {id: show_scope, matcher: {kind: any_flag, flags: [--all, --available, -a, --installed, -i, --locked, --platform, -p, --self, -s, --name-only, -N, --path, -P, --direct, -D, --tree, -t]}}
+    - id: show_format
+      matcher: {kind: any_flag, flags: [--format, -f]}
+      parameters: [{name: format, semantic: *plain, binding: *following, cardinality: optional_many}]
+    default_behavior: reject_unknown
+  - name: validate
+    option_scope: permuted_options
+    forms:
+    - *help_form
+    - id: validate_file
+      selector: *not_help
+      parameters:
+      - {name: config_files, semantic: {kind: path, role: read, purpose: tool_config}, binding: *positional, cardinality: optional_one}
+      effects:
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: config_files}}
+      stream_contract: *query_stream
+    modifiers:
+    - *information
+    - *execution_flags
+    - *working_directory
+    - {id: validation_checks, matcher: {kind: any_flag, flags: [--no-check-all, --no-check-lock, --check-lock, --no-check-publish, --no-check-version, --with-dependencies, -A, --strict]}}
+    default_behavior: reject_unknown
 extensions:
   caushell.profile/source_research:
+  - https://getcomposer.org/doc/03-cli.md
   - https://getcomposer.org/doc/articles/scripts.md
   - https://gtfobins.org/gtfobins/composer/
   caushell.profile/known_limitations:
   - Script definitions are decoded from statically observed composer.json content. PHP callbacks retain an unresolved executable-language boundary.
-modifiers:
-- id: information
-  matcher:
-    kind: any_flag
-    flags:
-    - "--help"
-    - "-h"
-    - "--version"
-    - "-V"
-  ends_option_scope: true
-- {id: list_scripts, matcher: {kind: any_flag, flags: [--list, -l]}}
-- {id: execution_flag, matcher: {kind: any_flag, flags: [--dev, --no-dev, --no-interaction, -n, --no-plugins, --no-scripts, --quiet, -q, --verbose, -v, --ansi, --no-ansi]}}
-- id: timeout
-  matcher: {kind: any_flag, flags: [--timeout]}
-  parameters: [{name: timeout, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}]
-- id: working_directory
-  matcher: {kind: any_flag, flags: [--working-dir, -d]}
-  parameters: [{name: working_directory, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}]
-  effects: [{kind: set_execution_working_directory, target: {kind: configured_path, sources: [{slot: working_directory, projection: {kind: identity}}], missing: unknown}}]

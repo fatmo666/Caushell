@@ -244,6 +244,13 @@ pub(super) fn iteration_domain(
             return None;
         }
     }
+    if complete_literal_members && roots.iter().any(String::is_empty)
+        && roots.iter().all(|value| value.len() <= 4096 && !value.contains('\0'))
+    {
+        roots.sort();
+        roots.dedup();
+        return Some((RuntimeArgumentDomain::LiteralSet { values: roots }, true));
+    }
     path_domain(roots).map(|domain| (domain, complete_literal_members))
 }
 

@@ -260,6 +260,7 @@ fn fixed_data_attachment(
     forms: &[Form],
     matching: OptionMatchingPolicy,
     exact_option_words: &[FlagName],
+    permuted: bool,
 ) -> bool {
     if structure.fields != crate::ArgumentFieldCount::ExactlyOne {
         return false;
@@ -295,6 +296,12 @@ fn fixed_data_attachment(
         flag
     };
     let mode = declarations.get(flag).copied().flatten();
+    if flag.starts_with("--") && mode == Some(FlagOperandMode::OptionalInlineOnly) {
+        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::OptionalInlineOnly);
+    }
+    if !permuted {
+        return false;
+    }
     if mode == Some(FlagOperandMode::OptionalInlineOrShortAttached)
         && matches!(&argument.runtime_argument_domain,
             Some(caushell_types::RuntimeArgumentDomain::ArithmeticTemplate { prefix, suffix })
@@ -302,7 +309,7 @@ fn fixed_data_attachment(
                     && (prefix == flag || prefix.strip_suffix('=') == Some(flag) && flag.starts_with("--")))
     {
         return option_is_value_only(
-            flag, modifiers, forms, crate::StructuredValueContext::NumericQuantity,
+            flag, modifiers, forms, Some(crate::StructuredValueContext::NumericQuantity),
             FlagOperandMode::OptionalInlineOrShortAttached,
         );
     }
@@ -317,7 +324,7 @@ pub(crate) fn temporal_option_is_value_only(
     forms: &[Form],
 ) -> bool {
     option_is_value_only(
-        flag, modifiers, forms, crate::StructuredValueContext::DateExpression,
+        flag, modifiers, forms, Some(crate::StructuredValueContext::DateExpression),
         FlagOperandMode::NextArg,
     )
 }
@@ -326,7 +333,7 @@ fn option_is_value_only(
     flag: &str,
     modifiers: &[Modifier],
     forms: &[Form],
-    context: crate::StructuredValueContext,
+    context: Option<crate::StructuredValueContext>,
     expected_mode: FlagOperandMode,
 ) -> bool {
     use crate::{SelectorExpr, SelectorPredicate, SemanticType};
@@ -351,11 +358,12 @@ fn option_is_value_only(
     let [parameter] = owner.parameters.as_slice() else {
         return false;
     };
-    if !matches!(
-        parameter.semantic,
-        SemanticType::StructuredValue(value)
-            if value.context == context
-    ) || !matches!(
+    let value_only = match &parameter.semantic {
+        SemanticType::PlainValue => context.is_none(),
+        SemanticType::StructuredValue(value) => context == Some(value.context),
+        _ => false,
+    };
+    if !value_only || !matches!(
         parameter.binding,
         BindingSpec::FollowingMatchedFlag {
             operand_mode
@@ -538,8 +546,7 @@ pub(crate) fn scan_leading_options(
                 };
             if may_be_an_option
                 && !positional_or_rejected
-                && !(permuted
-                    && !trailing
+                && !(!trailing
                     && positional_prefix.is_none()
                     && operand_matcher.is_none()
                     && fixed_data_attachment(
@@ -550,6 +557,7 @@ pub(crate) fn scan_leading_options(
                         forms,
                         matching,
                         exact_option_words,
+                        permuted,
                     ))
             {
                 result.ownership_unresolved = true;

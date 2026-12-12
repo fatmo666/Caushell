@@ -276,6 +276,9 @@ subcommands:
         - id: selected_branch
           matcher: {kind: any_flag, flags: [--branch, -b]}
           parameters: [{name: selected_branch, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]
+        - id: partial_clone_filter
+          matcher: {kind: any_flag, flags: [--filter]}
+          parameters: [{name: filter_spec, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}]
         - {id: clone_mode, matcher: {kind: any_flag, flags: [--single-branch, --no-single-branch, --no-tags, --no-checkout, -n, --bare, --mirror, --quiet, -q, --verbose, -v, --progress]}}
         - id: recursive_submodules
           matcher: {kind: any_flag, flags: ["--recurse-submodules"]}

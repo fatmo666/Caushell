@@ -227,6 +227,12 @@ pub(crate) fn matches(structure: &ArgumentStructure, matcher: &ValueMatcher) -> 
         return Some(crate::bind::argument_matches_value_matcher(value, matcher));
     }
     match matcher {
+        ValueMatcher::StructuredValueContext(crate::StructuredValueContext::EnvAssignment)
+            if structure.fields == ArgumentFieldCount::ExactlyOne
+                && crate::bind::argument_matches_value_matcher(&structure.static_prefix, matcher) =>
+        {
+            Some(true)
+        }
         ValueMatcher::Literal(value) => (!structure.may_equal(value)).then_some(false),
         ValueMatcher::AsciiCaseInsensitiveLiterals(values) => {
             let mut folded = structure.clone();

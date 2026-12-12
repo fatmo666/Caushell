@@ -49,6 +49,23 @@ fn has_effect(bound: &BoundInvocation, kind: EffectKind) -> bool {
 }
 
 #[test]
+fn git_clone_filter_keeps_source_and_destination_operands() {
+    for filter in ["--filter=blob:none", "--filter blob:none"] {
+        let command = format!("git clone {filter} --no-checkout https://example.test/project.git /opt/checkout");
+        let ResolveInvocationResult::Resolved(resolved) = result(&command) else {
+            panic!("{command}: clone failed to bind");
+        };
+        let bound = resolved.bound;
+        assert_eq!(bound.form_id.as_str(), "clone_repository");
+        assert_eq!(values(&bound, "filter_spec"), ["blob:none"]);
+        assert_eq!(values(&bound, "repository"), ["https://example.test/project.git"]);
+        assert_eq!(values(&bound, "destination"), ["/opt/checkout"]);
+        assert!(has_effect(&bound, EffectKind::NetworkEndpoint));
+        assert!(has_effect(&bound, EffectKind::WritePath));
+    }
+}
+
+#[test]
 fn chmod_missing_targets_requires_a_proven_error_only_form() {
     for command in ["chmod", "chmod 644", "chmod u+w", "chmod a=", "chmod -w"] {
         let bound = resolve(command);

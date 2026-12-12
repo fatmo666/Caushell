@@ -2722,19 +2722,36 @@ fn dispatch_child_bindings(
 ) -> SessionBindings {
     let mut bindings = base.clone();
 
+    fn bounded_assignment_name(assignment: &caushell_profile::DispatchArgument) -> Option<&str> {
+        let Some(caushell_types::RuntimeArgumentDomain::TextTemplate { prefix, .. }) =
+            &assignment.runtime_argument_domain
+        else {
+            return None;
+        };
+        let (name, _) = prefix.split_once('=')?;
+        is_valid_shell_identifier(name).then_some(name)
+    }
+
     // An unknown tool-decoded overlay may replace any inherited or explicitly
     // known variable. Do not let one harmless known assignment mask it. This
     // runs after clear_environment, because clearing inheritance cannot remove
     // uncertainty in the explicitly supplied overlay itself.
     if environment
         .iter()
-        .any(|assignment| assignment.implicit_input_source.is_some())
+        .any(|assignment| assignment.implicit_input_source.is_some() && bounded_assignment_name(assignment).is_none())
     {
         bindings.reset_child_environment(false);
         return bindings;
     }
 
     for assignment in environment {
+        if let Some(name) = bounded_assignment_name(assignment) {
+            bindings.set_child_environment_value(
+                name,
+                caushell_profile::SessionValue::opaque_dynamic("unresolved dispatched environment assignment"),
+            );
+            continue;
+        }
         let Some((name, value)) = assignment.text.split_once('=') else {
             continue;
         };

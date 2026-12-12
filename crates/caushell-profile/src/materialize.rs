@@ -3013,9 +3013,9 @@ pub fn materialize_argument_domain(
         return None;
     }
     if bindings.shell_kind() == caushell_types::ShellKind::Bash
-        && let Some(domain) = literal_loop_fields(arg, bindings)
+        && let Some((values, false)) = literal_loop_fields(arg, bindings)
     {
-        return Some(domain);
+        return Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values });
     }
     let reference = exact_shell_parameter_reference(&arg.text);
     if whole_double_quoted
@@ -3109,12 +3109,12 @@ pub fn materialize_argument_domain(
     None
 }
 
-fn literal_loop_fields(
+pub(crate) fn literal_loop_fields(
     arg: &ProjectedArg,
     bindings: &SessionBindings,
-) -> Option<caushell_types::RuntimeArgumentDomain> {
+) -> Option<(Vec<String>, bool)> {
     use caushell_parse::ScalarArgumentPart::{Literal, Parameter, UnquotedParameter};
-    use caushell_types::RuntimeArgumentDomain::PathSet;
+    use caushell_types::RuntimeArgumentDomain::{LiteralSet, PathSet};
 
     let parts = caushell_parse::scalar_word_parts(&arg.text, arg.quoted, &arg.node_kind, true)?;
     let mut iteration = None;
@@ -3126,7 +3126,7 @@ fn literal_loop_fields(
         };
         if let ShellParameterReference::Variable(name) = &reference
             && let Some(ArgumentDomainBinding {
-                domain: PathSet { roots, may_escape: false, .. },
+                domain: PathSet { roots, may_escape: false, .. } | LiteralSet { values: roots },
                 complete_literal_members: true,
             }) = bindings.argument_domains.get(name)
         {
@@ -3142,13 +3142,19 @@ fn literal_loop_fields(
     let (name, members) = iteration?;
     let mut proof_bindings = bindings.clone();
     let mut values = Vec::with_capacity(members.len());
+    let mut may_be_omitted = false;
     for member in members {
         proof_bindings.insert_exact_scalar(&name, member);
         let fragments =
             crate::materialize_shell_field_fragments(parts.clone(), &proof_bindings, |_| None)?;
         let fields = crate::materialize_bash_field_fragments(&fragments, &proof_bindings)?;
-        let [value] = fields.as_slice() else {
-            return None;
+        let value = match fields.as_slice() {
+            [] => {
+                may_be_omitted = true;
+                continue;
+            }
+            [value] => value,
+            _ => return None,
         };
         if value.len() > 4096 || value.contains('\0') {
             return None;
@@ -3157,7 +3163,7 @@ fn literal_loop_fields(
     }
     values.sort();
     values.dedup();
-    (!values.is_empty()).then_some(caushell_types::RuntimeArgumentDomain::LiteralSet { values })
+    (!values.is_empty()).then_some((values, may_be_omitted))
 }
 
 fn parameter_argument_domain<'a>(

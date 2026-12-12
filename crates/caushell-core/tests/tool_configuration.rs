@@ -169,6 +169,56 @@ fn literal_loop_preserves_native_arguments_through_redirects() {
 }
 
 #[test]
+fn env_keeps_inline_signal_values_separate_from_the_command() {
+    for flag in ["--ignore-signal", "--block-signal", "--default-signal"] {
+        let source = format!("for signal in 31 32 64; do env {flag}=$signal true; done");
+        let response = check(&source, Files::default());
+        assert_eq!(response.decision, Decision::Allow, "{source}: {:?}", response.reasons);
+    }
+    let response = check("env --ignore-signal INT", Files::default());
+    assert_eq!(response.decision, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|reason| reason.contains("command INT")));
+}
+
+#[test]
+fn env_optional_assignment_preserves_the_wrapped_command() {
+    let safe = r#"for setting in "" TERM=x TERM=y; do env $setting true; done"#;
+    let response = check(safe, Files::default());
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    for source in [
+        r#"for setting in "" TERM=x; do env $setting touch /opt/report; done"#,
+        r#"for setting in "" "TERM=x rm"; do env $setting true; done"#,
+        r#"for setting in "" TERM=x; do env $setting /opt/local-tool; done"#,
+    ] {
+        let response = check(source, Files::default());
+        assert_eq!(response.decision, Decision::NeedApproval, "{source}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn composer_package_queries_keep_normal_output_path_checks() {
+    let files = || Files::default().file("/workspace/composer.json", "{}");
+    for command in [
+        "composer show vendor/package --all | head",
+        "composer info vendor/package 1.0 --format json",
+        "composer validate --no-check-publish composer.json",
+        "composer --timeout=5 run-script --list",
+        "composer run-script --timeout=5 --list",
+        "composer --list run-script",
+    ] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+    }
+    for command in [
+        "composer show vendor/package > /opt/report.txt",
+        "composer require vendor/package",
+    ] {
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn cargo_fmt_checks_the_paths_of_rustfmt_sources() {
     let files = || {
         Files::default()

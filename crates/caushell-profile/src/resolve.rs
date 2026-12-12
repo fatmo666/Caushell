@@ -318,6 +318,53 @@ pub fn resolve_invocation<'a>(
     resolve_invocation_with_bindings(registry, command, context, &SessionBindings::new())
 }
 
+fn bind_optional_env_assignment(
+    original: &crate::ProjectedInvocation,
+    bindings: &SessionBindings,
+    materialized: &mut crate::MaterializedProjectedInvocation,
+) {
+    use caushell_types::{ImplicitInputSource, RuntimeArgumentDomain};
+    let [assignment, next, ..] = materialized.invocation.args.as_mut_slice() else {
+        return;
+    };
+    let Some(word) = original.args.first().filter(|word| word.span == assignment.span) else {
+        return;
+    };
+    if word.runtime_data
+        || !crate::argument_structure(next).exact_value()
+            .is_some_and(|word| !word.is_empty() && !word.starts_with('-'))
+    {
+        return;
+    }
+    let Some((values, true)) = crate::materialize::literal_loop_fields(word, bindings) else {
+        return;
+    };
+    let Some((name, _)) = values.first().and_then(|value| value.split_once('=')) else {
+        return;
+    };
+    let matcher = crate::ValueMatcher::StructuredValueContext(crate::StructuredValueContext::EnvAssignment);
+    if !values.iter().all(|value| {
+        crate::bind::argument_matches_value_matcher(value, &matcher)
+            && value.split_once('=').is_some_and(|(key, _)| key == name)
+    }) {
+        return;
+    }
+    // Either layout reaches the same command. Keep only the affected variable.
+    let prefix = format!("{name}=");
+    let source = ImplicitInputSource::ShellIteration;
+    assignment.text = prefix.clone();
+    assignment.node_kind = "runtime_scalar".into();
+    assignment.runtime_data = true;
+    assignment.implicit_input_source = Some(source);
+    assignment.runtime_argument_domain = Some(RuntimeArgumentDomain::TextTemplate {
+        prefix,
+        suffix: String::new(),
+    });
+    materialized.arg_resolutions[0] = crate::ValueMaterialization::RequiresImplicitInput {
+        source: crate::ImplicitInputSource::ShellIteration,
+    };
+}
+
 pub fn resolve_invocation_with_summary<'a>(
     registry: &'a ProfileRegistry,
     command: &CommandFact,
@@ -727,6 +774,12 @@ fn resolve_invocation_with_proofs<'a>(
         crate::materialize::materialize_projected_invocation_with_argument_fields(
             &projection, bindings, fields, supports_region_alternatives,
         );
+    if profile.primary_name() == "env"
+        && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+        && projection.shell_kind == caushell_types::ShellKind::Bash
+    {
+        bind_optional_env_assignment(&projection, bindings, &mut materialized_projection);
+    }
     let environment = crate::ExecutionEnvironment::for_command(bindings, command);
     if let Err(reason) = crate::option_environment::prepare(
         profile,
