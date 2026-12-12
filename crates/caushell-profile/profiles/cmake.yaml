@@ -13,9 +13,14 @@ trust:
 forms:
   - id: configure_or_build_project
     selector:
-      kind: all
-      items: []
-    parameters:
+      kind: not
+      item: &explicit_build
+        kind: all
+        items:
+          - {kind: has_argument_at_matching, index: 0, matcher: {kind: literal, value: --build}}
+          - {kind: has_argument_at_matching, index: 1, matcher: {kind: regex_pattern, pattern: '\A[^-][\s\S]*\z'}}
+          - {kind: no_dash_dash}
+    parameters: &project_arguments
       - name: arguments
         semantic:
           kind: plain_value
@@ -35,9 +40,23 @@ forms:
           path: CMakeFiles
           convention: cmake.default_build_metadata
           purpose: tool_config
-      - kind: execute_config_defined_task
+      - &execute_project_task
+        kind: execute_config_defined_task
         target:
           kind: none
+
+  - id: build_generated_tree
+    selector: *explicit_build
+    parameters: *project_arguments
+    effects:
+      - kind: load_config
+        target: {kind: derived_path, source: {kind: slot, name: build_dir}, rule: {kind: child_under, relative_path: CMakeCache.txt}, purpose: task_config}
+      - kind: write_path
+        path_access: content_open
+        target: {kind: slot, name: build_dir}
+      - kind: write_path
+        target: {kind: derived_path, source: {kind: slot, name: build_dir}, rule: {kind: child_under, relative_path: CMakeFiles}, purpose: tool_config}
+      - *execute_project_task
 
 modifiers:
   - id: source_dir
@@ -78,6 +97,7 @@ modifiers:
           kind: following_matched_flag
           operand_mode: next_arg
         cardinality: optional_one
+    effects_when: {unless_forms: [build_generated_tree]}
     effects:
       - kind: write_path
         target:
@@ -125,5 +145,6 @@ subcommands: null
 extensions:
   caushell.profile/source_research:
     - command-frequency/cross-validation/COMMAND_PROFILE_COVERAGE_PLAN.md
+    - https://cmake.org/cmake/help/latest/manual/cmake.1.html#build-a-project
   caushell.profile/known_limitations:
-    - Configure, build, install, and script modes are represented under one project-operation form because all can load project code and mutate build metadata.
+    - Builds with an explicit directory use that build tree. Configure, install, and script invocations use the general project-operation form.
