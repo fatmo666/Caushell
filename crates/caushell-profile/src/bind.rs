@@ -4088,13 +4088,7 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 continue;
             }
 
-            let value = BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional { kind: binding_kind },
-            );
+            let value = bound_positional(arg, binding_kind);
             self.consumed[index] = true;
             return Some(value);
         }
@@ -4129,15 +4123,8 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 return None;
             }
 
-            let value = BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional {
-                    kind: PositionalBindingSource::PositionalAt(positional_index),
-                },
-            );
+            let value =
+                bound_positional(arg, PositionalBindingSource::PositionalAt(positional_index));
             self.consumed[index] = true;
             return Some(value);
         }
@@ -4217,14 +4204,9 @@ impl<'p, 'm> BindingState<'p, 'm> {
             if !argument_satisfies_value_constraints(&arg.text, value_constraints) {
                 continue;
             }
-            values.push(BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional {
-                    kind: PositionalBindingSource::PositionalGroups { group_size, member },
-                },
+            values.push(bound_positional(
+                arg,
+                PositionalBindingSource::PositionalGroups { group_size, member },
             ));
             self.consumed[index] = true;
         }
@@ -4257,14 +4239,9 @@ impl<'p, 'm> BindingState<'p, 'm> {
             let arg = &self.projection.args[index];
             self.consumed[index] = true;
             if argument_satisfies_value_constraints(&arg.text, value_constraints) {
-                values.push(BoundValue::argument_with_node_kind(
-                    arg.text.clone(),
-                    arg.quoted,
-                    arg.node_kind.clone(),
-                    arg.span.clone(),
-                    ArgumentBindingSource::Positional {
-                        kind: PositionalBindingSource::RemainingPositionals,
-                    },
+                values.push(bound_positional(
+                    arg,
+                    PositionalBindingSource::RemainingPositionals,
                 ));
             }
         }
@@ -4295,15 +4272,7 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 continue;
             }
 
-            let value = BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional {
-                    kind: PositionalBindingSource::NextPositionalAfterDashDash,
-                },
-            );
+            let value = bound_positional(arg, PositionalBindingSource::NextPositionalAfterDashDash);
             self.consumed[index] = true;
             return Some(value);
         }
@@ -4339,15 +4308,7 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 continue;
             }
 
-            let value = BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional {
-                    kind: PositionalBindingSource::RemainingPositionals,
-                },
-            );
+            let value = bound_positional(arg, PositionalBindingSource::RemainingPositionals);
             self.consumed[index] = true;
             values.push(value);
         }
@@ -4448,13 +4409,7 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 continue;
             }
 
-            let value = BoundValue::argument_with_node_kind(
-                arg.text.clone(),
-                arg.quoted,
-                arg.node_kind.clone(),
-                arg.span.clone(),
-                ArgumentBindingSource::Positional { kind: binding_kind },
-            );
+            let value = bound_positional(arg, binding_kind);
             self.consumed[index] = true;
             return Some(value);
         }
@@ -4490,14 +4445,9 @@ impl<'p, 'm> BindingState<'p, 'm> {
         let arg = &self.projection.args[index];
         self.consumed[index] = true;
 
-        Some(BoundValue::argument_with_node_kind(
-            arg.text.clone(),
-            arg.quoted,
-            arg.node_kind.clone(),
-            arg.span.clone(),
-            ArgumentBindingSource::Positional {
-                kind: PositionalBindingSource::LastPositionalBeforeLast,
-            },
+        Some(bound_positional(
+            arg,
+            PositionalBindingSource::LastPositionalBeforeLast,
         ))
     }
 
@@ -4819,6 +4769,21 @@ impl<'p, 'm> BindingState<'p, 'm> {
         }
 
         values
+    }
+}
+
+fn bound_positional(arg: &crate::ProjectedArg, kind: PositionalBindingSource) -> BoundValue {
+    let value = BoundValue::argument_with_node_kind(
+        arg.text.clone(),
+        arg.quoted,
+        arg.node_kind.clone(),
+        arg.span.clone(),
+        ArgumentBindingSource::Positional { kind },
+    );
+    if arg.runtime_data && arg.implicit_input_source.is_none() {
+        value.with_materialization(crate::BoundArgumentMaterialization::RuntimeData)
+    } else {
+        value
     }
 }
 

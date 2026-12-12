@@ -1,10 +1,12 @@
 //! Record routing and symbolic domains follow selected Profile contracts.
-use caushell_parse::{CommandFact, ParsedCommandArtifact, RedirectionKind};
+use caushell_parse::{AssignmentValueFact, CommandFact, ParsedCommandArtifact, RedirectionKind};
 use caushell_profile::{
-    BoundArgumentMaterialization, BoundValue, ResolvedInvocationArtifact, SemanticValueRef,
-    SemanticValueResolution, StdoutRecordProjection, StreamRecordSeparator, StreamRecordTransform,
+    BoundArgumentMaterialization, BoundValue, InvocationRuntimeContext, ProfileRegistry,
+    ResolveInvocationArtifactResult, ResolvedInvocationArtifact, SemanticValueRef,
+    SemanticValueResolution, SessionBindings, StdoutRecordProjection, StreamRecordSeparator,
+    StreamRecordTransform, resolve_invocation_artifact_with_bindings,
 };
-use caushell_types::RuntimeArgumentDomain;
+use caushell_types::{RuntimeArgumentDomain, ShellKind};
 
 use super::{
     EffectiveStdinSource, collect_pipeline_groups, effective_stdin_source,
@@ -16,6 +18,51 @@ pub(crate) struct PathRecords {
     pub regular_files_only: bool,
     pub domain: RuntimeArgumentDomain,
     pub separator: StreamRecordSeparator,
+}
+
+pub(super) fn captured_path_assignment(
+    value: &AssignmentValueFact,
+    bindings: &SessionBindings,
+    registry: &ProfileRegistry,
+    shell: ShellKind,
+) -> Option<RuntimeArgumentDomain> {
+    if !matches!(shell, ShellKind::Bash | ShellKind::Sh)
+        || matches!(value.node_kind.as_str(), "raw_string" | "ansi_c_string")
+    {
+        return None;
+    }
+    let [capture] = value.command_substitutions.as_slice() else {
+        return None;
+    };
+    if value.text != capture.text {
+        return None;
+    }
+    let parsed = caushell_parse::parse_command(&capture.body_text, shell).ok()?;
+    let producer = super::substitution_shape::plain_single_producer(&parsed)?;
+    let name = producer.command_name.as_deref()?;
+    if !super::substitution_shape::literal_builtin_stream_tool(
+        registry,
+        producer,
+        bindings,
+        &Default::default(),
+        name,
+    ) {
+        return None;
+    }
+    let ResolveInvocationArtifactResult::Resolved(resolved) =
+        resolve_invocation_artifact_with_bindings(
+            registry,
+            producer,
+            InvocationRuntimeContext::default().with_shell_kind(shell),
+            bindings,
+        )
+    else {
+        return None;
+    };
+    resolved
+        .native_stdout_record_plan()?
+        .ok()?
+        .line_capture_path_domain()
 }
 
 /// Resolve only the effective, immediately connected upstream chain. A byte
