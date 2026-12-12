@@ -2608,6 +2608,7 @@ pub enum NativeConfigurationSyntax {
     Rake,
     Maven,
     Cargo,
+    Bison,
     Go,
     Npx,
     Yarn,

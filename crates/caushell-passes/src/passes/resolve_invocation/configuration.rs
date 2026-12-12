@@ -1,3 +1,4 @@
+mod bison;
 mod cargo;
 mod go;
 mod javac;
@@ -61,7 +62,8 @@ pub(super) fn resolve_native_configuration(
             | NativeConfigurationSyntax::Phpunit
             | NativeConfigurationSyntax::Yarn
             | NativeConfigurationSyntax::CTest
-            | NativeConfigurationSyntax::Cargo),
+            | NativeConfigurationSyntax::Cargo
+            | NativeConfigurationSyntax::Bison),
         ) => {
             resolve_project_configuration(
                 syntax, profile, registry, session, request, entry, context, records, ctx,
@@ -247,7 +249,7 @@ fn resolve_project_configuration(
     let form = resolved.bound.form_id.as_str();
     if (syntax == NativeConfigurationSyntax::Cargo && form != "format_in_place") || matches!(
         (syntax, form),
-        (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit, "information")
+        (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit | NativeConfigurationSyntax::Bison, "information")
     ) || (syntax == NativeConfigurationSyntax::Bundler && form != "exec_child")
         || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
         || (syntax == NativeConfigurationSyntax::Yarn
@@ -307,6 +309,9 @@ fn resolve_project_configuration(
         return;
     };
     match syntax {
+        NativeConfigurationSyntax::Bison => {
+            bison::resolve(registry, cwd, &environment, &mut files, &mut resolved.bound);
+        }
         NativeConfigurationSyntax::Cargo => {
             let directory_unchanged = |paths: &[&str], selects_entry: &crate::support::PathMutationFilter<'_>| {
                 let affects_entry = |target: &Path, effect| {
