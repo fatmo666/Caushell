@@ -104,7 +104,6 @@ fn unsupported_actions_controls_patterns_and_partial_formats_have_no_plan() {
         vec!["input", "-true", "-or"],
         vec!["input", "-false", ","],
         vec!["input", "-false", "-a", "-exec", "unknown", ";"],
-        vec!["input", "-mtime", "-1"],
         vec!["input", "-type", "d", ",", "-true", "-print0"],
     ] {
         assert!(
@@ -112,6 +111,15 @@ fn unsupported_actions_controls_patterns_and_partial_formats_have_no_plan() {
             "{args:?}"
         );
     }
+}
+
+#[test]
+fn modification_time_filter_parses_and_requires_metadata_for_matching() {
+    let p = plan(&["input", "-mtime", "-1"]);
+    assert_eq!(
+        p.evaluate("input/example", "example", "example", K::File, 1),
+        Err("native numeric metadata predicate is unobserved")
+    );
 }
 
 #[test]

@@ -72,6 +72,36 @@ impl NativePathOutputPlan {
         self.expression.record_encoding()
     }
 
+    pub fn line_capture_path_domain(&self) -> Option<caushell_types::RuntimeArgumentDomain> {
+        use caushell_types::{RuntimeArgumentDomain, StreamRecordEncoding};
+        use std::path::Path;
+
+        if self.record_encoding() != StreamRecordEncoding::Lines {
+            return None;
+        }
+        let mut roots = vec![String::new()];
+        for root in &self.roots {
+            if !root.starts_with('/') || root.split('/').any(|part| part == "..") {
+                return None;
+            }
+            // Quoted capture joins lines into one field and trims trailing
+            // newlines. Its first record still anchors it in the root's parent.
+            let path = Path::new(root);
+            let anchor = path.parent().unwrap_or(path).to_str()?.to_owned();
+            if !roots.contains(&anchor) {
+                roots.push(anchor);
+            }
+        }
+        Some(RuntimeArgumentDomain::PathSet {
+            roots,
+            may_escape: false,
+            basename_suffix: None,
+            no_adjacent_slashes: false,
+            dot_relative_components: false,
+            execdir_leaf: false,
+        })
+    }
+
     /// Prove absence of output without assuming any directory contents.
     pub fn output_is_unreachable(&self) -> bool {
         !self.expression.output_reachability().1

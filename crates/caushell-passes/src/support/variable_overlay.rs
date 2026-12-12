@@ -690,6 +690,14 @@ pub(super) fn apply_variable_overlay(
                         && bindings.variable_facts(&assignment.name) == Default::default()
                     {
                         caushell_profile::bounded_path_assignment(&assignment.value, &bindings)
+                            .or_else(|| {
+                                super::stream_records::captured_path_assignment(
+                                    &assignment.value,
+                                    &bindings,
+                                    registry?,
+                                    parsed.shell_kind,
+                                )
+                            })
                     } else {
                         None
                     };
