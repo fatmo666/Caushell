@@ -608,12 +608,15 @@ fn possible_writes_with_redirections(
                 writes.insert(path.map(str::to_owned));
                 if let Some(path) = path {
                     let (resolution, _) = namespace.resolve(path, PathTargetAccess::Either);
-                    writes.insert(match resolution {
+                    match resolution {
+                        SemanticResolution::Resolved {
+                            value: caushell_types::PathResolution::BoundedPathSet { roots, may_escape: false },
+                        } => writes.extend(roots.into_iter().map(Some)),
                         SemanticResolution::Resolved { value } => {
-                            value.concrete_path().map(str::to_owned)
+                            writes.insert(value.concrete_path().map(str::to_owned));
                         }
-                        _ => None,
-                    });
+                        _ => { writes.insert(None); }
+                    }
                 }
                 if writes.len() > 4096 {
                     return BTreeSet::from([None]);
