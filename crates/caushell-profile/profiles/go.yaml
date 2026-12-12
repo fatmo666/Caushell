@@ -277,6 +277,44 @@ subcommands:
             - {name: build_option_values, semantic: *plain, binding: *option_value, cardinality: required_many}
       children: []
       default_behavior: reject_unknown
+    - name: vet
+      option_scope: leading_options
+      option_matching: exact_names
+      forms:
+        - id: vet_packages
+          parameters: [*go_packages]
+          effects: [*read_go_packages, *load_go_packages]
+      modifiers:
+        - *tool_wrapper
+        - id: vet_tool
+          matcher: {kind: any_flag, flags: [-vettool, --vettool]}
+          parameters:
+            - name: vet_tool
+              semantic: *plain
+              binding: *option_value
+              cardinality: required_many
+              structured_projection:
+                last_value_only: true
+                branches:
+                  - {matcher: {kind: regex_capture, pattern: '^$', group: 0}}
+                fallback: {name: vet_tool_command, semantic: {kind: command_ref, dispatch: command_name}}
+          effects:
+            - {kind: dispatch_command, target: {kind: dispatch, command: vet_tool_command}}
+        - {id: vet_switches, matcher: {kind: any_flag, flags: [-x, -v]}}
+        - id: vet_fix
+          matcher: {kind: any_flag, flags: [-fix, --fix]}
+          parameters:
+            - {name: vet_fix, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+        - id: vet_output
+          matcher: {kind: any_flag, flags: [-diff, --diff, -json, --json, -n, --n]}
+          parameters:
+            - {name: vet_output, semantic: *plain, binding: {kind: following_matched_flag, operand_mode: optional_inline_only}, cardinality: optional_many}
+        - id: vet_options
+          matcher: {kind: any_flag, flags: [-c, -p, -tags, -mod]}
+          parameters:
+            - {name: vet_values, semantic: *plain, binding: *option_value, cardinality: required_many}
+      children: []
+      default_behavior: reject_unknown
 extensions:
   caushell.profile/source_research:
   - https://gtfobins.org/gtfobins/go/

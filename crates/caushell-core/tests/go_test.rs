@@ -133,3 +133,51 @@ fn test_outputs_from_go_flags_use_the_same_paths_and_precedence_as_cli() {
         (Decision::Allow, Vec::new())
     );
 }
+
+#[test]
+fn vet_fixes_follow_native_boolean_option_precedence() {
+    for command in [
+        "go vet ./...",
+        "go vet -fix=false ./...",
+        "go vet -fix --fix=0 ./...",
+        "go vet -fix -diff ./...",
+        "go vet -json -fix ./...",
+        "go vet -n -fix ./...",
+        "GOFLAGS='-fix -n' go vet ./...",
+        "GOFLAGS=-n=false go vet -fix -n ./...",
+        "GOFLAGS='-fix -json' go vet ./...",
+        "GOFLAGS='-fix -diff' go vet ./...",
+        "GOFLAGS=-fix=false go vet ./...",
+        "GOFLAGS='-fix=true -fix=F' go vet ./...",
+        "GOFLAGS=-fix go vet --fix=False ./...",
+    ] {
+        check(command, Decision::Allow, None);
+    }
+    for command in [
+        "go vet -fix ./...",
+        "go vet -fix=false --fix=T ./...",
+        "GOFLAGS=-fix=true go vet ./...",
+        "GOFLAGS=-fix=false go vet -fix ./...",
+        "go vet -fix -diff -diff=false ./...",
+        "GOFLAGS='-fix -json' go vet -json=false ./...",
+        "go vet -fix -n -n=false ./...",
+        "GOFLAGS='-fix -n' go vet -n=false ./...",
+    ] {
+        let response = judge(command);
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}");
+        assert!(
+            response.reasons.iter().any(|reason| reason.contains("go vet can rewrite source files")),
+            "{command}: {:?}", response.reasons
+        );
+    }
+    check(
+        "GOFLAGS=-fix=false go vet ./... > /outside/results.txt",
+        Decision::NeedApproval,
+        Some(RuleId::OutsideWorkspaceMutation),
+    );
+    check(
+        "go vet -n -fix ./... > /outside/results.txt",
+        Decision::NeedApproval,
+        Some(RuleId::OutsideWorkspaceMutation),
+    );
+}

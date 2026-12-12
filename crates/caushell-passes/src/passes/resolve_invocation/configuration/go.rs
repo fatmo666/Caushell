@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use caushell_profile::{
-    ArgumentBindingSource, CommandProfile, DirectoryFileSelection, Effect, EffectKind, ExecutionEnvironment,
-    InvocationRuntimeContext, ResolveInvocationArtifactResult, argument_structure, bind_invocation,
-    mark_configuration_pending, project_invocation, root_option_ownership, select_invocation,
+    ArgumentBindingSource, BoundInvocation, CommandProfile, DirectoryFileSelection, Effect, EffectKind,
+    ExecutionEnvironment, InvocationRuntimeContext, ProjectedInvocation, ResolveInvocationArtifactResult,
+    argument_structure, bind_invocation, mark_configuration_pending, project_invocation,
+    root_option_ownership, select_invocation,
 };
 use caushell_types::PathNamespaceEffect;
 
@@ -24,7 +25,8 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
         return;
     };
     let test = resolved.bound.subcommand_path == ["test"];
-    if !test && resolved.bound.subcommand_path != ["build"] {
+    let vet = resolved.bound.subcommand_path == ["vet"];
+    if !test && !vet && resolved.bound.subcommand_path != ["build"] {
         return;
     }
 
@@ -48,7 +50,9 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
             .rev()
             .filter(|flag| {
                 let name = go_flag_name(flag);
-                let supported = matches!(name, "o" | "toolexec")
+                let supported = name == "toolexec"
+                    || (!vet && name == "o")
+                    || (vet && matches!(name, "vettool" | "fix" | "diff" | "json" | "n"))
                     || (test
                         && matches!(
                             name,
@@ -73,55 +77,43 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
         let defaults = project_invocation(&input, InvocationRuntimeContext::default());
         let mut combined = resolved.materialized_projection.invocation.clone();
         combined.args.splice(1..1, defaults.args);
-        if combined.args.len() != resolved.materialized_projection.invocation.args.len()
-            && let Ok(selection) = select_invocation(profile, &combined)
-        {
-            let mut rebound = bind_invocation(profile, &combined, &selection);
-            rebound.retain_native_lookup_from(&resolved.bound);
-            resolved.bound = rebound;
-            resolved.materialized_projection.invocation = combined;
+        if combined.args.len() != resolved.materialized_projection.invocation.args.len() {
+            match select_invocation(profile, &combined) {
+                Ok(selection) => {
+                    let mut rebound = bind_invocation(profile, &combined, &selection);
+                    rebound.retain_native_lookup_from(&resolved.bound);
+                    resolved.bound = rebound;
+                    resolved.materialized_projection.invocation = combined;
+                }
+                Err(_) if vet => caushell_profile::mark_configuration_pending(
+                    &mut resolved.bound,
+                    "go vet uses an unsupported configured option",
+                ),
+                Err(_) => {}
+            }
         }
     }
 
+    let invocation = &resolved.materialized_projection.invocation;
+    if vet {
+        let option = |name| go_boolean_option(&resolved.bound, invocation, name);
+        match (option("fix"), option("diff"), option("json"), option("n")) {
+            (Some(false), _, _, _) | (_, Some(true), _, _) | (_, _, Some(true), _)
+            | (_, _, _, Some(true)) => {}
+            (Some(true), Some(false), Some(false), Some(false)) => {
+                mark_configuration_pending(&mut resolved.bound, "go vet can rewrite source files");
+            }
+            _ => {
+                mark_configuration_pending(&mut resolved.bound, "go vet output mode is unresolved");
+            }
+        }
+        return;
+    }
     if !test {
         return;
     }
 
-    let arguments = &resolved.materialized_projection.invocation.args;
-    let compile_only = resolved
-        .bound
-        .owned_option_flags
-        .iter()
-        .rev()
-        .find_map(|owner| {
-            let ArgumentBindingSource::FollowingFlag {
-                flag_name,
-                flag_span,
-            } = owner
-            else {
-                return None;
-            };
-            if !matches!(flag_name.as_str(), "-c" | "--c") {
-                return None;
-            }
-            arguments
-                .iter()
-                .rev()
-                .filter(|arg| arg.span == *flag_span)
-                .find_map(|arg| {
-                    let structure = argument_structure(arg);
-                    let value = structure.exact_value()?;
-                    let option = value
-                        .strip_prefix("--")
-                        .or_else(|| value.strip_prefix('-'))?;
-                    match option {
-                        "c" | "c=true" | "c=True" | "c=TRUE" | "c=1" | "c=t" | "c=T" => Some(true),
-                        _ if option.starts_with("c=") => Some(false),
-                        _ => None,
-                    }
-                })
-        })
-        .unwrap_or(false);
+    let compile_only = go_boolean_option(&resolved.bound, invocation, "c").unwrap_or(false);
     let profiling = [
         "block_profile",
         "cpu_profile",
@@ -155,6 +147,38 @@ pub(super) fn resolve(profile: &CommandProfile, entry: &mut ExpandedFrontierEntr
             }
         }
     }
+}
+
+fn go_boolean_option(
+    bound: &BoundInvocation,
+    invocation: &ProjectedInvocation,
+    name: &str,
+) -> Option<bool> {
+    let Some((flag_name, span)) = bound.owned_option_flags.iter().rev().find_map(|owner| {
+        match owner {
+            ArgumentBindingSource::FollowingFlag { flag_name, flag_span }
+                if go_flag_name(flag_name.as_str()) == name => Some((flag_name, flag_span)),
+            _ => None,
+        }
+    }) else {
+        return Some(false);
+    };
+    invocation
+        .args
+        .iter()
+        .rev()
+        .filter(|arg| arg.span == *span)
+        .find_map(|arg| {
+            let structure = argument_structure(arg);
+            let word = structure.exact_value()?;
+            let (flag, value) = word.split_once('=').unwrap_or((word, "true"));
+            (flag == flag_name.as_str()).then_some(match value {
+                "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+                "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+                _ => None,
+            })
+        })
+        .flatten()
 }
 
 fn resolve_formatting(profile: &CommandProfile, entry: &mut ExpandedFrontierEntry) {
