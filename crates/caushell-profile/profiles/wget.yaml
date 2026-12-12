@@ -254,7 +254,7 @@ modifiers:
   - {id: spider, matcher: {kind: any_flag, flags: [--spider]}}
   - {id: recursive, matcher: {kind: any_flag, flags: [-r, --recursive, -m, --mirror, -p, --page-requisites]}}
   - id: ordinary_flags
-    matcher: {kind: any_flag, flags: [-d, --debug, -v, --verbose, -S, --server-response, -c, --continue, -N, --timestamping, -nc, --no-clobber, -nd, --no-directories, -nH, --no-host-directories, -np, --no-parent, -nv, --no-verbose, -k, --convert-links, -K, --backup-converted, -E, --adjust-extension, -F, --force-html, '-4', --inet4-only, '-6', --inet6-only, --no-cookies, --keep-session-cookies, --no-proxy, --no-cache, --content-disposition, --trust-server-names, --no-netrc, --no-config, --warc-cdx, --no-warc-compression, --no-warc-digests, --no-warc-keep-log]}
+    matcher: {kind: any_flag, flags: [-d, --debug, -v, --verbose, -S, --server-response, -c, --continue, -N, --timestamping, -nc, --no-clobber, -nd, --no-directories, -nH, --no-host-directories, -H, --span-hosts, --no-span-hosts, -np, --no-parent, -nv, --no-verbose, -k, --convert-links, -K, --backup-converted, -E, --adjust-extension, -F, --force-html, '-4', --inet4-only, '-6', --inet6-only, --no-cookies, --keep-session-cookies, --no-proxy, --no-cache, --content-disposition, --trust-server-names, --no-netrc, --no-config, --warc-cdx, --no-warc-compression, --no-warc-digests, --no-warc-keep-log]}
   - {id: hsts_disabled, matcher: {kind: any_flag, flags: [--no-hsts]}}
   - id: rejection_log
     matcher: {kind: any_flag, flags: [--rejected-log]}

@@ -753,6 +753,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/apt.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "apt-cache",
+        content: include_str!("../profiles/apt-cache.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "aptitude",
         content: include_str!("../profiles/aptitude.yaml"),
     },
@@ -1907,6 +1911,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "gcc",
         content: include_str!("../profiles/gcc.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "clang",
+        content: include_str!("../profiles/clang.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "gunzip",

@@ -112,6 +112,8 @@ subcommands:
               - "--force"
               - "--legacy-peer-deps"
               - "--workspaces"
+              - "--no-audit"
+              - "--no-fund"
         - id: install_value_option
           matcher:
             kind: any_flag

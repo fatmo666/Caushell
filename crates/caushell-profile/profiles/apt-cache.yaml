@@ -1,0 +1,17 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: apt-cache, aliases: []}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+forms: []
+subcommands:
+  roots:
+    - name: policy
+      forms:
+        - id: package_policy
+          parameters:
+            - {name: packages, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
+          stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+      modifiers: []
+      children: []
+      default_behavior: reject_unknown

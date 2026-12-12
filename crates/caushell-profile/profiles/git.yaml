@@ -1367,7 +1367,7 @@ subcommands:
         - {id: history_ignore_case, matcher: {kind: any_flag, flags: [-i, --regexp-ignore-case]}}
         - {id: history_match_modes, matcher: {kind: any_flag, flags: [-E, --extended-regexp, --all-match]}}
         - id: history_pickaxe
-          matcher: {kind: any_flag, flags: ["-S"]}
+          matcher: {kind: any_flag, flags: ["-S", "-G"]}
           parameters:
             - name: search_text
               semantic: {kind: plain_value}
