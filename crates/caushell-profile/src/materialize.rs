@@ -3065,11 +3065,11 @@ pub fn materialize_argument_domain(
         {
             continue;
         }
-        let mut proof_bindings = bindings.clone();
-        proof_bindings.insert_exact_scalar(name, MARKER);
-        let Some((template, refs)) = materialize_shell_word_with_references(
+        let parameter = ShellParameterReference::Variable(name.clone());
+        let mut substituted = false;
+        let Some((template, _)) = materialize_shell_word_with_resolver(
             &arg.text,
-            &proof_bindings,
+            bindings,
             ShellWordMode::PositionalArgument,
             if whole_double_quoted {
                 ShellWordQuote::Double
@@ -3077,10 +3077,28 @@ pub fn materialize_argument_domain(
                 ShellWordQuote::None
             },
             false,
+            |reference| {
+                if reference == &parameter {
+                    if std::mem::replace(&mut substituted, true) {
+                        return None;
+                    }
+                    return Some(MARKER.to_owned());
+                }
+                if !whole_double_quoted
+                    || !matches!(
+                        reference,
+                        ShellParameterReference::Variable(_) | ShellParameterReference::Positional(_)
+                    )
+                {
+                    return None;
+                }
+                exact_scalar_shell_parameter_value(bindings, reference)
+                    .filter(|value| !value.contains(MARKER))
+            },
         ) else {
             continue;
         };
-        if refs != [ShellParameterReference::Variable(name.clone())] {
+        if !substituted {
             continue;
         }
         let result = domain.substitute_into(&template, MARKER);
