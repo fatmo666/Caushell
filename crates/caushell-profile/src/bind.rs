@@ -4239,7 +4239,10 @@ impl<'p, 'm> BindingState<'p, 'm> {
             let arg = &self.projection.args[index];
             self.consumed[index] = true;
             if argument_satisfies_value_constraints(&arg.text, value_constraints) {
-                values.push(bound_positional(arg, PositionalBindingSource::RemainingPositionals));
+                values.push(bound_positional(
+                    arg,
+                    PositionalBindingSource::RemainingPositionals,
+                ));
             }
         }
 
@@ -4269,8 +4272,7 @@ impl<'p, 'm> BindingState<'p, 'm> {
                 continue;
             }
 
-            let value =
-                bound_positional(arg, PositionalBindingSource::NextPositionalAfterDashDash);
+            let value = bound_positional(arg, PositionalBindingSource::NextPositionalAfterDashDash);
             self.consumed[index] = true;
             return Some(value);
         }
