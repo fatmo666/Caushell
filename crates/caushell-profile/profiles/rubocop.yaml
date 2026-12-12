@@ -10,7 +10,7 @@ forms:
   - id: information
     selector: &info {kind: has_modifier, modifier: information}
   - id: check
-    selector: {kind: all, items: [&running {kind: not, item: *info}, {kind: not, item: &correct {kind: has_modifier, modifier: autocorrect}}]}
+    selector: {kind: all, items: [&running {kind: not, item: *info}, &file_input {kind: not, item: &stdin {kind: has_modifier, modifier: stdin_filename}}, {kind: not, item: &correct {kind: has_modifier, modifier: autocorrect}}]}
     parameters: &inputs
       - {name: input_paths, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: remaining_positionals}, cardinality: optional_many}
     effects:
@@ -18,7 +18,7 @@ forms:
       - &config {kind: load_config, target: {kind: none}}
     stream_contract: &stream {stdin_mode: ignored, stdout_mode: data, stderr_mode: opaque}
   - id: autocorrect
-    selector: {kind: all, items: [*running, *correct]}
+    selector: {kind: all, items: [*running, *file_input, *correct]}
     parameters: *inputs
     effects:
       - *read_inputs
@@ -28,6 +28,10 @@ forms:
         namespace_effect: directory_tree_write
         target: {kind: configured_path, sources: [{slot: input_paths, projection: {kind: identity}}], default_value: '.', only_when_sources_absent: true, purpose: generic_operand}
     stream_contract: *stream
+  - id: stdin
+    selector: {kind: all, items: [*running, *stdin, {kind: no_positional_args}]}
+    effects: [*config, {kind: consume_stdin, target: {kind: none}}]
+    stream_contract: {stdin_mode: data_required, stdout_mode: data, stderr_mode: opaque, stdout_dependency: inputs}
 
 modifiers:
   - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -v, --version, -V, --verbose-version]}}
@@ -39,6 +43,10 @@ modifiers:
     matcher: {kind: any_flag, flags: [--only, --except, --fail-level]}
     parameters:
       - {name: filters, semantic: &plain {kind: plain_value}, binding: &operand {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: stdin_filename
+    matcher: {kind: any_flag, flags: [-s, --stdin]}
+    parameters:
+      - {name: filename, semantic: *plain, binding: *operand, cardinality: required_many}
   - id: formatter
     matcher: {kind: any_flag, flags: [-f, --format]}
     parameters:

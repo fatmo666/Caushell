@@ -1102,3 +1102,37 @@ fn rubocop_checks_configured_cache_paths_only_when_caching_is_enabled() {
         assert_eq!(outputs, output.into_iter().collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn rubocop_stdin_keeps_filename_metadata_separate_from_writes() {
+    for (command, expected, output) in [
+        ("rubocop --stdin demo.rb < input.rb", Decision::Allow, None),
+        ("rubocop --stdin=demo.rb -a < input.rb", Decision::Allow, None),
+        ("rubocop -sdemo.rb < input.rb", Decision::Allow, None),
+        (
+            "rubocop -s demo.rb --out /opt/report.txt < input.rb",
+            Decision::NeedApproval,
+            Some("/opt/report.txt"),
+        ),
+        (
+            "rubocop --stdin demo.rb < input.rb > /opt/report.txt",
+            Decision::NeedApproval,
+            Some("/opt/report.txt"),
+        ),
+    ] {
+        let files = Files::default()
+            .file("/workspace/input.rb", "puts 'hello'\n")
+            .file("/workspace/.rubocop.yml", "AllCops:\n  CacheRootDirectory: /opt/cache\n")
+            .file("/opt/placeholder", "");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+        let writes: Vec<_> = result
+            .decision_trace
+            .path_targets
+            .iter()
+            .filter(|fact| fact.operation == PathTargetOperation::Write)
+            .filter_map(|fact| fact.lexical.concrete_path())
+            .collect();
+        assert_eq!(writes, output.into_iter().collect::<Vec<_>>(), "{command}");
+    }
+}
