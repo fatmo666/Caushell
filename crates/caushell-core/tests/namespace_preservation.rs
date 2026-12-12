@@ -242,6 +242,34 @@ fn a_later_formatter_does_not_invalidate_an_earlier_regular_copy() {
 }
 
 #[test]
+fn a_later_formatter_does_not_invalidate_earlier_metadata_changes() {
+    let fixture = || Namespace::ordinary().set("/workspace/source.go", FilesystemEntry::File);
+    for command in [
+        "chmod u+w source.go; gofmt -w source.go",
+        "chmod u+w source.go && gofmt -w source.go | cat",
+    ] {
+        let result = check(command, fixture());
+        assert!(result.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Metadata
+                && matches!(&target.resolution, SemanticResolution::Resolved { value }
+                    if value.concrete_path() == Some("/workspace/source.go"))
+        }), "{command}: {:?}", result.reasons);
+    }
+    for command in [
+        "chmod u+w source.go & gofmt -w source.go",
+        "chmod u+w source.go | gofmt -w source.go",
+        "gofmt -w source.go; chmod u+w source.go",
+    ] {
+        let result = check(command, fixture());
+        assert!(result.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Metadata
+                && matches!(&target.resolution, SemanticResolution::Unresolved { gap }
+                    if gap.kind == SemanticGapKind::NamespaceMutation)
+        }), "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn removing_an_ordinary_leaf_preserves_its_parent_lookup() {
     for present in [false, true] {
         let mut ns = Namespace::ordinary();
