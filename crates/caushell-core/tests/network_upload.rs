@@ -125,6 +125,36 @@ fn explicit_loopback_uploads_include_sensitive_data() {
 }
 
 #[test]
+fn direct_http_uses_the_effective_proxy_environment() {
+    let local = "curl -q --data SAFE http://127.0.0.1/";
+    let mut state = request(local).shell_state_before;
+    for name in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+        state = state.with_environment_observation(name, ShellEnvironmentValue::Absent);
+    }
+    let judge = |command: &str, state: &ShellStateSnapshot| {
+        let mut input = request(command);
+        input.shell_state_before = state.clone();
+        ShellQueryCore::new().check(input).decision
+    };
+    assert_eq!(judge(local, &state), Decision::Allow);
+    for command in [
+        "http_proxy=http://proxy.example:8080 curl -q --data SAFE http://127.0.0.1/",
+        "curl -q --data SAFE https://example.test/",
+        "curl -q -L --data SAFE http://127.0.0.1/",
+    ] {
+        assert_eq!(judge(command, &state), Decision::NeedApproval, "{command}");
+    }
+    state.environment.pop();
+    assert_eq!(judge(local, &state), Decision::NeedApproval);
+    state = state.with_environment_observation(
+        "ALL_PROXY",
+        ShellEnvironmentValue::Present { value: "http://proxy.example:8080".into() },
+    );
+    assert_eq!(judge(local, &state), Decision::NeedApproval);
+    assert_eq!(judge(&format!("ALL_PROXY= {local}"), &state), Decision::Allow);
+}
+
+#[test]
 fn nested_uploads_and_independent_hard_denies_survive() {
     check(
         "sh -c 'rsync cache/file.txt app1:'",

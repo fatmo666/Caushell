@@ -130,14 +130,13 @@ fn project_state_operations(
         };
         let mut operation = declared_operation;
         let environment_proved = effect.resource_environment_absent.iter().all(|name| {
-            environment.prefix_value(name).is_some()
-                && match environment.value(name) {
-                    caushell_profile::EnvironmentValueRef::Absent => true,
-                    caushell_profile::EnvironmentValueRef::Present(
-                        caushell_profile::SessionValue::ExactScalar(value),
-                    ) => value.is_empty(),
-                    _ => false,
-                }
+            match environment.value(name) {
+                caushell_profile::EnvironmentValueRef::Absent => true,
+                caushell_profile::EnvironmentValueRef::Present(
+                    caushell_profile::SessionValue::ExactScalar(value),
+                ) => value.is_empty(),
+                _ => false,
+            }
         });
         if !environment_proved || effect.resource_unless_modifiers.iter().any(modifier_is_applied) {
             operation.resource = None;
