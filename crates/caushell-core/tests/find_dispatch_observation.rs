@@ -117,6 +117,18 @@ fn empty_observation_keeps_readers_and_proved_unreachable_dispatches() {
 
 
 #[test]
+fn decoded_text_paths_can_resolve_a_read_only_invocation() {
+    for command in ["find . -type f | xargs file", "find . -print | xargs -n1 file --"] {
+        let result = check_with_directory(command, true);
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+        assert!(result.decision_trace.evidence.iter().any(|e|
+            matches!(&e.kind, EvidenceKind::NativeInputDecode(d) if d.complete)
+        ));
+    }
+    assert_eq!(check("find . -type f | xargs file").decision, Decision::NeedApproval);
+}
+
+#[test]
 fn current_text_records_do_not_authorize_metadata_dispatch() {
     for command in [
         "find . -type f | xargs chmod 644",

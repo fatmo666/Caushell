@@ -231,20 +231,12 @@ pub(super) fn prepare(
             }
             continue;
         }
-        // A filesystem snapshot can narrow the observed argv without proving
-        // dispatch effects. An empty snapshot can omit children. A line
-        // stream can also lose filename boundaries when later input is split.
+        // Nonempty text records go through native argv decoding and the
+        // read-only dispatch check in accept().
         let limited_dispatch_gap = limited_observation_gap.or_else(|| {
-            if limits.output_unreachable.contains(&output.producer_node_id) {
-                return None;
-            }
-            if output.records.is_empty() {
-                return Some("empty producer snapshot does not close consumer effects");
-            }
-            if output.encoding == Some(caushell_types::StreamRecordEncoding::Lines) {
-                return Some("line-delimited path observations do not close consumer effects");
-            }
-            None
+            (output.records.is_empty()
+                && !limits.output_unreachable.contains(&output.producer_node_id))
+                .then_some("empty producer snapshot does not close consumer effects")
         });
         let mut empty_nul_path_snapshot = false;
         if output.complete
