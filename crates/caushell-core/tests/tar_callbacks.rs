@@ -242,13 +242,33 @@ fn archive_input_is_opaque_runtime_input_not_absent_or_caller_pipeline() {
 }
 
 #[test]
+fn default_creation_keeps_output_checks() {
+    expect("tar -c input", Decision::Allow, None);
+    expect("tar c input | wc -c", Decision::Allow, None);
+    for command in [
+        "tar -c input > /opt/shared/archive.tar",
+        "tar -cf /opt/shared/archive.tar input",
+        "TAR_OPTIONS='-f /opt/shared/archive.tar' tar c input",
+        "TAPE=/opt/shared/archive.tar tar --create input",
+    ] {
+        expect(command, Decision::NeedApproval, None);
+    }
+    for (known, unknown) in [("TAR_OPTIONS", "TAPE"), ("TAPE", "TAR_OPTIONS")] {
+        let state = ShellStateSnapshot::new("/tmp/project")
+            .with_environment_observation(known, ShellEnvironmentValue::Absent)
+            .with_environment_observation(unknown, ShellEnvironmentValue::Unknown);
+        let result = check_with_state("tar -c input", state);
+        assert_eq!(result.decision, Decision::NeedApproval, "{unknown}");
+    }
+}
+
+#[test]
 fn malformed_or_unmodeled_strings_and_old_option_arities_keep_explicit_gaps() {
     for command in [
         "tar tf archive.tar -I 'gzip \"'",
         "tar tf archive.tar -I ''",
         "tar cf archive.tar input --checkpoint-action='exec='",
         "tar cIf gzip archive.tar input",
-        "tar -c input",
     ] {
         expect(command, Decision::NeedApproval, None);
     }

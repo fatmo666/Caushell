@@ -113,9 +113,10 @@ pub(crate) fn bind_archive_output_from_tape(
     {
         return;
     }
-    let Ok(Some(archive)) = environment.scalar("TAPE") else {
+    let Ok(tape) = environment.scalar("TAPE") else {
         return;
     };
+    let archive = tape.unwrap_or("-");
     if archive.is_empty() || archive.contains([':', '\0', '\n', '\r']) {
         return;
     }

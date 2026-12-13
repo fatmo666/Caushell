@@ -204,11 +204,24 @@ fn stdout_and_callback_extraction_do_not_claim_host_member_writes() {
 }
 
 #[test]
-fn default_archive_is_unknown_not_assumed_to_be_stdout() {
-    for command in ["tar -c input", "tar c input", "tar cv --files-from=-"] {
+fn creation_without_an_archive_or_tape_uses_stdout() {
+    for command in [
+        "tar -c input",
+        "tar c input",
+        "tar cv --files-from=-",
+        "tar --create --files-from=-",
+    ] {
         let b = resolve(command);
-        assert!(b.effects.iter().any(|e| e.kind == EffectKind::WritePath && matches!(&e.target, EffectTarget::ConfiguredPath(p) if p.missing == ConfiguredPathMissing::Unknown)), "{command}: {b:#?}");
+        assert_eq!(b.stream_contract.unwrap().stdout_mode, StreamOutputMode::Data);
+        assert!(
+            !b.effects.iter().any(|e| e.kind == EffectKind::WritePath),
+            "{command}: {b:#?}"
+        );
     }
+}
+
+#[test]
+fn listing_and_stdout_extraction_do_not_write_files() {
     for command in ["tar t", "tar -t", "tar xO", "tar -xO"] {
         let b = resolve(command);
         assert!(
