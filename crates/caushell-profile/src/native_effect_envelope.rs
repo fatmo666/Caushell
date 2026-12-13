@@ -1247,6 +1247,44 @@ pub(crate) fn symbolic_shell_argv_prefix(
     Some(prefix)
 }
 
+/// A bound list, test or stdout option fixes gzip's file effects even
+/// when the number and spelling of the following inputs are unknown.
+pub(crate) fn retain_gzip_read_effects(
+    profile: &CommandProfile,
+    selection: &crate::InvocationSelection<'_>,
+    materialized: &crate::MaterializedProjectedInvocation,
+    environment: &crate::ExecutionEnvironment<'_>,
+    bound: &mut crate::BoundInvocation,
+) {
+    if profile.primary_name() != "gzip"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+        || !has_only_argument_ownership_gap(bound)
+        || !matches!(environment.scalar("GZIP"), Ok(None | Some("")))
+    {
+        return;
+    }
+    let Some(start) = materialized.invocation.args.iter().position(|arg| {
+        arg.implicit_input_source.is_some() || crate::argument_structure(arg).exact_value().is_none()
+    }) else {
+        return;
+    };
+    let fixed_mode = selection.modifiers.iter().any(|modifier| {
+        matches!(modifier.id.as_str(), "list" | "test" | "stdout")
+            && modifier
+                .option_flag_indices
+                .as_ref()
+                .is_some_and(|indices| indices.iter().any(|&index| index < start))
+    });
+    if fixed_mode {
+        close_symbolic_inputs(
+            materialized,
+            bound,
+            NativeArgvEffectEnvelope::ContentRead,
+            start,
+        );
+    }
+}
+
 /// A reviewed total native control surface does not depend on knowing the
 /// fields produced by a shell word. The shell and all its child effects are
 /// analyzed separately. Keep original argv, origins and access effects.
@@ -1255,16 +1293,23 @@ pub(crate) fn close_symbolic_shell_argv(
     materialized: &crate::MaterializedProjectedInvocation,
     bound: &mut crate::BoundInvocation,
 ) {
-    use crate::*;
-    let (contract, start) = if let Some(prefix) = symbolic_shell_argv_prefix(profile, materialized)
-    {
-        (
+    if let Some(prefix) = symbolic_shell_argv_prefix(profile, materialized) {
+        close_symbolic_inputs(
+            materialized,
+            bound,
             profile.native_argv_effect_envelope.unwrap(),
             prefix.args.len(),
-        )
-    } else {
-        return;
-    };
+        );
+    }
+}
+
+fn close_symbolic_inputs(
+    materialized: &crate::MaterializedProjectedInvocation,
+    bound: &mut crate::BoundInvocation,
+    contract: NativeArgvEffectEnvelope,
+    start: usize,
+) {
+    use crate::*;
     if bound
         .effects
         .iter()
@@ -1303,6 +1348,10 @@ pub(crate) fn close_symbolic_shell_argv(
             .zip(&materialized.arg_resolutions)
             .skip(start)
         {
+            if let Some(input) = crate::bind::implicit_argument(arg) {
+                parameter.values.push(input);
+                continue;
+            }
             let origin = match resolution {
                 ValueMaterialization::ResolvedExactScalar { variable_name, .. } => {
                     BoundArgumentMaterialization::ResolvedExactScalar {

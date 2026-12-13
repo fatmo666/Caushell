@@ -38,7 +38,11 @@ fn closed_effects(profile: &CommandProfile, resolved: &ResolvedInvocationArtifac
                 caushell_profile::argument_structure(arg).exact_value().map(str::to_owned)
             }),
         );
-    if (!effect_profile(profile, contract) && !info_zip_listing && !native_rejection)
+    let gzip_reader = profile.primary_name() == "gzip"
+        && resolved.bound.native_argv_effect_envelope
+            == Some(caushell_types::NativeArgvEffectEnvelope::ContentRead)
+        && profile.trust.source == caushell_profile::ProfileSourceKind::BuiltIn;
+    if (!effect_profile(profile, contract) && !gzip_reader && !info_zip_listing && !native_rejection)
         || resolved.bound.operation_semantics_unresolved
         || !resolved.bound.residuals.is_empty()
         || resolved

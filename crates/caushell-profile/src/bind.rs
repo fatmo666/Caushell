@@ -1431,6 +1431,19 @@ fn owned_option_flags(
         .collect()
 }
 
+pub(crate) fn implicit_argument(argument: &crate::ProjectedArg) -> Option<BoundValue> {
+    Some(BoundValue::ImplicitInput {
+        source: ImplicitInputSource::from_caushell_types_implicit_input_source(
+            argument.implicit_input_source?,
+        ),
+        domain: argument.runtime_argument_domain.clone(),
+        origin: Some(crate::BoundImplicitArgumentOrigin {
+            span: argument.span.clone(),
+            single_field: argument.node_kind == "runtime_scalar",
+        }),
+    })
+}
+
 fn bind_runtime_argument_sources(bound: &mut BoundInvocation, projection: &ProjectedInvocation) {
     for parameter in &mut bound.bound_parameters {
         for value in &mut parameter.values {
@@ -1455,20 +1468,11 @@ fn bind_runtime_argument_sources(bound: &mut BoundInvocation, projection: &Proje
             let Some(argument) = exact.or(only_span) else {
                 continue;
             };
-            let Some(source) = argument.implicit_input_source else {
-                if argument.runtime_data {
-                    *materialization = crate::BoundArgumentMaterialization::RuntimeData;
-                }
-                continue;
-            };
-            *value = BoundValue::ImplicitInput {
-                source: ImplicitInputSource::from_caushell_types_implicit_input_source(source),
-                domain: argument.runtime_argument_domain.clone(),
-                origin: Some(crate::BoundImplicitArgumentOrigin {
-                    span: argument.span.clone(),
-                    single_field: argument.node_kind == "runtime_scalar",
-                }),
-            };
+            if let Some(input) = implicit_argument(argument) {
+                *value = input;
+            } else if argument.runtime_data {
+                *materialization = crate::BoundArgumentMaterialization::RuntimeData;
+            }
         }
         crate::refresh_parameter_semantic_values(parameter);
     }

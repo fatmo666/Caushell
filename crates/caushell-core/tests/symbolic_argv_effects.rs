@@ -117,12 +117,25 @@ fn metadata_and_data_arguments_do_not_invent_file_content_reads() {
 }
 
 #[test]
-fn gzip_without_variant_requires_known_inspection_arguments() {
+fn gzip_bound_read_modes_preserve_symbolic_inputs() {
+    assert_eq!(check("gzip -l $archives").decision, Decision::NeedApproval);
     for (command, expected) in [
         ("gzip -l report.gz", Decision::Allow),
         ("gzip -t report.gz", Decision::Allow),
-        ("gzip -l $archives", Decision::NeedApproval),
-        ("PATH=./bin:$PATH; gzip -l $archives", Decision::NeedApproval),
+        ("gzip -l $archives", Decision::Allow),
+        ("gzip --list \"$archive\"", Decision::Allow),
+        ("gzip -dc \"$archive\" | wc -c", Decision::Allow),
+        ("gzip --decompress --stdout $archives", Decision::Allow),
+        ("find . -name '*.gz' | xargs gzip -l", Decision::Allow),
+        ("PATH=./bin:$PATH; gzip -l $archives", Decision::Allow),
+        ("gzip $archives", Decision::NeedApproval),
+        ("gzip -d \"$archive\"", Decision::NeedApproval),
+        ("gzip -dc \"$archive\" > /outside/file", Decision::NeedApproval),
+        ("gzip -dc \"$archive\" | sh", Decision::NeedApproval),
+        ("gzip -S -l $archives", Decision::NeedApproval),
+        ("gzip -- -l $archives", Decision::NeedApproval),
+        ("gzip $options -l $archives", Decision::NeedApproval),
+        ("GZIP=$options gzip -l $archives", Decision::NeedApproval),
         ("PATH=./bin:$PATH; gzip -d $archives", Decision::NeedApproval),
     ] {
         let mut request = request(command);

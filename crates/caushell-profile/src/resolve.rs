@@ -1055,6 +1055,9 @@ fn resolve_invocation_with_proofs<'a>(
                 }
             }
             if !candidate_argv_only && !materialized_projection.shell_expansion_unresolved {
+                crate::native_effect_envelope::retain_gzip_read_effects(
+                    profile, &selection, &materialized_projection, &environment, &mut bound,
+                );
                 crate::native_effect_envelope::retain_gnu_date_query_effects(
                     profile, &materialized_projection, ordinary_native_lookup, &mut bound,
                 );
