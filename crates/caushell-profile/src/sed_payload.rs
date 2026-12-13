@@ -5,6 +5,59 @@
 //! used to erase writes (GNU sed opens w targets while compiling).
 use crate::ProjectionUnknownReason;
 
+pub(crate) fn separate_backup_suffix(
+    profile: &crate::CommandProfile,
+    projection: &crate::ProjectedInvocation,
+    selection: &crate::InvocationSelection<'_>,
+) -> Option<String> {
+    if selection.form.id.as_str() != "positional_script_transform_in_place"
+        || profile.primary_name() != "sed"
+        || profile.trust.source != crate::ProfileSourceKind::BuiltIn
+    {
+        return None;
+    }
+    let options = selection.option_scope.as_ref()?;
+    let &[suffix, _, ..] = options.positionals.as_deref()? else {
+        return None;
+    };
+    let flag = suffix.checked_sub(1)?;
+    let in_place = selection.modifiers.iter().find(|m| m.id.as_str() == "in_place")?;
+    if in_place.option_flag_indices.as_deref()? != [flag]
+        || crate::argument_structure(&projection.args[flag]).exact_value()? != "-i"
+    {
+        return None;
+    }
+    let word = crate::argument_structure(&projection.args[suffix]);
+    let value = word.exact_value()?;
+    // With attached-only -i, an invalid first command stops compilation
+    // before any effects. Only the separate-suffix interpretation can run.
+    let first = *value.as_bytes().first()?;
+    (first.is_ascii_punctuation()
+        && !b"#;/\\${}!:=-".contains(&first)
+        && !value.contains(['/', '\\', '*', '\0']))
+        .then(|| value.to_owned())
+}
+
+pub(crate) fn add_backup_writes(bound: &mut crate::BoundInvocation, suffix: &str) {
+    use crate::{DerivedPathSource, DerivedPathTarget, EffectKind, EffectTarget, PathPurpose};
+    for index in 0..bound.effects.len() {
+        let effect = &bound.effects[index];
+        let EffectTarget::Slot(slot) = &effect.target else { continue };
+        if effect.kind == EffectKind::WritePath
+            && matches!(slot.as_str(), "input_paths" | "in_place_dash_paths")
+        {
+            let mut backup = effect.clone();
+            backup.target = EffectTarget::DerivedPath(DerivedPathTarget {
+                source: DerivedPathSource::Slot(slot.clone()),
+                root: None,
+                rule: caushell_types::DerivedPathRule::AppendSuffix { suffix: suffix.into() },
+                purpose: Some(PathPurpose::GenericOperand),
+            });
+            bound.effects.push(backup);
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SedTargets {
     pub reads: Vec<(usize, String)>,

@@ -49,7 +49,12 @@ fn ordinary_write_scope<'a>(
     {
         return Some((effect, std::slice::from_ref(path)));
     }
-    if !matches!(effect, PathNamespaceEffect::DirectoryTreeWrite | PathNamespaceEffect::FileOrDirectoryTreeWrite)
+    if !matches!(
+        effect,
+        PathNamespaceEffect::RegularFileWrite
+            | PathNamespaceEffect::DirectoryTreeWrite
+            | PathNamespaceEffect::FileOrDirectoryTreeWrite
+    )
         || state.1.is_empty()
         || !state.1.iter().all(|observation| {
             matches!(observation.entry, FilesystemEntry::Directory | FilesystemEntry::File | FilesystemEntry::Missing)

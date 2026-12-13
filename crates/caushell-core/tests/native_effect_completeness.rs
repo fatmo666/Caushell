@@ -191,6 +191,56 @@ fn bounded_writes_use_existing_targets_without_claiming_input_bytes() {
 }
 
 #[test]
+fn separate_suffix_keeps_both_in_place_writes() {
+    for command in [
+        "sed -i .orig -E 's/x/y/g' file",
+        "sed -E -i '.orig' 's/x/y/g' file",
+    ] {
+        let result = check(command, Namespace::ordinary());
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+        let mut paths = result.decision_trace.path_targets.iter()
+            .filter(|p| p.operation == PathTargetOperation::Write)
+            .map(|p| p.lexical.concrete_path().unwrap())
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        assert_eq!(paths, ["/workspace/file", "/workspace/file.orig"]);
+    }
+
+    for root in [".", "missing"] {
+        let command = format!("find {root} -type f -print0 | xargs -0 sed -i .old 's/x/y/g'");
+        let result = check(&command, Namespace::ordinary());
+        assert_eq!(result.decision, Decision::Allow, "{command}: {:?}", result.reasons);
+        let native = proofs(&result);
+        let proof = native[0].bound_effects.as_ref().unwrap();
+        assert_eq!(proof.path_targets.len(), 2);
+        assert!(proof.argument_ownership_complete);
+    }
+}
+
+#[test]
+fn separate_suffix_keeps_script_and_path_checks() {
+    for command in [
+        "sed -i .old 'w /outside/out' file",
+        "sed -i .old 's/x/y/e' file",
+        "sed -i .old 's/x/y/' /outside/file",
+        "sed -i \"$suffix\" 's/x/y/' file",
+        "sed -i 'w /outside/out' 's/x/y/' file",
+        "sed -i .old -e 'w /outside/out' file",
+        "find /outside -type f -print0 | xargs -0 sed -i .old 's/x/y/'",
+        "find . -type f -print | xargs sed -i .old 's/x/y/'",
+    ] {
+        let result = check(command, Namespace::ordinary());
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+    }
+    let ns = Namespace::ordinary().set(
+        "/workspace/file.old",
+        FilesystemEntry::Symlink { target: "/outside/secret".into() },
+    );
+    let result = check("sed -i .old 's/x/y/' file", ns);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
+}
+
+#[test]
 fn closed_regular_writes_keep_the_scope_of_an_operand_with_missing_parents() {
     let command = "find . -type f -print0 | xargs -0 sed -i '' 's/seed/other/g'";
     let result = check(command, Namespace::ordinary());

@@ -809,7 +809,20 @@ pub fn bind_invocation(
 ) -> BoundInvocation {
     let prefixed = projection.with_option_prefixes(profile.option_prefixes);
     let projection = prefixed.as_ref();
-    let targets = collect_parameter_targets(selection);
+    let mut targets = collect_parameter_targets(selection);
+    let split_suffix = crate::sed_payload::separate_backup_suffix(profile, projection, selection);
+    let backup;
+    if split_suffix.is_some()
+        && let Some(target) = targets.iter_mut().find(|t| t.parameter.name.as_str() == "backup_suffix")
+    {
+        backup = Parameter {
+            binding: BindingSpec::FollowingMatchedFlag {
+                operand_mode: FlagOperandMode::NextArg,
+            },
+            ..target.parameter.clone()
+        };
+        target.parameter = &backup;
+    }
     let mut state = BindingState::with_modifier_context(projection, &selection.modifiers);
     let audit_growth = selection
         .form
@@ -986,6 +999,9 @@ pub fn bind_invocation(
         }
     }
 
+    if let Some(suffix) = split_suffix {
+        crate::sed_payload::add_backup_writes(&mut bound, &suffix);
+    }
     bound.stdout_growth_complete = true;
     if state.audit_operation_semantics {
         let mut accounting_gaps = Vec::new();

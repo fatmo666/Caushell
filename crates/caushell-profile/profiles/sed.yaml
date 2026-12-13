@@ -386,7 +386,7 @@ extensions:
     - Inline programs use a bounded lexical effect decoder, not a full regex or sed interpreter. Unsupported, dynamic or oversized programs retain unknown effects and opaque execution approval.
     - e commands and substitution e flags are opaque executable boundaries. Pattern-space values are not fabricated as shell programs. File scripts remain opaque without filesystem inspection.
     - Branch/address reachability is not used to erase effects. GNU sed may open w targets during compilation. Filenames terminate at newline and are literal tool data, not recursively expanded shell expressions.
-    - In-place writes retain input targets. Known suffixes without slash, backslash or star cannot relocate backups outside the input file's directory; exact backup names are not separately tracked. Unknown suffixes retain unknown writes. BSD separate -i suffix syntax is not inferred from GNU argv.
+    - In-place writes retain input targets. A separate -i suffix is bound when the alternate script fails before its first operation. Unknown suffixes retain unknown writes.
     - Sandbox and POSIX switches do not clear risk evidence; unsupported extensions may therefore conservatively require approval even if a particular sed build rejects them.
   caushell.profile/source_research:
     - https://www.gnu.org/software/sed/manual/sed.html
