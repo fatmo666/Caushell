@@ -386,6 +386,27 @@ fn git_system_config_can_be_selected_explicitly() {
 }
 
 #[test]
+fn git_history_and_object_queries_keep_argument_ownership() {
+    for command in [
+        "git log --ancestry-path base..tip -- src | head",
+        "git log --ancestry-path=HEAD --first-parent base..tip | head",
+        "git ls-files -v src",
+        "git count-objects -v",
+        "git count-objects --human-readable --verbose",
+    ] {
+        let mut req = request_with_current_git_files(command);
+        req.shell_state_before.git_system_config = Some("/etc/gitconfig".into());
+        let response = check_current_git_files(req);
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+}
+
+#[test]
 fn session_git_system_config_respects_command_environment() {
     for (command, expected) in [
         ("git ls-files", Some("/etc/gitconfig")),
