@@ -21,6 +21,37 @@ fn check(command: &str) -> CheckResponse {
 }
 
 #[test]
+fn inline_ruby_syntax_check_only_consumes_the_bound_code() {
+    for command in [
+        "ruby -c -e 'puts 1'",
+        "ruby -e 'puts 1' -c -e 'puts 2'",
+        "ruby -ce 'puts 1'",
+    ] {
+        let response = check(command);
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+    for command in [
+        "ruby -e 'puts 1' -- -c",
+        "ruby -e '-c'",
+        "ruby -c -e 'puts 1' > /opt/out",
+        "ruby -c -e 'puts 1'; ruby -e 'puts 2'",
+    ] {
+        let response = check(command);
+        assert_eq!(
+            response.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+}
+
+#[test]
 fn ordinary_metadata_and_format_queries_use_their_native_forms() {
     for command in [
         "java -version",

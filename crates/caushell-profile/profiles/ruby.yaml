@@ -14,9 +14,13 @@ forms:
       - {name: script_path, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
       - &script_args {name: script_args, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}
     effects: [{kind: read_path, target: {kind: slot, name: script_path}}]
+  - id: check_inline_syntax
+    selector: {kind: all, items: [*syntax, &inline_code {kind: has_modifier, modifier: code}]}
+    parameters: [*script_args]
+    extensions: {caushell.form/suppress_modifier_semantics: true}
   - id: inline_code
-    selector: {kind: has_modifier, modifier: code}
-    parameters: [{name: script_args, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}]
+    selector: {kind: all, items: [*inline_code, {kind: not, item: *syntax}]}
+    parameters: [*script_args]
     stream_contract: {stdin_mode: data_optional, stdout_mode: opaque, stderr_mode: opaque}
   - id: script_file
     selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: *syntax}, {kind: not, item: {kind: has_modifier, modifier: code}}, {kind: not, item: {kind: has_modifier, modifier: information}}]}
