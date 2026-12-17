@@ -335,6 +335,30 @@ fn update_static_file_content(
         let target = redirection.target.as_ref().and_then(|t| {
             resolve_materialized_path_operand(&t.text, t.quoted, &t.node_kind, base, home, bindings)
         });
+        if target.is_none() && let (Some(cwd), Some(view)) = (cwd, filesystem)
+            && let Some(fact) = crate::path::collect_redirection_path_fact(
+                redirection, 0, cwd, home, Some(bindings), parsed.shell_kind,
+            )
+            && fact.literal_paths
+            && let caushell_types::PathResolution::BoundedPathSet { roots, may_escape: false } =
+                fact.resolution
+            && !roots.is_empty()
+        {
+            let mut namespace = NamespaceResolver::new(view.clone());
+            let disjoint = roots.iter().all(|root| {
+                let (resolved, _) = namespace.resolve(root, PathTargetAccess::Follow);
+                let SemanticResolution::Resolved { value } = resolved else { return false };
+                value.concrete_path().is_some_and(|path| {
+                    !paths.contains(&path) && !paths.contains(&root.as_str())
+                        && !directory_entry_mutation.is_some_and(|affects| {
+                            affects(Path::new(path), Some(PathNamespaceEffect::RegularFileWrite))
+                        })
+                })
+            });
+            if disjoint {
+                continue;
+            }
+        }
         if target.is_none()
             || (cwd.is_none()
                 && redirection

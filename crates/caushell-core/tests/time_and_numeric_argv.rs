@@ -167,6 +167,32 @@ fn literal_loop_members_preserve_one_path_field_under_observed_splitting() {
 }
 
 #[test]
+fn fresh_shell_loop_members_reach_option_and_operand_grammars() {
+    for (command, expected) in [
+        ("for lang in c++17 c++20; do g++ -std=$lang demo.cpp -o demo; done", Decision::Allow),
+        ("for lang in c++20 unknown; do g++ -std=$lang demo.cpp -o demo; done", Decision::NeedApproval),
+        ("for lang in c++20 c++23; do g++ -std=$lang demo.cpp -o /outside/bin; done", Decision::NeedApproval),
+        ("cd . && for v in debug release; do nm -C /app/$v; done", Decision::Allow),
+        ("for v in debug release; do nm -C /app/$v; IFS=d; done", Decision::NeedApproval),
+        ("for v in debug release; do read v; nm -C /app/$v; done", Decision::NeedApproval),
+        ("for f in test.c @opts; do gcc $f -o demo; done", Decision::NeedApproval),
+        ("for f in app.c file.c; do gcc $f -o demo; done", Decision::Allow),
+        (r#"for fmt in 'a %s' 'b %s'; do printf "$fmt" hi; done"#, Decision::Allow),
+        (r#"for fmt in 'a %s' 'b %n'; do printf "$fmt" hi; done"#, Decision::NeedApproval),
+        (r#"for p in a/x b/y; do echo hi > out_$(basename "$p"); done"#, Decision::Allow),
+        (r#"for p in a/x b/y; do echo hi > /outside/$(basename "$p"); done"#, Decision::NeedApproval),
+        ("for v in debug release; do printf -v v '%s' bad; nm -C /app/$v; done", Decision::NeedApproval),
+        ("for v in debug release; do printf '%n' v; nm -C /app/$v; done", Decision::NeedApproval),
+        ("for path in src/a src/b; do git show HEAD:$path > $path; done", Decision::Allow),
+        (r#"for op in one two; do for fmt in 'a %s' 'b %s'; do s=$(printf "$fmt" "$op"); printf '%s' "$s"; done; done"#, Decision::Allow),
+    ] {
+        let mut req = with_ifs(command, ShellEnvironmentValue::Present { value: " \t\n".into() });
+        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::cwd_persistent();
+        check(req, expected);
+    }
+}
+
+#[test]
 fn facts_and_entry_coverage_never_supply_authority() {
     for command in [
         "start=$SECONDS; echo $((start)); rm /workspace/out",

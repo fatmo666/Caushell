@@ -4062,6 +4062,7 @@ fn parse_file_redirect(node: Node<'_>, source: &[u8]) -> RedirectionFact {
             && let Some((text, quoted)) = extract_token_text(child, source)
         {
             target = Some(RedirectionOperandFact {
+                runtime_argument_domain: None,
                 text,
                 quoted,
                 node_kind: child.kind().to_string(),
@@ -4193,6 +4194,7 @@ fn parse_herestring(node: Node<'_>, source: &[u8]) -> RedirectionFact {
             file_descriptor = Some(source_text(child, source));
         } else if let Some((text, quoted)) = extract_token_text(child, source) {
             content = Some(RedirectionOperandFact {
+                runtime_argument_domain: None,
                 text,
                 quoted,
                 node_kind: child.kind().to_string(),
@@ -4241,6 +4243,7 @@ fn parse_heredoc(node: Node<'_>, source: &[u8]) -> RedirectionFact {
             file_descriptor = Some(source_text(child, source));
         } else if child.kind() == "heredoc_start" {
             heredoc_start = Some(RedirectionOperandFact {
+                runtime_argument_domain: None,
                 text: source_text(child, source),
                 quoted: heredoc_start_is_quoted(child, source),
                 node_kind: child.kind().to_string(),
@@ -4250,6 +4253,7 @@ fn parse_heredoc(node: Node<'_>, source: &[u8]) -> RedirectionFact {
             });
         } else if child.kind() == "heredoc_body" {
             content = Some(RedirectionOperandFact {
+                runtime_argument_domain: None,
                 text: source_text(child, source),
                 quoted: false,
                 node_kind: child.kind().to_string(),
@@ -4368,6 +4372,7 @@ fn restore_heredoc_content_fact(
     }
     let original = std::str::from_utf8(source).expect("shell source is UTF-8");
     let mut content = RedirectionOperandFact {
+        runtime_argument_domain: None,
         text: original[body.content.clone()].into(),
         quoted: false,
         node_kind: "heredoc_body".into(),

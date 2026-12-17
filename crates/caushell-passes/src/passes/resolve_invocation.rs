@@ -4510,6 +4510,26 @@ fn collect_execution_unit_resolve_records(
                 });
             }
         }
+        if entry.depth < max_nested_parse_depth && entry.origin_kind != ExecutionUnitOriginKind::Dispatch {
+            let index = program_command_index(&entry);
+            let parsed = &entry.parsed_scope;
+            let targets = parsed.redirections.iter().enumerate().filter_map(|(i, redirection)| {
+                let target = redirection.target.as_ref()?;
+                let [capture] = target.command_substitutions.as_slice() else { return None };
+                if redirection_parent_command_index(parsed, redirection) != Some(index) {
+                    return None;
+                }
+                crate::support::native_path_word(
+                    registry, &target.text, target.quoted, &target.node_kind, capture,
+                    entry.shell_kind, &entry.bindings, &substitution_aliases,
+                ).map(|domain| (i, domain))
+            }).collect::<Vec<_>>();
+            for (i, domain) in targets {
+                if let Some(target) = &mut entry.parsed_scope.redirections[i].target {
+                    target.runtime_argument_domain = Some(domain);
+                }
+            }
+        }
         refresh_substitution_shape_proofs(
             registry,
             request,
@@ -5835,7 +5855,7 @@ fn expanded_assignment_command_substitution_body_roots(
 ) -> Vec<ExpandedFrontierEntry> {
     let mut children = Vec::new();
 
-    for (assignment_command_index, (top_level_span, span, assignments)) in
+    for (assignment_command_index, (top_level_span, _, assignments)) in
         assignment_substitution_groups(parsed_request).enumerate()
     {
         if !assignments
@@ -5848,14 +5868,8 @@ fn expanded_assignment_command_substitution_body_roots(
             continue;
         };
         let parent_execution_node_id = parent_unit.node_id(request);
-        let base_bindings = runtime_visible_variable_bindings_before_span(
-            registry,
-            session.summary(),
-            request,
-            parsed_request,
-            span.start_byte,
-            request.sequence_no,
-        );
+        // The child builder applies the enclosing scope up to this assignment.
+        let base_bindings = request_bindings(session.summary(), request);
 
         children.extend(
             expanded_assignment_command_substitution_body_children_for_scope(

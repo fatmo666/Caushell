@@ -253,6 +253,7 @@ fn trailing_option_candidate(token: &str, words: &[FlagName], declarations: &Dec
 /// field? Keep value-dependent operations and possible empty short operands
 /// on the ordinary conservative path.
 fn fixed_data_attachment(
+    index: usize,
     argument: &crate::ProjectedArg,
     structure: &crate::ArgumentStructure,
     declarations: &Declarations,
@@ -266,6 +267,15 @@ fn fixed_data_attachment(
         return false;
     }
     let token = argument.text.as_str();
+    if let Some((flag, _)) = token.split_once('=')
+        && declarations.get(flag) == Some(&Some(FlagOperandMode::InlineOnly))
+        && let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) =
+            &argument.runtime_argument_domain
+        && !values.is_empty()
+        && values.iter().all(|value| value.split_once('=').is_some_and(|(key, _)| key == flag))
+    {
+        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::InlineOnly, Some((index, values)));
+    }
     let flag = if token.starts_with("--") {
         let Some((flag, _)) = token.split_once('=') else {
             return false;
@@ -297,7 +307,7 @@ fn fixed_data_attachment(
     };
     let mode = declarations.get(flag).copied().flatten();
     if flag.starts_with("--") && mode == Some(FlagOperandMode::OptionalInlineOnly) {
-        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::OptionalInlineOnly);
+        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::OptionalInlineOnly, None);
     }
     if !permuted {
         return false;
@@ -310,7 +320,7 @@ fn fixed_data_attachment(
     {
         return option_is_value_only(
             flag, modifiers, forms, Some(crate::StructuredValueContext::NumericQuantity),
-            FlagOperandMode::OptionalInlineOrShortAttached,
+            FlagOperandMode::OptionalInlineOrShortAttached, None,
         );
     }
     mode == Some(FlagOperandMode::NextArg)
@@ -325,7 +335,7 @@ pub(crate) fn temporal_option_is_value_only(
 ) -> bool {
     option_is_value_only(
         flag, modifiers, forms, Some(crate::StructuredValueContext::DateExpression),
-        FlagOperandMode::NextArg,
+        FlagOperandMode::NextArg, None,
     )
 }
 
@@ -335,6 +345,7 @@ fn option_is_value_only(
     forms: &[Form],
     context: Option<crate::StructuredValueContext>,
     expected_mode: FlagOperandMode,
+    alternatives: Option<(usize, &[String])>,
 ) -> bool {
     use crate::{SelectorExpr, SelectorPredicate, SemanticType};
 
@@ -368,22 +379,30 @@ fn option_is_value_only(
         BindingSpec::FollowingMatchedFlag {
             operand_mode
         } if operand_mode == expected_mode
-    ) || !parameter.value_constraints.is_empty()
-        || parameter.value_projection.is_some()
+    ) || parameter.value_constraints.iter().any(|constraint| {
+        expected_mode != FlagOperandMode::InlineOnly
+            || !matches!(constraint, crate::ValueConstraint::RequireMatch(_))
+    }) || parameter.value_projection.is_some()
         || parameter.structured_projection.is_some()
     {
         return false;
     }
-    fn tests_modifier_value(selector: &SelectorExpr, owner: &Modifier) -> bool {
+    fn tests_modifier_value(selector: &SelectorExpr, owner: &Modifier, alternatives: Option<(usize, &[String])>) -> bool {
         match selector {
             SelectorExpr::All(items) | SelectorExpr::Any(items) => {
-                items.iter().any(|item| tests_modifier_value(item, owner))
+                items.iter().any(|item| tests_modifier_value(item, owner, alternatives))
             }
-            SelectorExpr::Not(item) => tests_modifier_value(item, owner),
+            SelectorExpr::Not(item) => tests_modifier_value(item, owner, alternatives),
             SelectorExpr::Predicate(SelectorPredicate::HasModifierParameterMatching(id, ..)) => {
                 id == &owner.id
             }
-            SelectorExpr::Predicate(SelectorPredicate::HasArgumentAtMatching(..)) => true,
+            SelectorExpr::Predicate(SelectorPredicate::HasArgumentAtMatching(index, matcher)) => {
+                alternatives.is_none_or(|(position, values)| {
+                    *index == position && values.iter().any(|value| {
+                        crate::bind::argument_matches_value_matcher(value, matcher)
+                    })
+                })
+            }
             SelectorExpr::Predicate(_) => false,
         }
     }
@@ -392,8 +411,8 @@ fn option_is_value_only(
             c.last_option_not_matching.is_some() || c.last_parameter_not_matching.is_some()
         })
     }) && !forms.iter().any(|form| {
-        tests_modifier_value(&form.selector, owner)
-            || tests_modifier_value(&form.remaining_selector, owner)
+        tests_modifier_value(&form.selector, owner, alternatives)
+            || tests_modifier_value(&form.remaining_selector, owner, alternatives)
             || form.parameters.iter().any(|p| {
                 matches!(&p.binding,
                     BindingSpec::FollowingFlag { flag_name, .. } if flag_name.as_str() == flag
@@ -550,6 +569,7 @@ pub(crate) fn scan_leading_options(
                     && positional_prefix.is_none()
                     && operand_matcher.is_none()
                     && fixed_data_attachment(
+                        index,
                         &projection.args[index],
                         &structure,
                         &declarations,

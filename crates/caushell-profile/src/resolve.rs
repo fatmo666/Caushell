@@ -1415,6 +1415,12 @@ fn argument_file_rule_matches(
         .iter()
         .zip(&projection.arg_resolutions)
         .any(|(arg, resolution)| {
+            if let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) =
+                &arg.runtime_argument_domain
+                && arg.node_kind == "runtime_scalar" && !values.is_empty()
+            {
+                return values.iter().any(|value| value.starts_with(&rule.prefix));
+            }
             if !matches!(
                 resolution,
                 ValueMaterialization::Static

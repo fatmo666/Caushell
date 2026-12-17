@@ -887,6 +887,31 @@ pub fn bind_invocation(
             for constraint in &targets[index].parameter.value_constraints {
                 if let ValueConstraint::RequireMatch(regex) = constraint
                     && parameter.values.iter().any(|value| {
+                        if let BoundValue::ImplicitInput {
+                            domain: Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }),
+                            origin: Some(origin), ..
+                        } = value && origin.single_field {
+                            return values.is_empty() || values.iter().any(|text| !regex.regex().is_match(text));
+                        }
+                        if let BoundValue::Argument { span, text, binding_source, .. } = value
+                            && let Some(arg) = projection.args.iter().find(|arg| &arg.span == span)
+                            && arg.node_kind == "runtime_scalar"
+                            && let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) =
+                                &arg.runtime_argument_domain
+                        {
+                            if text == &arg.text {
+                                return values.is_empty() || values.iter().any(|v| !regex.regex().is_match(v));
+                            }
+                            if let ArgumentBindingSource::MatchedModifierFlag { flag_name, flag_span, .. } = binding_source
+                                && span == flag_span
+                            {
+                                return values.is_empty() || values.iter().any(|v| {
+                                    !v.split_once('=').is_some_and(|(flag, operand)| {
+                                        flag == flag_name.as_str() && regex.regex().is_match(operand)
+                                    })
+                                });
+                            }
+                        }
                         !matches!(crate::project_value(&crate::ValueProjection::Identity, value),
                             Some(crate::SemanticValueResolution::Known(text)) if regex.regex().is_match(&text))
                     })

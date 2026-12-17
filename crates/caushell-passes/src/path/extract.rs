@@ -999,8 +999,8 @@ pub(crate) fn collect_redirection_path_fact(
             node_kind: target.node_kind.clone(),
             span: target.span.clone(),
         };
-        domain = bindings.and_then(|bindings| {
-            caushell_profile::materialize_argument_domain(&argument, bindings)
+        domain = target.runtime_argument_domain.clone().or_else(|| {
+            caushell_profile::materialize_argument_domain(&argument, bindings?)
         });
         if domain.is_none() && bash_file_output {
             domain = caushell_profile::bash_pid_redirection_path_domain(&argument);

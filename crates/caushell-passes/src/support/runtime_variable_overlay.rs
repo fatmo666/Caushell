@@ -540,7 +540,7 @@ impl RuntimeVariableContext<'_> {
                 parsed,
                 end,
                 observed_at,
-                Some(self.registry),
+                Some((self.registry, self.request)),
                 None,
                 self.capture_limits.clone(),
             );
@@ -551,7 +551,7 @@ impl RuntimeVariableContext<'_> {
             parsed,
             end,
             observed_at,
-            Some(self.registry),
+            Some((self.registry, self.request)),
             Some(self),
             capture_limits,
         );

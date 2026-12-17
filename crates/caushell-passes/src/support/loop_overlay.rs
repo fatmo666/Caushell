@@ -281,33 +281,46 @@ pub(super) fn preserves_literal_iteration_state(
     iteration: &ForLoopFact,
     parsed: &caushell_parse::ParsedCommandArtifact,
     bindings: &SessionBindings,
-    registry: Option<&caushell_profile::ProfileRegistry>,
+    context: Option<(&caushell_profile::ProfileRegistry, &caushell_types::CheckRequest)>,
+    members: &RuntimeArgumentDomain,
 ) -> bool {
     use caushell_profile::{EffectKind, ProfileExecutionDomain, ProfileSourceKind, VariablePresence};
 
-    let Some(registry) = registry else {
+    let Some((registry, request)) = context else {
         return false;
     };
     let in_body = |span: &caushell_parse::SourceSpan| {
         span.start_byte >= iteration.body_span.start_byte
             && span.end_byte <= iteration.body_span.end_byte
     };
-    if iteration.top_level_span != iteration.span
-        || iteration.conditional_execution
-        || bindings.variable_presence(&iteration.variable) != VariablePresence::Absent
+    // A fresh shell assigns the loop member before the body runs.
+    let fresh_assignment = parsed.shell_kind == caushell_types::ShellKind::Bash
+        && !request.runtime.shell_runtime_capabilities.persists_variables
+        && request.shell_state_before.observability.variables == caushell_types::ShellStateKnowledge::ExportedOnly
+        && !bindings.in_function_scope()
+        && !bindings.variable_changed_in_request(&iteration.variable)
+        && bindings.get(&iteration.variable).is_none();
+    if !fresh_assignment && bindings.variable_presence(&iteration.variable) != VariablePresence::Absent
         || bindings.shell_state_uncertainty().is_some()
         || parsed.for_loops.iter().any(|item| in_body(&item.span))
         || parsed.declaration_commands.iter().any(|item| in_body(&item.span))
-        || parsed.assignment_commands.iter().any(|item| in_body(&item.span))
+        || parsed.assignment_commands.iter().any(|item| {
+            in_body(&item.span) && item.assignments.iter().any(|assignment| {
+                assignment.name == iteration.variable || assignment.name == "IFS"
+                    || !super::scalar_identifier(&assignment.name)
+                    || bindings.runtime_variable_target_is_unresolved(&assignment.name)
+            })
+        })
         || parsed.unset_commands.iter().any(|item| in_body(&item.span))
         || parsed.function_definitions.iter().any(|item| in_body(&item.span))
         || parsed.shell_evaluations.iter().any(|item| {
-            in_body(&item.input.span)
-                && !matches!(&item.kind, caushell_parse::ShellEvaluationKind::ParameterReference { name }
-                    if name == &iteration.variable ||
-                       caushell_profile::exact_scalar_shell_parameter_value(
-                           bindings, &caushell_profile::ShellParameterReference::Variable(name.clone()),
-                       ).is_some())
+            in_body(&item.input.span) && match &item.kind {
+                caushell_parse::ShellEvaluationKind::ParameterReference { name } => {
+                    bindings.runtime_variable_target_is_unresolved(name)
+                }
+                caushell_parse::ShellEvaluationKind::RedirectionExpansion { unresolved: false, .. } => false,
+                _ => true,
+            }
         })
         || parsed.redirections.iter().any(|item| {
             in_body(&item.span) && item.file_descriptor.as_deref().is_some_and(|fd| {
@@ -331,6 +344,9 @@ pub(super) fn preserves_literal_iteration_state(
             {
                 return false;
             }
+            if name.contains('/') && !command.command_name_runtime_data {
+                return true;
+            }
             registry.lookup(name).profile.is_some_and(|profile| {
                 if profile.trust.source != ProfileSourceKind::BuiltIn {
                     return false;
@@ -340,9 +356,18 @@ pub(super) fn preserves_literal_iteration_state(
                 if profile.identity.execution_domain == ProfileExecutionDomain::External {
                     return true;
                 }
+                if profile.native_variable_writes.is_some() {
+                    let runtime = caushell_profile::InvocationRuntimeContext::new()
+                        .with_shell_kind(parsed.shell_kind);
+                    let mut body = bindings.clone();
+                    body.insert_iteration_argument_domain(&iteration.variable, members.clone(), true);
+                    return matches!(caushell_profile::resolve_invocation_artifact_with_bindings(
+                        registry, command, runtime, &body,
+                    ), caushell_profile::ResolveInvocationArtifactResult::Resolved(resolved)
+                        if caushell_profile::runtime_variable_writes(&resolved.bound) == Default::default());
+                }
                 profile.subcommands.is_none()
                     && profile.dispatch_overrides.is_empty()
-                    && profile.native_variable_writes.is_none()
                     && profile
                         .forms
                         .iter()

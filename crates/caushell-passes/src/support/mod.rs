@@ -61,7 +61,7 @@ mod substitution_shape;
 pub(crate) use substitution_shape::{
     filtered_filename_stdout, literal_builtin_stream_tool, plain_stream_chain,
     standard_pipeline_tool,
-    quoted_find_positional_capture, substitution_shapes,
+    native_path_word, quoted_find_positional_capture, substitution_shapes,
 };
 mod stream_records;
 mod stream_semantics;

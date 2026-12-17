@@ -2,6 +2,11 @@
 
 #[test]
 fn native_compile_operands_reuse_path_authority_without_option_gaps() {
+    let mut loop_request = request("for lang in c++17 c++20; do g++ -std=$lang demo.cpp -o build/demo && ./build/demo; done", 1);
+    loop_request.shell_state_before = loop_request.shell_state_before
+        .with_exact_scalar_variable("IFS", " \t\n", false);
+    let response = with_namespace().check(loop_request);
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
     for flags in [
         "-DRELEASE=1 -UOLD -Iheaders -Llib -xc++ -v",
         "-D RELEASE=1 -U OLD -I headers -L lib -x c++ -v",

@@ -31,6 +31,18 @@ pub(crate) fn attach(
         let Some(arg) = args.next() else { break None };
         let Some(word) = exact(arg) else {
             let shape = argument_structure(arg);
+            if let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) =
+                &arg.runtime_argument_domain
+                && shape.fields == ArgumentFieldCount::ExactlyOne
+                && !values.is_empty()
+                && values.iter().all(|word| {
+                    (separated || !word.starts_with('-'))
+                        && printf_arguments(word).is_some_and(|roles| !roles.contains(&true))
+                })
+            {
+                write_free_format_span = Some(arg.span.clone());
+                break None;
+            }
             // A single, definitely non-option FORMAT with no following argv
             // cannot supply a %n destination. Its bytes/output remain unknown;
             // this is only a proof about the absence of variable writes.

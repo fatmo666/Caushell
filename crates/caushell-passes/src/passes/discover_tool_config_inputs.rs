@@ -587,6 +587,8 @@ fn possible_writes_with_redirections(
                     .into_iter()
                     .filter(|target| {
                         target.role == PathRole::Write
+                            && crate::support::redirection_parent_command_index(record.parsed_scope(), &target.fact)
+                                .is_none_or(|owner| owner == record.command_index())
                             && !after.is_some_and(|end| {
                                 let fact = &target.fact;
                                 let opening = fact.opening_statement.as_ref().map(|command| &command.span);

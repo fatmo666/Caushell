@@ -274,8 +274,10 @@ pub(crate) fn substitution_shapes(
             {
                 return Some((token.span.clone(), SubstitutionOutputProof::LocalFilenameFields));
             }
-            if let Some(domain) =
-                quoted_dirname_path(registry, token, substitution, shell_kind, bindings, aliases)
+            if let Some(domain) = native_path_word(
+                registry, &token.text, token.quoted, &token.node_kind, substitution,
+                shell_kind, bindings, aliases,
+            ).or_else(|| quoted_dirname_path(registry, token, substitution, shell_kind, bindings, aliases))
             {
                 return Some((token.span.clone(), SubstitutionOutputProof::PathWord(domain)));
             }
@@ -681,6 +683,61 @@ fn pipeline_text_records(
         records = Some(resolved.proven_stdout_text_records(records, bindings)?);
     }
     records
+}
+
+pub(crate) fn native_path_word(
+    registry: &ProfileRegistry,
+    text: &str,
+    quoted: bool,
+    node_kind: &str,
+    capture: &CommandSubstitutionFact,
+    shell: ShellKind,
+    bindings: &SessionBindings,
+    aliases: &BTreeMap<String, SessionAliasBinding>,
+) -> Option<RuntimeArgumentDomain> {
+    if shell != ShellKind::Bash || bindings.shell_state_uncertainty().is_some() {
+        return None;
+    }
+    let body = parse_command(&capture.body_text, shell).ok()?;
+    let command = plain_single_producer(&body)?;
+    let name = command.command_name.as_deref()?;
+    let operation = registry.lookup(name).profile?.native_path_stdout?;
+    if !literal_builtin_stream_tool(registry, command, bindings, aliases, name) {
+        return None;
+    }
+    let ResolveInvocationArtifactResult::Resolved(resolved) =
+        resolve_invocation_artifact_with_bindings(registry, command,
+            InvocationRuntimeContext::new().with_shell_kind(shell), bindings)
+    else {
+        return None;
+    };
+    let [arg] = resolved.materialized_projection.invocation.args.as_slice() else { return None };
+    let Some(RuntimeArgumentDomain::LiteralSet { values }) = &arg.runtime_argument_domain else {
+        return None;
+    };
+    if resolved.bound.operation_semantics_unresolved || !resolved.bound.residuals.is_empty()
+        || caushell_profile::argument_structure(arg).fields != caushell_profile::ArgumentFieldCount::ExactlyOne
+    {
+        return None;
+    }
+    let parts = scalar_word_parts(text, quoted, node_kind, true)?;
+    let mut fields = Vec::with_capacity(values.len());
+    for path in values {
+        let bytes = operation.output(std::slice::from_ref(path))?;
+        let fragments = caushell_profile::materialize_shell_field_fragments(
+            parts.clone(), bindings, |word| {
+                (word == capture.text).then(|| bytes.trim_end_matches('\n').to_owned())
+            },
+        )?;
+        let mut result = caushell_profile::materialize_bash_field_fragments(&fragments, bindings)?;
+        if result.len() != 1 {
+            return None;
+        }
+        fields.append(&mut result);
+    }
+    fields.sort();
+    fields.dedup();
+    (!fields.is_empty()).then_some(RuntimeArgumentDomain::LiteralSet { values: fields })
 }
 
 fn quoted_dirname_path(

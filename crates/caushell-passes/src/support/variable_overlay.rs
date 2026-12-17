@@ -60,10 +60,11 @@ pub(super) fn apply_variable_overlay(
     parsed: &ParsedCommandArtifact,
     span_start_byte: usize,
     observed_at: CommandSequenceNo,
-    registry: Option<&caushell_profile::ProfileRegistry>,
+    context: Option<(&caushell_profile::ProfileRegistry, &CheckRequest)>,
     mut runtime: Option<&mut super::runtime_variable_overlay::RuntimeVariableContext<'_>>,
     capture_limits: Option<caushell_types::AnalysisBudgetPolicy>,
 ) -> super::runtime_variable_overlay::RuntimeVariableOverlay {
+    let registry = context.map(|(registry, _)| registry);
     bindings.set_shell_kind(parsed.shell_kind);
     let mut events = Vec::new();
     let mut touched = std::collections::BTreeSet::new();
@@ -191,7 +192,7 @@ pub(super) fn apply_variable_overlay(
                 if let Some((domain, complete_literal_members)) = domain {
                     let complete_literal_members = complete_literal_members
                         && super::loop_overlay::preserves_literal_iteration_state(
-                            iteration, parsed, &bindings, registry,
+                            iteration, parsed, &bindings, context, &domain,
                         );
                     bindings.insert_iteration_argument_domain(
                         &iteration.variable,

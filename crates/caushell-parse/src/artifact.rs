@@ -179,6 +179,7 @@ pub enum RedirectionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectionOperandFact {
+    pub runtime_argument_domain: Option<caushell_types::RuntimeArgumentDomain>,
     pub text: String,
     pub quoted: bool,
     pub node_kind: String,
