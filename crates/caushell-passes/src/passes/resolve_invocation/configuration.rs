@@ -758,7 +758,11 @@ fn resolve_workspace_project_file(
         effect.kind != EffectKind::ExecutePayload || !in_workspace
     });
     if let Some(lockfile) = lockfile {
-        append_write_path(bound, lockfile, None);
+        append_write_path(
+            bound,
+            lockfile,
+            Some(caushell_types::PathNamespaceEffect::RegularFileWrite),
+        );
     }
 }
 

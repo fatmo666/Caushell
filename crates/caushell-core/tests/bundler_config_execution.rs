@@ -201,7 +201,25 @@ fn bundle_exec_resolves_the_selected_project_file_within_the_workspace() {
     fs::write(&gemfile, "").unwrap();
     let normal = check(plain, absent.clone());
     assert_gemfile(&normal, &gemfile);
+    let twice = "bundle exec printf OK && bundle exec printf done";
+    let repeated = check(twice, absent.clone());
+    assert_gemfile(&repeated, &gemfile);
     let lockfile = workspace.join("Gemfile.lock");
+    assert_eq!(
+        repeated
+            .decision_trace
+            .path_targets
+            .iter()
+            .filter(|fact| {
+                fact.operation == PathTargetOperation::Write
+                    && fact.lexical.concrete_path() == lockfile.to_str()
+            })
+            .count(),
+        2
+    );
+    symlink(root.join("outside.lock"), &lockfile).unwrap();
+    assert_eq!(check(twice, absent.clone()).decision, Decision::NeedApproval);
+    fs::remove_file(&lockfile).unwrap();
     assert!(normal.decision_trace.path_targets.iter().any(|fact| {
         fact.operation == PathTargetOperation::Write
             && fact.lexical.concrete_path() == lockfile.to_str()

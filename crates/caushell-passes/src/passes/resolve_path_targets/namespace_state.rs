@@ -13,17 +13,26 @@ pub(super) type Baseline = (
     Vec<FilesystemObservation>,
 );
 
-pub(super) fn same_invocation_regular_writes(
+pub(super) fn compatible_regular_writes(
     writer: &Input,
     writer_state: &Baseline,
     consumer: &Input,
     consumer_state: &Baseline,
 ) -> Option<PathNamespaceProof> {
-    if writer.fact.source_node_id != consumer.fact.source_node_id {
-        return None;
-    }
     let (effect, roots) = ordinary_write_scope(writer, writer_state)?;
-    ordinary_write_scope(consumer, consumer_state)?;
+    let (other_effect, _) = ordinary_write_scope(consumer, consumer_state)?;
+    if writer.fact.source_node_id != consumer.fact.source_node_id {
+        // Separate invocations can both write the same ordinary file.
+        if effect != PathNamespaceEffect::RegularFileWrite
+            || other_effect != effect
+            || !matches!(&writer_state.0, SemanticResolution::Resolved {
+                value: PathResolution::Concrete { .. }
+            })
+            || writer_state.0 != consumer_state.0
+        {
+            return None;
+        }
+    }
     // These declared native writes cannot introduce pathname redirection.
     Some(PathNamespaceProof {
         producer_node_id: writer.fact.source_node_id.clone(),

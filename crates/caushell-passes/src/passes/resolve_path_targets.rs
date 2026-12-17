@@ -287,7 +287,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                         root.as_deref(),
                     );
                     if overlaps && closed_tree
-                        && let Some(proof) = namespace_state::same_invocation_regular_writes(
+                        && let Some(proof) = namespace_state::compatible_regular_writes(
                             &inputs[*other], &baselines[*other], &inputs[index], &baselines[index],
                         )
                     {
