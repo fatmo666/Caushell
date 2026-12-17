@@ -35,28 +35,9 @@ pub(super) fn resolve_yarn(
     let (Some(name), Some(cwd)) = (yarn_binary(registry, bound), cwd) else {
         return;
     };
-    let path = Path::new(cwd).join("package.json");
-    let Some(path) = path.to_str() else {
-        return;
-    };
-    let Ok(Some(manifest)) = files.find(path) else {
-        return;
-    };
-    if !manifest.is_regular(files.view)
-        || manifest.with_text(files.view, |text| {
-            serde_json::from_str::<Value>(text).is_ok_and(|value| {
-                value.is_object()
-                    && value.get("scripts").is_none_or(|scripts| {
-                        scripts
-                            .as_object()
-                            .is_some_and(|scripts| !scripts.contains_key(&name))
-                    })
-            })
-        }) != Some(true)
-    {
+    if has_project_script(files, cwd, &name) != Some(false) {
         return;
     }
-    // Yarn runs a matching project script before it looks for a dependency binary.
     let Some(arguments) = parameter(bound, "arguments") else {
         return;
     };
@@ -70,6 +51,48 @@ pub(super) fn resolve_yarn(
         .effects
         .retain(|effect| effect.kind != EffectKind::ExecuteConfigDefinedTask);
     dispatch(bound, name, "package_bin_args");
+}
+
+pub(super) fn resolve_pnpm(
+    registry: &ProfileRegistry,
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut BoundInvocation,
+) {
+    let binary = registered_bin(registry, bound, "script_name");
+    if bound.applied_modifiers.is_empty()
+        && let (Some(name), Some(cwd)) = (binary, cwd)
+    {
+        match has_project_script(files, cwd, &name) {
+            Some(true) => return,
+            Some(false) => {
+                bound.effects.retain(|e| e.kind != EffectKind::ExecuteConfigDefinedTask);
+                dispatch(bound, name, "script_args");
+                return;
+            }
+            None => {}
+        }
+    }
+    caushell_profile::mark_configuration_pending(bound, "package command is unresolved");
+}
+
+fn has_project_script(
+    files: &mut ConfigurationFiles<'_>,
+    cwd: &str,
+    name: &str,
+) -> Option<bool> {
+    let path = Path::new(cwd).join("package.json");
+    let manifest = files.find(path.to_str()?).ok()??;
+    if !manifest.is_regular(files.view) {
+        return None;
+    }
+    manifest.with_text(files.view, |text| {
+        let value = serde_json::from_str::<Value>(text).ok()?;
+        match value.as_object()?.get("scripts") {
+            Some(scripts) => Some(scripts.as_object()?.contains_key(name)),
+            None => Some(false),
+        }
+    })?
 }
 
 fn registered_bin(

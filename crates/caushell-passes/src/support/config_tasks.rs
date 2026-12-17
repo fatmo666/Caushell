@@ -90,7 +90,7 @@ impl ManifestTaskDialect {
                 "pnpm.package_json"
                     if matches!(
                         bound.form_id.as_str(),
-                        "run_script" | "test_script" | "start_script"
+                        "run_script" | "test_script" | "start_script" | "package_shorthand"
                     ) && !bound
                         .applied_modifiers
                         .iter()

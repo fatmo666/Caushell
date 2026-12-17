@@ -770,7 +770,7 @@ fn config_defined_task_frontier_entries(
             .as_ref()
             .and_then(Option::as_ref)
             .and_then(|args| yarn_task_name(args).map(str::to_owned)),
-        (_, "run_script") => decoded_task_arguments(bound, "script_name")
+        (_, "run_script" | "package_shorthand") => decoded_task_arguments(bound, "script_name")
             .and_then(|v| (v.len() == 1).then(|| v[0].clone())),
         (_, "test_script") => Some("test".to_string()),
         (ManifestTaskDialect::Pnpm, "start_script") => Some("start".to_string()),

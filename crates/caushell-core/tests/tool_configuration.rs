@@ -899,6 +899,20 @@ fn node_test_runners_bind_filters_and_check_explicit_effects() {
 }
 
 #[test]
+fn pnpm_shorthand_preserves_project_scripts_and_forwards_test_options() {
+    for (command, manifest, expected) in [
+        ("pnpm vitest run src/demo.test.ts -t sample", "{}", Decision::Allow),
+        ("pnpm vitest run --outputFile=/outside/log", "{}", Decision::NeedApproval),
+        ("pnpm vitest --run --outputFile /outside/log", "{}", Decision::NeedApproval),
+        ("pnpm vitest run", r#"{"scripts":{"vitest":"printf test > /outside/result"}}"#, Decision::NeedApproval),
+        ("pnpm vitest run", "{", Decision::NeedApproval),
+    ] {
+        let response = check(command, Files::default().file("/workspace/package.json", manifest));
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn node_package_bins_forward_argv_and_yarn_projects_keep_script_precedence() {
     let cases = [
         ("npx karma start karma.conf.js --single-run --grep=suite", "{}", Decision::Allow),

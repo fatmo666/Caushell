@@ -2065,6 +2065,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/pnpm.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "vitest",
+        content: include_str!("../profiles/vitest.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "jest",
         content: include_str!("../profiles/jest.yaml"),
     },

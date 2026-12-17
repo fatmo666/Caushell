@@ -2613,6 +2613,7 @@ pub enum NativeConfigurationSyntax {
     Bison,
     Go,
     Npx,
+    Pnpm,
     Yarn,
     Javac,
     Rubocop,
