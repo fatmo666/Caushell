@@ -97,6 +97,22 @@ fn exit_status_has_ordinary_builtin_effects_with_unknown_field_count() {
 }
 
 #[test]
+fn saved_status_keeps_its_integer_proof_across_commands() {
+    for command in [
+        "true; result=$?; printf done; exit $result",
+        r#"false; stored="${?}"; copy=$stored; exit -- "$copy""#,
+    ] {
+        check(command, Decision::Allow);
+    }
+    for command in [
+        "result=$?; read result; exit $result",
+        "result=$?; exit $result; printf done > /opt/output",
+    ] {
+        check(command, Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn only_the_whole_status_parameter_is_numeric_exit_data() {
     for (c, shell_kind) in [
         ("exit $? 0", ShellKind::Bash),

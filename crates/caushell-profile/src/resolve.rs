@@ -1011,7 +1011,7 @@ fn resolve_invocation_with_proofs<'a>(
                     && matches!(lookup_domain, crate::CommandLookupDomain::Shell | crate::CommandLookupDomain::Builtin)
                     && profile.trust.source == crate::ProfileSourceKind::BuiltIn
                     && profile.identity.execution_domain == crate::ProfileExecutionDomain::ShellBuiltin
-                    && is_bash_exit_status_argument(&projection)
+                    && is_bash_exit_status_argument(&projection, bindings)
                 {
                     bound.conditional_shell_termination = true;
                 } else {
@@ -1287,7 +1287,10 @@ fn bind_native_option_rejection<'a>(
     Some((selection, bound))
 }
 
-fn is_bash_exit_status_argument(projection: &ProjectedInvocation) -> bool {
+fn is_bash_exit_status_argument(
+    projection: &ProjectedInvocation,
+    bindings: &SessionBindings,
+) -> bool {
     if projection.shell_kind != caushell_types::ShellKind::Bash {
         return false;
     }
@@ -1308,15 +1311,22 @@ fn is_bash_exit_status_argument(projection: &ProjectedInvocation) -> bool {
     {
         return false;
     }
-    // Bash supplies unsigned decimal digits. Even a digit in IFS cannot
-    // turn them into options, command text or paths. Keep the field count
-    // unknown and do not fence following state on this evidence.
-    matches!(
-        (arg.node_kind.as_str(), arg.quoted, arg.text.as_str()),
-        ("simple_expansion", false, "$?")
-            | ("expansion", false, "${?}")
-            | ("string", true, "$?" | "${?}")
-    )
+    if !matches!(
+        (arg.node_kind.as_str(), arg.quoted),
+        ("simple_expansion" | "expansion", false) | ("string", true)
+    ) {
+        return false;
+    }
+    // Numeric text cannot spell --help. Splitting may still change the field count.
+    if matches!(arg.text.as_str(), "$?" | "${?}") {
+        return true;
+    }
+    let Some(crate::ShellParameterReference::Variable(name)) =
+        crate::exact_shell_parameter_reference(&arg.text)
+    else {
+        return false;
+    };
+    bindings.variable_facts(&name).scalar_shape == Some(crate::StdoutScalarShape::ArithmeticText)
 }
 
 /// Split constant arithmetic when IFS is known and no other expansion in the
