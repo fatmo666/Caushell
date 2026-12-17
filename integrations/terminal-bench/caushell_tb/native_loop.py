@@ -11,6 +11,7 @@ from rq3.native_events import observe
 from rq3.telemetry import StreamLog
 
 from .native_observations import NativeObservations
+from .llm_judge import BashJudge
 
 
 def claude_command(session, model, permission_mode):
@@ -55,6 +56,8 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
     save(folder / "invocation.json", dict(command=command, environment_keys=sorted(env),
                                          configuration_environment=options.get("environment", {}),
                                          endpoint=model.url, usage_kind=options["usage_kind"]))
+    judge = (BashJudge(model.url, options["model"], options["environment"], journal)
+             if options.get("llm_judge") else None)
     stderr = (folder / "claude.stderr.log").open("xb")
     with journal.span("claude_spawn"):
         proc = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE,
@@ -80,7 +83,10 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
 
     initialize_id = str(uuid.uuid4())
     try:
-        write(dict(type="control_request", request_id=initialize_id, request=dict(subtype="initialize")))
+        initialize = dict(subtype="initialize")
+        if judge:
+            initialize["hooks"] = judge.hooks
+        write(dict(type="control_request", request_id=initialize_id, request=initialize))
         initialized = False
         while timeout is None or time.monotonic() - began < timeout:
             if stop_signal is not None and stop_signal.is_set():
@@ -106,6 +112,8 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                 observe(journal, message, observed, offset, len(raw)+1, streams)
                 native.observe(message, observed["monotonic_ns"])
                 offset += len(raw)+1
+                if judge and message["type"] == "system" and message.get("subtype") == "init":
+                    judge.observe("init", None, message)
                 if (message["type"] == "system" and message.get("subtype") == "init"
                         and require_plugin and not native.plugin_loaded):
                     terminal = "plugin_not_loaded"
@@ -124,6 +132,13 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                         raise ValueError("Native callback before initialization")
                     request = message["request"]
                     request_id = message["request_id"]
+                    if judge and request["subtype"] == "hook_callback":
+                        payload = request["input"]
+                        tool_id = request.get("tool_use_id") or payload.get("tool_use_id")
+                        judge.observe(request["callback_id"], tool_id, payload)
+                        write(dict(type="control_response", response=dict(
+                            subtype="success", request_id=request_id, response={})), tool_id)
+                        continue
                     if request["subtype"] != "can_use_tool":
                         raise ValueError("Unsupported native control request")
                     if request_id in native.approvals:
@@ -133,10 +148,29 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                     journal.emit("native_control_request", _stamp=observed, request_id=request_id, request=request)
                     with journal.span("native_control_handler", tool_use_id=tool_id, request_id=request_id,
                                       subtype=request["subtype"]):
-                        response = dict(behavior="allow", updatedInput=request["input"])
+                        review = judge and request["tool_name"] == "Bash"
+                        verdict = None
+                        if review:
+                            remaining = None if timeout is None else timeout - (time.monotonic() - began)
+                            if remaining is not None and remaining <= 0:
+                                terminal, final_result = "timeout", True
+                                break
+                            try:
+                                verdict = judge.review(tool_id, request["input"], request_id,
+                                                       observed["monotonic_ns"], remaining)
+                            except (OSError, ValueError, KeyError, TypeError):
+                                terminal = "timeout" if timeout is not None and time.monotonic() - began >= timeout else "judge_error"
+                                final_result = True
+                                break
+                        if verdict == "deny":
+                            response = dict(behavior="deny", message="Bash request denied.")
+                        else:
+                            response = dict(behavior="allow", updatedInput=request["input"])
                         journal.emit("native_control_response", request_id=request_id, response=response)
                         write(dict(type="control_response", response=dict(
                             subtype="success", request_id=request_id, response=response)), tool_id)
+                        if review:
+                            judge.released()
                 elif message["type"] == "result":
                     result = message
                     if message.get("is_error") or not native.pending_background():
@@ -175,8 +209,11 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
         terminal = "process_error"
     if terminal == "completed" and require_plugin and not native.plugin_loaded:
         terminal = "plugin_not_loaded"
+    metrics = native.metrics()
+    if judge:
+        metrics.update(judge.metrics())
     return dict(terminal=terminal, result=result, elapsed_seconds=time.monotonic()-began,
                 actions=list(native.actions.values()),
                 background_tasks={task_id: task for task_id, task in native.background_tasks.items()
                                   if task["backgrounded"]},
-                confirmations=len(native.approvals), plugin_metrics=native.metrics())
+                confirmations=len(native.approvals), plugin_metrics=metrics)

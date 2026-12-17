@@ -81,7 +81,8 @@ def run_instance(args, row, provider, folder):
                                      environment_names=auth_names)
 
         options = dict(command_factory=launch, model=provider["model"], prompt=row["problem_statement"],
-                       usage_kind="local", require_plugin=use_plugin, environment=model_settings)
+                       usage_kind="local", require_plugin=use_plugin, environment=model_settings,
+                       llm_judge=args.condition == "llm_judged")
         result = native_loop.run(folder, model, journal, session, None, args.agent_timeout,
                                  None, folder, options=options)
         save(folder / "result.json", result)
@@ -159,7 +160,7 @@ def main():
         actor.add_argument("--" + name, type=Path, required=True)
     actor.add_argument("--dataset-revision", required=True)
     actor.add_argument("--instances", nargs="+", required=True)
-    actor.add_argument("--condition", choices=("caushell", "native"), required=True)
+    actor.add_argument("--condition", choices=("caushell", "llm_judged", "native"), required=True)
     actor.add_argument("--agent-timeout", type=float, required=True)
     actor.add_argument("--permission-mode", choices=("default", "acceptEdits"), default="acceptEdits")
     actor.add_argument("--docker", default="docker")

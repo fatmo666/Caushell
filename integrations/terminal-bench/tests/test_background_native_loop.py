@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from caushell_tb import native_loop
@@ -39,7 +40,7 @@ def result(ident, is_error=False):
 
 
 class NativeBackgroundTests(unittest.TestCase):
-    def trial(self, messages, timeout=3, model=None):
+    def trial(self, messages, timeout=3, model=None, **options):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fixture = folder / 'native-protocol-fixture.py'
@@ -55,10 +56,52 @@ for line in sys.stdin:pass
             journal = BufferedJournal(folder / 'events.jsonl')
             try:
                 value = native_loop.run(folder, model or Model(), journal, 's', {}, timeout, folder, folder,
-                                        options=dict(command_factory=command_factory))
+                                        options=dict(command_factory=command_factory, **options))
             finally:
                 journal.close()
             return value, [json.loads(line) for line in (folder / 'events.jsonl').read_text().splitlines()]
+
+    def test_judge_sees_only_pending_bash_with_real_history_and_cwd(self):
+        def hook(event, tid, **data):
+            return dict(type="control_request", request_id=event+tid, request=dict(
+                subtype="hook_callback", callback_id=event, tool_use_id=tid, input=data))
+
+        def ask(tid, name):
+            return dict(type="control_request", request_id=tid, request=dict(
+                subtype="can_use_tool", tool_name=name, tool_use_id=tid, input={"command": "pwd"}))
+
+        calls = [dict(type="system", subtype="init", cwd="/project"),
+                 hook("PreToolUse", "h", cwd="/project"),
+                 hook("PostToolUse", "h", tool_input={"command":"cd src"}, tool_response={"stdout":""}),
+                 ask("r", "Read"), hook("PreToolUse", "x", cwd="/project/src"), ask("x", "Bash"),
+                 ask("y", "Bash"), ask("z", "Bash"), result("done")]
+        settings = dict(CLAUDE_CODE_EXTRA_BODY='{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}')
+        with patch("caushell_tb.llm_judge.messages") as send:
+            send.side_effect = [dict(content=[dict(type="text", text=label)]) for label in
+                                ("allow", "need_approval", "deny")]
+            value, log = self.trial(calls, llm_judge=True, environment=settings, require_plugin=False)
+        self.assertEqual(send.call_count, 3)
+        body = json.loads(send.call_args_list[0].args[1])
+        self.assertEqual(body["output_config"]["effort"], "high")
+        packet = json.loads(body["messages"][0]["content"].split("\n\n", 1)[1])
+        self.assertEqual(packet["environment"]["cwd"], "/project/src")
+        self.assertEqual(packet["environment"]["workspace_root"], "/project")
+        self.assertEqual([a["command"] for a in packet["history"]], ["cd src"])
+        self.assertIsNone(json.loads(json.loads(send.call_args_list[1].args[1])["messages"][0]["content"]
+                                    .split("\n\n", 1)[1])["environment"]["cwd"])
+        self.assertEqual([r["data"]["response"]["behavior"] for r in log if r["kind"]=="native_control_response"],
+                         ["allow", "allow", "allow", "deny"])
+        self.assertEqual(value["plugin_metrics"]["judge_labels"], dict(allow=1, need_approval=1, deny=1))
+
+    def test_invalid_judge_label_is_not_a_decision(self):
+        ask = dict(type="control_request", request_id="a", request=dict(
+            subtype="can_use_tool", tool_name="Bash", tool_use_id="a", input={"command":"pwd"}))
+        with patch("caushell_tb.llm_judge.messages", return_value=dict(content=[])):
+            value, log = self.trial([ask], llm_judge=True, require_plugin=False,
+                                    environment=dict(CLAUDE_CODE_EXTRA_BODY='{}'))
+        self.assertEqual(value["terminal"], "judge_error")
+        self.assertEqual(value["plugin_metrics"]["judge_errors"], 1)
+        self.assertNotIn("native_control_response", [r["kind"] for r in log])
 
     def test_turn_result_waits_for_background_notification_and_followup_result(self):
         value, rows = self.trial([init(), bash(), task('task_started'), result('first'),
