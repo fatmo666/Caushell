@@ -57,7 +57,7 @@ modifiers:
   - {id: print_types, matcher: {kind: any_flag, flags: [-Xprint]}}
   - {id: no_processing, matcher: {kind: any_flag, flags: ['-proc:none']}}
   - {id: processing, matcher: {kind: any_flag, flags: ['-proc:only', '-proc:full']}}
-  - {id: switches, matcher: {kind: any_flag, flags: [-g, '-g:none', -deprecation, -nowarn, -parameters, -verbose, -Werror, '--enable-preview', '-implicit:none', '-implicit:class']}}
+  - {id: switches, matcher: {kind: any_flag, flags: ['-Xdiags:compact', '-Xdiags:verbose', -g, '-g:none', -deprecation, -nowarn, -parameters, -verbose, -Werror, '--enable-preview', '-implicit:none', '-implicit:class']}}
   - id: output
     matcher: {kind: any_flag, flags: [-d]}
     parameters:
@@ -98,7 +98,7 @@ modifiers:
       - {name: diagnostics_file, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *next, cardinality: required_many}
     effects: [{kind: write_path, target: {kind: slot, name: diagnostics_file}}]
   - id: compile_values
-    matcher: {kind: any_flag, flags: [-encoding, -source, --source, -target, --target, --release]}
+    matcher: {kind: any_flag, flags: [-encoding, -source, --source, -target, --target, --release, --add-exports]}
     parameters:
       - {name: values, semantic: *plain, binding: *next, cardinality: required_many}
   - id: generated_output

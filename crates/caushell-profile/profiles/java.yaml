@@ -91,7 +91,7 @@ modifiers:
   parameters:
     - {name: class_path, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}
 - id: module_opens
-  matcher: {kind: any_flag, flags: [--add-opens]}
+  matcher: {kind: any_flag, flags: [--add-opens, --add-exports]}
   parameters:
     - {name: opened_packages, semantic: {kind: plain_value}, binding: {kind: following_matched_flag, operand_mode: equals_or_next_arg}, cardinality: required_many}
 - id: jar_mode
