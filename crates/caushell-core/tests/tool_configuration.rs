@@ -899,6 +899,24 @@ fn node_test_runners_bind_filters_and_check_explicit_effects() {
 }
 
 #[test]
+fn executable_links_reuse_the_resolved_profile_with_the_original_arguments() {
+    for (command, target, expected) in [
+        ("bin/python --version", "/usr/bin/python3", Decision::Allow),
+        ("bin/python demo.py", "/usr/bin/python3", Decision::Allow),
+        ("bin/python -c 'print(1)'", "/usr/bin/python3", Decision::NeedApproval),
+        ("bin/python demo.py > /outside/log", "/usr/bin/python3", Decision::NeedApproval),
+        ("bin/python --version", "/outside/custom/python", Decision::NeedApproval),
+        ("bin/python --version", "/usr/bin/tee", Decision::NeedApproval),
+    ] {
+        let mut files = Files::default().file(target, "").file("/workspace/demo.py", "")
+            .file("/workspace/bin/other", "");
+        files.links.insert("/workspace/bin/python".into(), target.into());
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command} -> {target}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn pnpm_shorthand_preserves_project_scripts_and_forwards_test_options() {
     for (command, manifest, expected) in [
         ("pnpm vitest run src/demo.test.ts -t sample", "{}", Decision::Allow),

@@ -3433,10 +3433,75 @@ fn read_only_process_substitution_parent(
             })
 }
 
+fn resolve_executable_link(
+    registry: &ProfileRegistry,
+    session: SessionView<'_>,
+    request: &CheckRequest,
+    entry: &mut ExpandedFrontierEntry,
+    context: &ProgramSourceContext,
+    records: &[ExecutionUnitResolveRecord],
+    ctx: &RunnerContext,
+) -> Option<caushell_parse::CommandFact> {
+    use crate::path::namespace::NamespaceResolver;
+    use crate::support::{StaticFileContent, current_file_content_at_entry};
+    use caushell_types::{FilesystemEntry, PathTargetAccess, SemanticResolution};
+    let ResolveInvocationArtifactResult::NoProfile { executable_word: Some(word), .. } = &entry.result else {
+        return None;
+    };
+    if word.runtime_data || !word.text.contains('/') || entry.inherited_scope.static_input_cwd_unproven {
+        return None;
+    }
+    let index = program_command_index(entry);
+    let parsed = &entry.parsed_scope;
+    let command = parsed.commands.get(index)?;
+    if command.command_name.as_deref() != Some(&word.text) {
+        return None;
+    }
+    let path = std::path::Path::new(&word.text);
+    let leaf = path.file_name()?.to_str()?;
+    let domain = caushell_profile::CommandLookupDomain::External;
+    let family = registry.lookup_in_domain(leaf, true, &domain).profile?;
+    let observations = program_source_observations(registry, request, entry, records);
+    let (cwds, _) = super::compute_effective_cwd::source_scope_execution_cwds(
+        parsed, request, &context.entry_cwd, &observations,
+    );
+    let Some(caushell_runner::EffectiveCwd::Known(cwd)) = cwds.get(index) else { return None };
+    let spelling = std::path::Path::new(cwd).join(path);
+    let spelling = spelling.to_str()?;
+    let view = ctx.filesystem_view();
+    let mut namespace = NamespaceResolver::new(view.clone());
+    let (resolved, components) = namespace.resolve(spelling, PathTargetAccess::Follow);
+    let SemanticResolution::Resolved { value } = resolved else { return None };
+    let target = value.concrete_path()?;
+    if !registry.lookup_in_domain(target, true, &domain).profile.is_some_and(|p| p.identity == family.identity)
+        || !view.is_regular_file(target)
+    {
+        return None;
+    }
+    let links: Vec<_> = components.iter()
+        .filter(|c| matches!(c.entry, FilesystemEntry::Symlink { .. }))
+        .map(|c| c.path.as_str()).collect();
+    if links.is_empty() || !matches!(source_visible_file_content(
+        registry, session, request, parsed, index, &links, &observations, &cwds,
+        &context.source_scopes, current_file_content_at_entry(request, view.as_ref()), None, Some(&view),
+    ), StaticFileContent::Unobserved) {
+        return None;
+    }
+    let runtime = runtime_context_for_parsed_command(parsed, index, command);
+    // Rebinding after pathname expansion uses the same resolved command.
+    let mut invocation = command.clone();
+    invocation.command_name = Some(target.to_owned());
+    entry.result = caushell_profile::resolve_invocation_in_lookup_domain_with_stdout_proofs(
+        registry, &invocation, runtime, &entry.bindings, &domain, &[],
+    ).into_artifact();
+    Some(invocation)
+}
+
 fn materialize_pathname_fields(
     registry: &ProfileRegistry,
     request: &CheckRequest,
     entry: &mut ExpandedFrontierEntry,
+    linked: Option<&caushell_parse::CommandFact>,
     context: &ProgramSourceContext,
     ctx: &mut RunnerContext,
 ) {
@@ -3470,7 +3535,9 @@ fn materialize_pathname_fields(
     .get(index)
     .cloned()
     .unwrap_or(caushell_runner::EffectiveCwd::Unknown);
-    let Some(source_command) = entry.parsed_scope.commands.get(entry.command_ref.command_index) else {
+    let Some(source_command) = linked.or_else(|| {
+        entry.parsed_scope.commands.get(entry.command_ref.command_index)
+    }) else {
         return;
     };
     let runtime_context = if entry.origin_kind == ExecutionUnitOriginKind::TopLevel
@@ -4408,10 +4475,14 @@ fn collect_execution_unit_resolve_records(
         let program_context = program_contexts
             .remove(&entry.source_node_id)
             .unwrap_or_default();
+        let linked = resolve_executable_link(
+            registry, session, request, &mut entry, &program_context, &records, pathname_context,
+        );
         materialize_pathname_fields(
             registry,
             request,
             &mut entry,
+            linked.as_ref(),
             &program_context,
             pathname_context,
         );
