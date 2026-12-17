@@ -920,12 +920,35 @@ fn executable_links_reuse_the_resolved_profile_with_the_original_arguments() {
 fn pnpm_shorthand_preserves_project_scripts_and_forwards_test_options() {
     for (command, manifest, expected) in [
         ("pnpm vitest run src/demo.test.ts -t sample", "{}", Decision::Allow),
+        ("pnpm --reporter=append-only vitest run", "{}", Decision::Allow),
+        ("pnpm --loglevel warn vitest run", "{}", Decision::Allow),
+        ("pnpm -C . vitest run", "{}", Decision::Allow),
+        ("pnpm --reporter=silent vitest run --outputFile=/outside/log", "{}", Decision::NeedApproval),
+        ("pnpm --filter app vitest run", "{}", Decision::NeedApproval),
+        ("pnpm --recursive vitest run", "{}", Decision::NeedApproval),
         ("pnpm vitest run --outputFile=/outside/log", "{}", Decision::NeedApproval),
         ("pnpm vitest --run --outputFile /outside/log", "{}", Decision::NeedApproval),
         ("pnpm vitest run", r#"{"scripts":{"vitest":"printf test > /outside/result"}}"#, Decision::NeedApproval),
         ("pnpm vitest run", "{", Decision::NeedApproval),
     ] {
         let response = check(command, Files::default().file("/workspace/package.json", manifest));
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn pnpm_shorthand_uses_the_selected_package_for_scripts_and_report_paths() {
+    let script = r#"{"scripts":{"vitest":"printf test > /outside/result"}}"#;
+    for (command, root, child, expected) in [
+        ("pnpm -C app vitest run", script, "{}", Decision::Allow),
+        ("pnpm --dir=app --loglevel=warn vitest run", "{}", script, Decision::NeedApproval),
+        ("pnpm --dir app vitest run --outputFile ../report", "{}", "{}", Decision::Allow),
+        ("pnpm -C app vitest run --outputFile ../../report", "{}", "{}", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/package.json", root)
+            .file("/workspace/app/package.json", child);
+        let response = check(command, files);
         assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
     }
 }

@@ -8,6 +8,7 @@ use caushell_profile::{
 use serde_json::Value;
 
 use super::ConfigurationFiles;
+use crate::support::config_tasks::ManifestTaskDialect;
 
 pub(super) fn resolve_npx(registry: &ProfileRegistry, bound: &mut BoundInvocation) {
     if bound.form_id.as_str() != "exec_package" {
@@ -60,7 +61,7 @@ pub(super) fn resolve_pnpm(
     bound: &mut BoundInvocation,
 ) {
     let binary = registered_bin(registry, bound, "script_name");
-    if bound.applied_modifiers.is_empty()
+    if ManifestTaskDialect::for_invocation(bound).is_some()
         && let (Some(name), Some(cwd)) = (binary, cwd)
     {
         match has_project_script(files, cwd, &name) {
