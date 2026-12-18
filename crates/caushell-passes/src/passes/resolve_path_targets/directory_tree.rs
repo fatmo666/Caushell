@@ -13,6 +13,7 @@ pub(super) fn resolve(
     view: Arc<dyn FilesystemView>,
     budget: &mut DirectoryReadBudget,
     entry_directory: &str,
+    created_root: Option<&str>,
 ) -> (Baseline, DirectoryTreeEvidence) {
     let roots = match &input.fact.lexical {
         PathResolution::Concrete { path } => vec![input.fact.spelling.as_ref().unwrap_or(path).clone()],
@@ -85,7 +86,9 @@ pub(super) fn resolve(
             });
             match entry {
                 FilesystemEntry::Missing if depth == 0 => {
-                    if input.fact.operation.is_mutation() && !can_create_root {
+                    if input.fact.operation.is_mutation() && !can_create_root
+                        && created_root != Some(path.as_str())
+                    {
                         let anchored = *execution_directory_observed.get_or_insert_with(|| {
                             input.directory_anchor.as_deref().is_some_and(|directory| {
                                 observe_directory(
@@ -159,7 +162,13 @@ pub(super) fn resolve(
                 );
             };
             for child in children {
-                if child.kind != DirectoryEntryKind::Directory {
+                if child.kind == DirectoryEntryKind::Directory {
+                    if matches!(input.directory_file_selection,
+                        Some(DirectoryFileSelection::Generated { recursive: false, .. }))
+                    {
+                        continue;
+                    }
+                } else {
                     match &input.directory_file_selection {
                         Some(DirectoryFileSelection::Enumerated {
                             suffix,
@@ -169,10 +178,10 @@ pub(super) fn resolve(
                         {
                             continue;
                         }
-                        Some(DirectoryFileSelection::Generated { extension })
+                        Some(DirectoryFileSelection::Generated { extension, recursive })
                             if different_extension(&child.name, extension) =>
                         {
-                            if child.kind != DirectoryEntryKind::Symlink {
+                            if !recursive || child.kind != DirectoryEntryKind::Symlink {
                                 continue;
                             }
                             let child_path =

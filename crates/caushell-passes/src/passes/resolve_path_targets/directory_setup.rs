@@ -260,6 +260,7 @@ pub(super) fn prove_transfers(
                 ctx.filesystem_view(),
                 budget,
                 ctx.request().shell_state_before.cwd(),
+                Some(path),
             );
             // A directory operand can write existing entries beneath it.
             // Preserve a failed namespace check instead of using the operand

@@ -13,7 +13,6 @@ use super::{
     source_visible_file_content,
 };
 
-const PROCESSOR_SERVICE: &str = "META-INF/services/javax.annotation.processing.Processor";
 const PLUGIN_SERVICE: &str = "META-INF/services/com.sun.source.util.Plugin";
 
 pub(super) fn resolve(
@@ -35,12 +34,15 @@ pub(super) fn resolve(
         "compile" => false,
         _ => return,
     };
+    let has_output_directory = resolved.bound.applied_modifiers.iter()
+        .any(|id| id.as_str() == "output");
     for effect in &mut resolved.bound.effects {
         if matches!(&effect.target, EffectTarget::ConfiguredPath(path)
             if path.sources.iter().any(|source| source.slot.as_str() == "class_directory"))
         {
             effect.directory_file_selection = Some(DirectoryFileSelection::Generated {
                 extension: "class".into(),
+                recursive: has_output_directory,
             });
         }
     }
@@ -65,12 +67,16 @@ pub(super) fn resolve(
     }
     let explicit_processor_options = resolved.bound.applied_modifiers.iter()
         .any(|id| id.as_str() == "processors");
-    let explicit_processors = processing_mode.is_some() || explicit_processor_options;
-    let (search_is_class_path, service_file) = if prints_types {
-        (!explicit_processor_options, PLUGIN_SERVICE)
-    } else {
-        (!explicit_processors, PROCESSOR_SERVICE)
-    };
+    if !prints_types {
+        if processing_mode.is_some() || explicit_processor_options {
+            mark_configuration_pending(
+                &mut resolved.bound,
+                "javac is configured to run annotation processors",
+            );
+        }
+        return;
+    }
+
     let parsed = &entry.parsed_scope;
     let environment = ExecutionEnvironment::for_command(&entry.bindings, &parsed.commands[index]);
     let class_path = match decoded_task_arguments(&resolved.bound, "class_path") {
@@ -81,7 +87,7 @@ pub(super) fn resolve(
             .map(|path| path.unwrap_or(".").to_owned()),
         None => None,
     };
-    let service_absent = search_is_class_path
+    let service_absent = !explicit_processor_options
         && class_path.as_deref().is_some_and(|paths| {
             let observations = program_source_observations(registry, request, entry, records);
             let (_, cwds) = crate::passes::compute_effective_cwd::source_scope_execution_cwds(
@@ -109,7 +115,7 @@ pub(super) fn resolve(
                 if view.entry(&resolved) != FilesystemEntry::Directory {
                     return false;
                 }
-                let service = Path::new(&resolved).join(service_file);
+                let service = Path::new(&resolved).join(PLUGIN_SERVICE);
                 let Some(service) = service.to_str() else {
                     return false;
                 };
@@ -136,13 +142,9 @@ pub(super) fn resolve(
         });
     if !service_absent && let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result
     {
-        let reason = if prints_types {
-            "javac compiler plugin discovery is unresolved for its effective search path"
-        } else if explicit_processors {
-            "javac is configured to run annotation processors"
-        } else {
-            "javac annotation processor discovery is unresolved for its effective class path"
-        };
-        mark_configuration_pending(&mut resolved.bound, reason);
+        mark_configuration_pending(
+            &mut resolved.bound,
+            "javac compiler plugin discovery is unresolved for its effective search path",
+        );
     }
 }

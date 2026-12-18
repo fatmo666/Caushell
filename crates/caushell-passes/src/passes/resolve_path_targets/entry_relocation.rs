@@ -360,7 +360,7 @@ pub(super) fn close_families(
                 may_escape: false,
             };
             let ((state, observations), proof) =
-                directory_tree::resolve(&family, resolver, view.clone(), budget, entry_directory);
+                directory_tree::resolve(&family, resolver, view.clone(), budget, entry_directory, None);
             let mut identities = BTreeSet::new();
             let closed = proof.complete
                 && matches!(state, SemanticResolution::Resolved {
@@ -409,7 +409,7 @@ pub(super) fn close_families(
         let mut family = inputs[indices[0]].clone();
         family.fact.lexical = PathResolution::BoundedPathSet { roots: vec![root.clone()], may_escape: false };
         let ((state, observations), proof) =
-            directory_tree::resolve(&family, resolver, view.clone(), budget, entry_directory);
+            directory_tree::resolve(&family, resolver, view.clone(), budget, entry_directory, None);
         let closed = proof.complete && matches!(state,
             SemanticResolution::Resolved { value: PathResolution::BoundedPathSet { may_escape: false, .. } })
             && ((fixed_writes.is_empty() && ordinary_source.is_none())

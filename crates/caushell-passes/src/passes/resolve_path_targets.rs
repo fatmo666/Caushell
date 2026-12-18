@@ -127,6 +127,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     ctx.filesystem_view(),
                     &mut tree_budget,
                     ctx.request().shell_state_before.cwd(),
+                    None,
                 );
                 tree_evidence.push(evidence);
                 baseline

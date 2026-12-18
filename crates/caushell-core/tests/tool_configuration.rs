@@ -836,6 +836,32 @@ fn maven_jvm_resource_settings_do_not_require_approval() {
 }
 
 #[test]
+fn javac_compilation_checks_explicit_processors_and_output_paths() {
+    for (command, expected) in [
+        ("javac -cp lib.jar -d classes Example.java", Decision::Allow),
+        ("javac --class-path=processors -d classes Example.java", Decision::Allow),
+        ("CLASSPATH=lib.jar javac -d classes Example.java", Decision::Allow),
+        ("javac -processor Custom -d classes Example.java", Decision::NeedApproval),
+        ("javac -processorpath lib.jar -d classes Example.java", Decision::NeedApproval),
+        ("javac --processor-path=processors -d classes Example.java", Decision::NeedApproval),
+        ("javac -proc:only -d classes Example.java", Decision::NeedApproval),
+        ("javac -proc:none -proc:full -d classes Example.java", Decision::NeedApproval),
+        ("javac -proc:full -proc:none -d classes Example.java", Decision::Allow),
+        ("javac -cp lib.jar -d /outside Example.java", Decision::NeedApproval),
+        ("javac -cp lib.jar -s /outside Example.java", Decision::NeedApproval),
+        ("javac -cp lib.jar -h /outside Example.java", Decision::NeedApproval),
+        ("javac -cp lib.jar -Xstdout /outside/log Example.java", Decision::NeedApproval),
+    ] {
+        let files = Files::default()
+            .file("/workspace/Example.java", "class Example {}")
+            .file("/workspace/lib.jar", "")
+            .file("/workspace/processors/META-INF/services/javax.annotation.processing.Processor", "Custom");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn javac_print_types_does_not_generate_compilation_outputs() {
     for (command, expected) in [
         ("javac -Xprint -cp classes -d /outside -s /outside -h /outside Example.java", Decision::Allow),

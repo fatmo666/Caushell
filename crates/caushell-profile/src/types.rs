@@ -1626,6 +1626,7 @@ pub enum DirectoryFileSelection {
     },
     Generated {
         extension: String,
+        recursive: bool,
     },
 }
 

@@ -107,10 +107,9 @@ fn allowed(command: &str, view: Namespace) {
 
 #[test]
 fn javac_checks_links_that_can_affect_class_output() {
-    let command = "javac -proc:none -d . Sample.java";
     let view = || Namespace::ordinary().set("/workspace/Sample.java", FilesystemEntry::File);
     let link = |target: &str| FilesystemEntry::Symlink { target: target.into() };
-    let judge = |view| {
+    let judge = |command: &str, view| {
         let mut request = request(command);
         request.shell_state_before = request
             .shell_state_before
@@ -119,16 +118,38 @@ fn javac_checks_links_that_can_affect_class_output() {
             .with_filesystem_view(Arc::new(view))
             .check(request)
     };
-    let result = judge(view().set("/workspace/README.md", link("/workspace/file")));
+    let command = "javac -proc:none -d . Sample.java";
+    let result = judge(command, view().set("/workspace/README.md", link("/workspace/file")));
     assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
     for (name, target) in [
         ("Sample.class", "/outside/secret"),
         ("Sample.CLASS", "/outside/secret"),
         ("pkg", "/outside"),
     ] {
-        let result = judge(view().set(&format!("/workspace/{name}"), link(target)));
+        let result = judge(command, view().set(&format!("/workspace/{name}"), link(target)));
         assert_eq!(result.decision, Decision::NeedApproval, "{name}: {:?}", result.reasons);
     }
+
+    let nested = || view().set("/workspace/src/Sample.class", link("/outside/secret"));
+    let ordinary = judge("javac Sample.java", nested());
+    assert_eq!(ordinary.decision, Decision::Allow, "{:?}", ordinary.reasons);
+    for command in ["javac -d . Sample.java", "javac Sample.java src/Sample.java"] {
+        assert_eq!(judge(command, nested()).decision, Decision::NeedApproval, "{command}");
+    }
+    let sibling = view().set("/workspace/Sample$Inner.class", link("/outside/secret"));
+    assert_eq!(judge("javac Sample.java", sibling).decision, Decision::NeedApproval);
+}
+
+#[test]
+fn directory_setup_preserves_a_new_destination_outside_the_entry_directory() {
+    allowed("mkdir -p /tmp/build && cp file /tmp/build/", Namespace::ordinary());
+    let outside = check("mkdir -p /outside/build && cp file /outside/build/", Namespace::ordinary());
+    assert_eq!(outside.decision, Decision::NeedApproval, "{:?}", outside.reasons);
+    let view = Namespace::ordinary()
+        .set("/tmp/build", FilesystemEntry::Directory)
+        .set("/tmp/build/file", FilesystemEntry::Symlink { target: "/outside/secret".into() });
+    let result = check("mkdir -p /tmp/build && cp file /tmp/build/", view);
+    assert_eq!(result.decision, Decision::NeedApproval, "{:?}", result.reasons);
 }
 
 #[test]
