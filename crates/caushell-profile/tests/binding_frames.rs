@@ -19,6 +19,10 @@ fn bash_startup_defaults_reach_the_owning_shell_bindings() {
         noglob: false,
     });
     let mut bindings = SessionBindings::from_summary_and_shell_state(&summary(1), &entry);
+    let pwd = bindings.get("PWD").unwrap();
+    assert_eq!(pwd.origin, BindingOrigin::SessionBinding);
+    assert_eq!(pwd.value, &SessionValue::exact_scalar("/workspace"));
+    assert_eq!(bindings.environment_value("PWD"), E::Present(pwd.value));
     assert_eq!(bindings.get("IFS").unwrap().value, &SessionValue::exact_scalar(" \t\n"));
     assert_eq!(bindings.environment_value("IFS"), E::Unknown);
     assert!(bindings.get("GLOBIGNORE").is_none());
@@ -29,6 +33,28 @@ fn bash_startup_defaults_reach_the_owning_shell_bindings() {
     bindings.enter_child_shell_environment();
     assert!(bindings.get("IFS").is_none());
     assert_eq!(bindings.pathname_noglob(), None);
+}
+
+#[test]
+fn bash_pwd_uses_the_call_directory_unless_explicitly_bound() {
+    let mut entry = ShellStateSnapshot::new("/workspace/subdir")
+        .with_variable_knowledge(ShellStateKnowledge::ExportedOnly);
+    entry.bash_startup_defaults = Some(BashStartupDefaults {
+        ifs: " \t\n".into(),
+        globignore: None,
+        noglob: false,
+    });
+    let bindings = SessionBindings::from_summary_and_shell_state(&summary(1), &entry);
+    assert_eq!(
+        bindings.get("PWD").unwrap().value,
+        &SessionValue::exact_scalar(entry.cwd())
+    );
+
+    let explicit = entry.with_exact_scalar_variable("PWD", "/other", true);
+    let bindings = SessionBindings::from_summary_and_shell_state(&summary(1), &explicit);
+    let pwd = bindings.get("PWD").unwrap();
+    assert_eq!(pwd.value, &SessionValue::exact_scalar("/other"));
+    assert_eq!(pwd.origin, BindingOrigin::InheritedEnvironment);
 }
 
 #[test]

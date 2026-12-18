@@ -216,32 +216,34 @@ forms:
     parameters: *compiler_inputs
     effects: [*compiler_input_read]
 
+  - id: syntax_only
+    selector:
+      kind: all
+      items:
+        - &without_explicit_output
+          kind: all
+          items:
+            - {kind: not, item: *verbose_information}
+            - {kind: not, item: {kind: has_modifier, modifier: version}}
+            - {kind: not, item: {kind: has_modifier, modifier: print_search_dirs}}
+            - {kind: not, item: {kind: has_modifier, modifier: output_path}}
+            - {kind: not, item: {kind: has_modifier, modifier: preprocess_only}}
+            - {kind: not, item: {kind: has_modifier, modifier: wrapper_program}}
+            - kind: not
+              item: {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^@'}}
+        - {kind: has_modifier, modifier: syntax_only}
+    parameters: *compiler_inputs
+    effects: [*compiler_input_read]
+
   - id: compile_to_default_output
     selector:
       kind: all
       items:
-        - {kind: not, item: *verbose_information}
-        - {kind: not, item: {kind: has_modifier, modifier: version}}
-        - {kind: not, item: {kind: has_modifier, modifier: print_search_dirs}}
-        - {kind: not, item: {kind: has_modifier, modifier: output_path}}
-        - {kind: not, item: {kind: has_modifier, modifier: preprocess_only}}
-        - {kind: not, item: {kind: has_modifier, modifier: wrapper_program}}
-        - kind: not
-          item: {kind: has_positional_at_or_after_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^@'}}
-    parameters:
-      - name: input_paths
-        semantic:
-          kind: path
-          role: read
-          purpose: generic_operand
-        binding:
-          kind: remaining_positionals
-        cardinality: optional_many
+        - *without_explicit_output
+        - {kind: not, item: {kind: has_modifier, modifier: syntax_only}}
+    parameters: *compiler_inputs
     effects:
-      - kind: read_path
-        target:
-          kind: slot
-          name: input_paths
+      - *compiler_input_read
       - kind: write_path
         namespace_effect: regular_file_write
         target:
@@ -253,6 +255,7 @@ forms:
 modifiers:
   - {id: version, matcher: {kind: any_flag, flags: ["--version"]}}
   - {id: verbose, matcher: {kind: any_flag, flags: [-v]}}
+  - {id: syntax_only, matcher: {kind: any_flag, flags: [-fsyntax-only]}}
   - id: define_macro
     matcher: {kind: any_flag, flags: [-D]}
     parameters:
@@ -269,9 +272,7 @@ modifiers:
         binding: {kind: following_matched_flag, operand_mode: word_attached_or_next_arg}
         cardinality: required_many
         value_constraints: [{kind: require_match, pattern: '[A-Za-z_][A-Za-z0-9_]*'}]
-  # -Wl, is a complete option prefix whose own suffix is comma-separated
-  # linker argv. Only closed mode words are covered; paths, response files,
-  # plugins and other forwarded options retain an operation gap.
+  # Each -Wl, operand is a comma-separated list of linker arguments.
   - id: linker_modes
     matcher: {kind: any_flag, flags: ['-Wl,']}
     parameters:
@@ -281,7 +282,7 @@ modifiers:
         cardinality: required_many
         value_constraints:
           - kind: require_match
-            pattern: '(?:-Bstatic|-Bdynamic|--as-needed|--no-as-needed|--whole-archive|--no-whole-archive|--start-group|--end-group|--push-state|--pop-state)(?:,(?:-Bstatic|-Bdynamic|--as-needed|--no-as-needed|--whole-archive|--no-whole-archive|--start-group|--end-group|--push-state|--pop-state))*'
+            pattern: '(?:-Bstatic|-Bdynamic|--as-needed|--no-as-needed|--whole-archive|--no-whole-archive|--start-group|--end-group|--push-state|--pop-state|--?rpath(?:,[^,@]|=[^,])[^,]*)(?:,(?:-Bstatic|-Bdynamic|--as-needed|--no-as-needed|--whole-archive|--no-whole-archive|--start-group|--end-group|--push-state|--pop-state|--?rpath(?:,[^,@]|=[^,])[^,]*))*'
   - id: link_library
     matcher: {kind: any_flag, flags: [-l]}
     parameters:
@@ -292,7 +293,7 @@ modifiers:
         value_constraints: [{kind: require_match, pattern: ':?[A-Za-z0-9_+.-]+'}]
     # The explicit link form supplies the library input effect. Other forms
     # retain the fallback when the output or native driver behavior is unproved.
-    effects_when: {unless_forms: [link_to_explicit_output]}
+    effects_when: {unless_forms: [link_to_explicit_output, syntax_only]}
     effects:
       - kind: load_config
         target: {kind: configured_path, sources: [], missing: unknown, purpose: tool_config}

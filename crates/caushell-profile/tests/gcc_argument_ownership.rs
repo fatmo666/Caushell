@@ -75,12 +75,16 @@ fn macro_values_do_not_become_options_or_code_load_paths() {
     }
 }
 #[test]
-fn linker_forwarding_owns_only_complete_mode_lists() {
+fn linker_forwarding_binds_complete_modes_and_runtime_paths() {
     for flags in [
         "-Wl,-Bstatic -Wl,-Bdynamic",
         "-Wl,--as-needed,--no-as-needed",
         "-Wl,--push-state,-Bstatic,--whole-archive,--no-whole-archive,--pop-state",
         "-Wl,--start-group,--end-group",
+        "-Wl,-rpath,lib",
+        "-Wl,--rpath=lib:vendor/lib",
+        "-Wl,--as-needed,-rpath,/opt/lib,--no-as-needed",
+        "-Wl,-rpath=lib -Wl,--rpath,other",
     ] {
         let source = format!("gcc source.c {flags} -o build/tool");
         let r = resolve(&source);
@@ -92,6 +96,12 @@ fn linker_forwarding_owns_only_complete_mode_lists() {
         "-Wl,",
         "-Wl,-Bstatic,",
         "-Wl,-Bstatic,,--as-needed",
+        "-Wl,-rpath",
+        "-Wl,-rpath,",
+        "-Wl,-rpath,@options",
+        "-Wl,-rpath,lib,-Map,/outside/map",
+        "-Wl,--rpath=lib,-plugin=/outside/plugin.so",
+        "-Wl,-rpath,lib -Wl,@options",
         "-Wl,-Map,/outside/map",
         "-Wl,-T,/outside/script",
         "-Wl,-plugin,/outside/plugin.so",
@@ -105,13 +115,26 @@ fn linker_forwarding_owns_only_complete_mode_lists() {
         assert!(resolve(&source).operation_semantics_unresolved, "{source}");
     }
 }
+
+#[test]
+fn syntax_only_reads_sources_without_a_default_output() {
+    for tool in ["gcc", "g++", "cc"] {
+        let r = resolve(&format!("{tool} -Iinclude a.c -fsyntax-only b.c"));
+        assert!(!r.operation_semantics_unresolved, "{r:#?}");
+        assert_eq!(values(&r, "input_paths"), ["a.c", "b.c"]);
+        assert_eq!(values(&r, "search_paths"), ["include"]);
+        assert!(!r.effects.iter().any(|e| e.kind == EffectKind::WritePath));
+    }
+    let normal = resolve("gcc a.c");
+    assert!(normal.effects.iter().any(|e| e.kind == EffectKind::WritePath));
+}
 #[test]
 fn library_names_remain_selectors_with_unproved_native_search() {
     let r = resolve("gcc source.c -lstdc++ -l m -l:vendor.a -o build/tool");
     assert!(!r.operation_semantics_unresolved, "{r:#?}");
     assert_eq!(values(&r, "library_names"), ["stdc++", "m", ":vendor.a"]);
     assert_eq!(values(&r, "input_paths"), ["source.c"]);
-    assert!(r.effects.iter().any(|e| e.kind == EffectKind::LoadConfig
+    assert!(r.effects.iter().any(|e| e.kind == EffectKind::ReadPath
         && matches!(&e.target, EffectTarget::ConfiguredPath(p) if p.sources.is_empty())));
     let destinations: Vec<_> = r
         .effects
@@ -124,8 +147,18 @@ fn library_names_remain_selectors_with_unproved_native_search() {
     );
 
     let default = resolve("gcc source.c -lm");
+    assert!(default.effects.iter().any(|e| e.kind == EffectKind::LoadConfig
+        && matches!(&e.target, EffectTarget::ConfiguredPath(p) if p.sources.is_empty())));
     assert!(default.effects.iter().any(|e| e.kind == EffectKind::WritePath
         && matches!(&e.target, EffectTarget::ConfiguredPath(p) if p.sources.is_empty())));
+
+    let syntax = resolve("gcc -fsyntax-only source.c -lm");
+    assert_eq!(values(&syntax, "library_names"), ["m"]);
+    assert!(!syntax.operation_semantics_unresolved);
+    assert!(!syntax.effects.iter().any(|e| matches!(
+        e.kind,
+        EffectKind::WritePath | EffectKind::LoadConfig
+    )));
 }
 #[test]
 fn invalid_and_missing_operands_keep_known_effects_and_incompleteness() {

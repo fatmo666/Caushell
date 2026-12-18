@@ -715,6 +715,15 @@ impl SessionBindings {
         }
 
         if let Some(defaults) = &shell_state.bash_startup_defaults {
+            if shell_state.variable("PWD").is_none()
+                && !shell_state.environment.iter().any(|entry| entry.name == "PWD")
+            {
+                bindings.insert_scalar_binding("PWD", shell_state.cwd());
+                bindings.child_environment.insert(
+                    "PWD".into(),
+                    Some(SessionValue::exact_scalar(shell_state.cwd())),
+                );
+            }
             bindings.insert_scalar_binding("IFS", &defaults.ifs);
             match &defaults.globignore {
                 Some(value) => bindings.insert_scalar_binding("GLOBIGNORE", value),

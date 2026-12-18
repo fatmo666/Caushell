@@ -83,6 +83,8 @@ fn ordinary_linking_checks_the_explicit_output_and_keeps_other_boundaries() {
         "gcc source.c -lm -o build/tool",
         "gcc source.c -lm -o build/tool && ./build/tool",
         "g++ -g -Lvendor -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic source.cc -o build/tool",
+        "g++ -Lvendor -lutil -Wl,-rpath,lib source.cc -o build/tool && ./build/tool",
+        "gcc -Wl,--rpath=vendor/lib source.c -o build/tool",
     ] {
         let result = with_namespace().check(request(command, 1));
         assert_eq!(
@@ -97,6 +99,9 @@ fn ordinary_linking_checks_the_explicit_output_and_keeps_other_boundaries() {
         "gcc source.c -lm -o build/tool > /outside/log",
         "gcc source.c -lm -o build/tool -Wl,-Map,/outside/map",
         "gcc source.c -lm -o build/tool -Wl,-T,custom.ld",
+        "gcc source.c -lm -o /outside/tool -Wl,-rpath,lib",
+        "gcc source.c -lm -o build/tool -Wl,-rpath,lib,-Map,/outside/map",
+        "gcc source.c -lm -o build/tool -Wl,-rpath,lib,-plugin,/outside/plugin.so",
         "gcc source.c -lm -o build/tool -specs=custom.specs",
         "gcc source.c -lm -o build/tool -fplugin=./plugin.so",
         "gcc @options source.c -lm -o build/tool",
@@ -126,6 +131,53 @@ fn ordinary_linking_checks_the_explicit_output_and_keeps_other_boundaries() {
         "{:?}",
         result.reasons
     );
+}
+
+#[test]
+fn linker_paths_expand_from_the_current_bash_directory() {
+    for (command, expected) in [
+        (
+            "g++ a.cc -lm -Wl,-rpath,$PWD/lib -o demo && ./demo",
+            Decision::Allow,
+        ),
+        (
+            "gcc a.c -Wl,--rpath=\"$PWD/lib\" -o /outside/demo",
+            Decision::NeedApproval,
+        ),
+        (
+            "d='lib,-Map,/outside/map'; gcc a.c -Wl,-rpath,\"$d\" -o demo",
+            Decision::NeedApproval,
+        ),
+    ] {
+        let mut call = request(command, 1);
+        call.shell_state_before.observability.variables = ShellStateKnowledge::ExportedOnly;
+        call.shell_state_before.bash_startup_defaults = Some(caushell_types::BashStartupDefaults {
+            ifs: " \t\n".into(),
+            globignore: None,
+            noglob: false,
+        });
+        let result = with_namespace().check(call);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn syntax_only_keeps_independent_effects() {
+    for (command, expected) in [
+        ("g++ -Iinclude -fsyntax-only src/main.cpp", Decision::Allow),
+        (
+            "gcc -fsyntax-only main.c 2>/outside/log",
+            Decision::NeedApproval,
+        ),
+        (
+            "gcc -fsyntax-only -fplugin=/outside/plugin.so main.c",
+            Decision::NeedApproval,
+        ),
+        ("gcc -fsyntax-only main.c; rm main.c", Decision::NeedApproval),
+    ] {
+        let r = with_namespace().check(request(command, 1));
+        assert_eq!(r.decision, expected, "{command}: {:?}", r.reasons);
+    }
 }
 
 #[test]

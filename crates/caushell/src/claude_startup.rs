@@ -20,7 +20,6 @@ const MAX_ENV_SCRIPT_BYTES: u64 = 65_536;
 const BASH_TOOL_ENVIRONMENT: &[&str] = &[
     "PATH",
     "TMPDIR",
-    "PWD",
     "OLDPWD",
     "SHLVL",
     "SHELL",
@@ -175,6 +174,7 @@ impl ClaudeStartupContext {
             .startup
             .environment
             .iter()
+            .filter(|(name, _)| name.as_str() != "PWD")
             .filter(|(name, _)| !exports.is_some_and(|values| values.contains_key(*name)))
             .map(|(name, value)| {
                 let value = if exports.is_some() {
