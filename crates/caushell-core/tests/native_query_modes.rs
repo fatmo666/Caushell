@@ -52,6 +52,42 @@ fn inline_ruby_syntax_check_only_consumes_the_bound_code() {
 }
 
 #[test]
+fn rust_format_checks_keep_output_and_command_boundaries() {
+    for command in [
+        "cargo fmt --check -- src/lib.rs",
+        "cargo fmt --all --check -- src/lib.rs src/main.rs",
+        "rustfmt --edition 2021 --check src/main.rs src/lib.rs",
+        "rustfmt src/lib.rs --check",
+    ] {
+        let result = check(command);
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+    for command in [
+        "cargo fmt --check -- src/lib.rs > /outside/report",
+        "cargo fmt --check -- --config-path /outside/rustfmt.toml",
+        "cargo fmt --check -- @format-args",
+        "cargo fmt --check -- src/lib.rs --emit files",
+        "rustfmt --check src/lib.rs 2> /outside/report",
+        "rustfmt --check src/lib.rs; rm src/lib.rs",
+        "rustfmt --edition 2021 /outside/main.rs",
+        "rustfmt -- --check /outside/main.rs",
+    ] {
+        let result = check(command);
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+}
+
+#[test]
 fn ordinary_metadata_and_format_queries_use_their_native_forms() {
     for command in [
         "java -version",

@@ -1,6 +1,6 @@
 dsl_version: caushell.profile/v1alpha1
 kind: command_profile
-option_scope: leading_options
+option_scope: permuted_options
 opaque_on_unresolved: true
 identity: {canonical_name: rustfmt, aliases: []}
 trust: {tier: tier_a, source: built_in}
@@ -10,13 +10,24 @@ forms:
     parameters:
       - {name: ignored, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}
     stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data, stdout_dependency: independent}
-  - id: format_named_files
-    selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: *information}]}
-    parameters:
+  - id: check_formatting
+    selector:
+      kind: all
+      items:
+        - &named_files {kind: has_positional_at, index: 0}
+        - &not_information {kind: not, item: *information}
+        - &check {kind: has_modifier, modifier: check}
+    parameters: &file_parameters
       - {name: input_paths, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: remaining_positionals}, cardinality: required_many, value_constraints: [{kind: exclude_literal, value: '-'}]}
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data, stdout_dependency: inputs, stderr_dependency: inputs}
+    effects:
+      - &read_inputs {kind: read_path, target: {kind: slot, name: input_paths}}
+  - id: format_named_files
+    selector: {kind: all, items: [*named_files, *not_information, {kind: not, item: *check}]}
+    parameters: *file_parameters
     stream_contract: {stdin_mode: ignored, stdout_mode: opaque, stderr_mode: data, stderr_dependency: inputs}
     effects:
-      - {kind: read_path, target: {kind: slot, name: input_paths}}
+      - *read_inputs
       - {kind: write_path, target: {kind: slot, name: input_paths}}
   - id: format_stdin
     selector: {kind: all, items: [{kind: no_positional_args}, {kind: not, item: *information}]}
@@ -26,6 +37,7 @@ forms:
     effects: [{kind: consume_stdin, target: {kind: implicit_input, source: stdin_payload}}]
 modifiers:
   - {id: information, matcher: {kind: any_flag, flags: [-V, --version, -h, --help]}}
+  - {id: check, matcher: {kind: any_flag, flags: [--check]}}
   - id: edition
     matcher: {kind: any_flag, flags: [--edition]}
     parameters:
@@ -34,5 +46,5 @@ extensions:
   caushell.profile/source_research:
     - https://github.com/rust-lang/rustfmt
   caushell.profile/known_limitations:
-    - rustfmt filename mode reads and rewrites files in place; parse diagnostics may disclose partial source. The profile records the path read/write but does not predict diagnostics or module traversal.
+    - With named files, --check reports differences and ordinary formatting rewrites the inputs.
     - stdin mode and --emit variants have separate output behavior; stdin is data rather than Rust code execution. Child module files, config-discovered paths, and all other option combinations are unresolved.

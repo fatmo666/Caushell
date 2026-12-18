@@ -18,6 +18,38 @@ fn resolved(registry: &ProfileRegistry, source: &str) -> BoundInvocation {
 }
 
 #[test]
+fn rust_format_checks_read_every_file_without_rewriting_it() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for source in [
+        "cargo fmt --check -- src/lib.rs 'src/other file.rs'",
+        "cargo fmt --all -- --check src/lib.rs 'src/other file.rs'",
+        "rustfmt --edition 2021 --check src/lib.rs 'src/other file.rs'",
+        "rustfmt src/lib.rs --check 'src/other file.rs'",
+    ] {
+        let bound = resolved(&registry, source);
+        assert!(!bound.operation_semantics_unresolved, "{source}");
+        let paths = bound
+            .bound_parameters
+            .iter()
+            .filter(|p| p.name.as_str() == "input_paths")
+            .flat_map(|p| &p.values)
+            .map(|value| match value {
+                BoundValue::Argument { text, .. } => text.as_str(),
+                other => panic!("{source}: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["src/lib.rs", "src/other file.rs"], "{source}");
+        assert!(bound.effects.iter().any(|e| e.kind == EffectKind::ReadPath));
+        assert!(
+            !bound
+                .effects
+                .iter()
+                .any(|e| e.kind == EffectKind::WritePath)
+        );
+    }
+}
+
+#[test]
 fn information_options_are_owned_options_and_do_not_start_recording() {
     let registry = ProfileRegistry::built_in().unwrap();
     for source in [
