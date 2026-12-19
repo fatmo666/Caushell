@@ -249,9 +249,14 @@ fn trailing_option_candidate(token: &str, words: &[FlagName], declarations: &Dec
     })
 }
 
-/// Does this original word already prove the control bytes and one argv
-/// field? Keep value-dependent operations and possible empty short operands
-/// on the ordinary conservative path.
+#[derive(Clone, Copy)]
+enum AttachedValue<'a> {
+    Single,
+    Alternatives(usize, &'a [String]),
+    Glob(&'a str),
+}
+
+/// Does every field keep the same option and carry only data?
 fn fixed_data_attachment(
     index: usize,
     argument: &crate::ProjectedArg,
@@ -263,18 +268,20 @@ fn fixed_data_attachment(
     exact_option_words: &[FlagName],
     permuted: bool,
 ) -> bool {
-    if structure.fields != crate::ArgumentFieldCount::ExactlyOne {
-        return false;
-    }
     let token = argument.text.as_str();
-    if let Some((flag, _)) = token.split_once('=')
+    let single = structure.fields == crate::ArgumentFieldCount::ExactlyOne;
+    if single
+        && let Some((flag, _)) = token.split_once('=')
         && declarations.get(flag) == Some(&Some(FlagOperandMode::InlineOnly))
         && let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { values }) =
             &argument.runtime_argument_domain
         && !values.is_empty()
         && values.iter().all(|value| value.split_once('=').is_some_and(|(key, _)| key == flag))
     {
-        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::InlineOnly, Some((index, values)));
+        return option_is_value_only(
+            flag, modifiers, forms, None, FlagOperandMode::InlineOnly,
+            AttachedValue::Alternatives(index, values),
+        );
     }
     let flag = if token.starts_with("--") {
         let Some((flag, _)) = token.split_once('=') else {
@@ -289,7 +296,8 @@ fn fixed_data_attachment(
         }
         flag
     } else {
-        if matching != OptionMatchingPolicy::ShortClusters || !exact_option_words.is_empty() {
+        if !single || matching != OptionMatchingPolicy::ShortClusters || !exact_option_words.is_empty()
+        {
             return false;
         }
         let Some(flag) = token
@@ -306,8 +314,19 @@ fn fixed_data_attachment(
         flag
     };
     let mode = declarations.get(flag).copied().flatten();
+    if !single {
+        // A glob can disappear or repeat the entire --name=value word.
+        return structure.fields == crate::ArgumentFieldCount::ZeroOrMore
+            && structure.has_pathname_generation()
+            && mode.is_some_and(|mode| {
+                crate::bind::mode_allows_inline_word_operand(mode)
+                    && option_is_value_only(flag, modifiers, forms, None, mode, AttachedValue::Glob(flag))
+            });
+    }
     if flag.starts_with("--") && mode == Some(FlagOperandMode::OptionalInlineOnly) {
-        return option_is_value_only(flag, modifiers, forms, None, FlagOperandMode::OptionalInlineOnly, None);
+        return option_is_value_only(
+            flag, modifiers, forms, None, FlagOperandMode::OptionalInlineOnly, AttachedValue::Single,
+        );
     }
     if !permuted {
         return false;
@@ -320,7 +339,7 @@ fn fixed_data_attachment(
     {
         return option_is_value_only(
             flag, modifiers, forms, Some(crate::StructuredValueContext::NumericQuantity),
-            FlagOperandMode::OptionalInlineOrShortAttached, None,
+            FlagOperandMode::OptionalInlineOrShortAttached, AttachedValue::Single,
         );
     }
     mode == Some(FlagOperandMode::NextArg)
@@ -335,7 +354,7 @@ pub(crate) fn temporal_option_is_value_only(
 ) -> bool {
     option_is_value_only(
         flag, modifiers, forms, Some(crate::StructuredValueContext::DateExpression),
-        FlagOperandMode::NextArg, None,
+        FlagOperandMode::NextArg, AttachedValue::Single,
     )
 }
 
@@ -345,7 +364,7 @@ fn option_is_value_only(
     forms: &[Form],
     context: Option<crate::StructuredValueContext>,
     expected_mode: FlagOperandMode,
-    alternatives: Option<(usize, &[String])>,
+    value: AttachedValue<'_>,
 ) -> bool {
     use crate::{SelectorExpr, SelectorPredicate, SemanticType};
 
@@ -374,6 +393,9 @@ fn option_is_value_only(
         SemanticType::StructuredValue(value) => context == Some(value.context),
         _ => false,
     };
+    if matches!(value, AttachedValue::Glob(_)) && !parameter.cardinality.is_variadic() {
+        return false;
+    }
     if !value_only || !matches!(
         parameter.binding,
         BindingSpec::FollowingMatchedFlag {
@@ -387,32 +409,47 @@ fn option_is_value_only(
     {
         return false;
     }
-    fn tests_modifier_value(selector: &SelectorExpr, owner: &Modifier, alternatives: Option<(usize, &[String])>) -> bool {
+    fn tests_modifier_value(
+        selector: &SelectorExpr,
+        owner: &Modifier,
+        value: AttachedValue<'_>,
+    ) -> bool {
         match selector {
             SelectorExpr::All(items) | SelectorExpr::Any(items) => {
-                items.iter().any(|item| tests_modifier_value(item, owner, alternatives))
+                items.iter().any(|item| tests_modifier_value(item, owner, value))
             }
-            SelectorExpr::Not(item) => tests_modifier_value(item, owner, alternatives),
+            SelectorExpr::Not(item) => tests_modifier_value(item, owner, value),
             SelectorExpr::Predicate(SelectorPredicate::HasModifierParameterMatching(id, ..)) => {
                 id == &owner.id
             }
             SelectorExpr::Predicate(SelectorPredicate::HasArgumentAtMatching(index, matcher)) => {
-                alternatives.is_none_or(|(position, values)| {
-                    *index == position && values.iter().any(|value| {
-                        crate::bind::argument_matches_value_matcher(value, matcher)
-                    })
+                let AttachedValue::Alternatives(position, values) = value else { return true };
+                *index == position && values.iter().any(|value| {
+                    crate::bind::argument_matches_value_matcher(value, matcher)
                 })
             }
-            SelectorExpr::Predicate(_) => false,
+            SelectorExpr::Predicate(p) => {
+                let AttachedValue::Glob(flag) = value else { return false };
+                match p {
+                    SelectorPredicate::HasModifier(id) => id == &owner.id,
+                    SelectorPredicate::HasFlag(name) | SelectorPredicate::LacksFlag(name)
+                    | SelectorPredicate::HasFlagAtLeast(name, _) => name.as_str() == flag,
+                    SelectorPredicate::ExactArgumentCount(_) | SelectorPredicate::NoArguments
+                    | SelectorPredicate::OptionsBeforePositionals
+                    | SelectorPredicate::ContiguousPositionals => true,
+                    _ => false,
+                }
+            }
         }
     }
     !modifiers.iter().any(|m| {
         m.effects_when.as_ref().is_some_and(|c| {
             c.last_option_not_matching.is_some() || c.last_parameter_not_matching.is_some()
+                || matches!(value, AttachedValue::Glob(_)) && c.unless_modifiers.contains(&owner.id)
         })
     }) && !forms.iter().any(|form| {
-        tests_modifier_value(&form.selector, owner, alternatives)
-            || tests_modifier_value(&form.remaining_selector, owner, alternatives)
+        tests_modifier_value(&form.selector, owner, value)
+            || tests_modifier_value(&form.remaining_selector, owner, value)
             || form.parameters.iter().any(|p| {
                 matches!(&p.binding,
                     BindingSpec::FollowingFlag { flag_name, .. } if flag_name.as_str() == flag

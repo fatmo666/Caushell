@@ -99,6 +99,38 @@ fn unknown_words_before_native_option_boundary_are_not_proven_file_operands() {
 }
 
 #[test]
+fn glob_attached_to_a_plain_option_does_not_consume_another_word() {
+    let mut p = profile(OptionScopePolicy::PermutedOptions);
+    p.modifiers[2].parameters[0].binding = BindingSpec::FollowingMatchedFlag {
+        operand_mode: FlagOperandMode::EqualsOrNextArg,
+    };
+    let resolve = |p: &CommandProfile, command: &str| {
+        let parsed = parse_command(command, ShellKind::Bash).unwrap();
+        let projection = project_invocation(&parsed.commands[0], InvocationRuntimeContext::new());
+        let selection = select_invocation(p, &projection).unwrap();
+        bind_invocation(p, &projection, &selection)
+    };
+    let command = "synthetic-transfer in --name=group/* -o out";
+    let bound = resolve(&p, command);
+    assert!(!unresolved(&bound));
+    assert_eq!(values(&bound, "output"), ["out"]);
+    assert_eq!(values(&bound, "files"), ["in"]);
+    for other in [
+        "synthetic-transfer in --name group/* -o out",
+        "synthetic-transfer in --name=$data -o out",
+        "synthetic-transfer in --name=*$data -o out",
+    ] {
+        assert!(unresolved(&resolve(&p, other)), "{other}");
+    }
+
+    // Removing the entire word would now change the selected operation.
+    p.forms[0].selector = SelectorExpr::Predicate(SelectorPredicate::HasModifier(
+        ModifierId::new("name"),
+    ));
+    assert!(unresolved(&resolve(&p, command)));
+}
+
+#[test]
 fn disappearing_or_multiword_option_operands_keep_known_semantics_but_not_ownership() {
     for policy in [
         OptionScopePolicy::LeadingOptions,

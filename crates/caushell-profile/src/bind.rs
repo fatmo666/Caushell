@@ -5679,7 +5679,7 @@ fn inline_long_flag_operand<'a>(token_text: &'a str, flag_name: &str) -> Option<
     token_text.strip_prefix(flag_name)?.strip_prefix('=')
 }
 
-fn mode_allows_inline_word_operand(mode: FlagOperandMode) -> bool {
+pub(crate) fn mode_allows_inline_word_operand(mode: FlagOperandMode) -> bool {
     matches!(
         mode,
         FlagOperandMode::EqualsOrNextArg

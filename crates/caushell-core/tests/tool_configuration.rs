@@ -1036,6 +1036,26 @@ fn node_package_bins_forward_argv_and_yarn_projects_keep_script_precedence() {
 }
 
 #[test]
+fn attached_glob_filters_preserve_option_ownership() {
+    let cases = [
+        ("karma start karma.conf.js --grep=unit/*.js --single-run", Decision::Allow),
+        ("npx karma start karma.conf.js --grep=ui/**.js --single-run 2>&1 | tail -5", Decision::Allow),
+        ("vitest run --testNamePattern=spec* --silent", Decision::Allow),
+        ("karma start /outside/config.js --grep=unit/*.js", Decision::NeedApproval),
+        ("karma start karma.conf.js --grep=unit/*.js > /outside/report", Decision::NeedApproval),
+        ("vitest run --testNamePattern=spec* --outputFile=/outside/report", Decision::NeedApproval),
+        ("vitest run --reporter=custom*", Decision::NeedApproval),
+        ("karma start karma.conf.js --base-path=../*/test", Decision::NeedApproval),
+        ("karma start karma.conf.js --gre*=value", Decision::NeedApproval),
+    ];
+    for (command, expected) in cases {
+        let files = Files::default().file("/workspace/karma.conf.js", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn vitest_reporters_preserve_output_and_code_effects() {
     for (args, expected) in [
         ("run --reporter=dot", Decision::Allow),
