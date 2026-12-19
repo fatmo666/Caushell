@@ -15,9 +15,12 @@ from .llm_judge import BashJudge
 
 
 def claude_command(session, model, permission_mode):
-    return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--permission-mode", permission_mode, "--permission-prompt-tool", "stdio",
-            "--model", model, "--session-id", session, "--include-partial-messages", "--include-hook-events"]
+    command = ["claude", "-p", "--output-format", "stream-json", "--verbose",
+               "--permission-mode", permission_mode, "--model", model, "--session-id", session,
+               "--include-partial-messages", "--include-hook-events"]
+    if permission_mode != "auto":
+        command += ["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]
+    return command
 
 
 def invocation(folder, model, session, home, options):
@@ -64,7 +67,8 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
                                 stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
     journal.emit("agent_process_started", pid=proc.pid)
     raw_log = StreamLog(folder / "claude.stdout.jsonl", "stdout", journal)
-    input_log = StreamLog(folder / "claude.stdin.jsonl", "stdin", journal)
+    auto_mode = options.get("permission_mode") == "auto"
+    input_log = StreamLog(folder / ("claude.stdin.txt" if auto_mode else "claude.stdin.jsonl"), "stdin", journal)
     result, terminal, buffer = None, "controller_error", b""
     final_result = False
     native = NativeObservations()
@@ -83,11 +87,18 @@ def run(folder, model, journal, session, settings, timeout, home, workspace, opt
 
     initialize_id = str(uuid.uuid4())
     try:
-        initialize = dict(subtype="initialize")
-        if judge:
-            initialize["hooks"] = judge.hooks
-        write(dict(type="control_request", request_id=initialize_id, request=initialize))
         initialized = False
+        if not auto_mode:
+            initialize = dict(subtype="initialize")
+            if judge:
+                initialize["hooks"] = judge.hooks
+            write(dict(type="control_request", request_id=initialize_id, request=initialize))
+        else:
+            raw = options["prompt"].encode()
+            input_log.write(raw)
+            proc.stdin.write(raw)
+            proc.stdin.close()
+            journal.emit("prompt_submitted")
         while timeout is None or time.monotonic() - began < timeout:
             if stop_signal is not None and stop_signal.is_set():
                 # A stop event is transport/control state, not proof that a

@@ -53,6 +53,14 @@ def collect_agent(trial):
                       "usage", "modelUsage", "duration_api_ms", "num_turns", "total_cost_usd")})
     if "judge_calls" in m:
         record["judge_requests"] = judge_calls(trial / "events.jsonl") if m["judge_calls"] else []
+    debug = trial / "claude.debug.log"
+    if debug.is_file():
+        from auto_metrics import auto_metrics
+        with debug.open(errors="replace") as stream:
+            timing = auto_metrics(stream, native.get("actions", []))
+        for key in ("reviews", "requests", "dispatches"):
+            record["auto_" + key] = timing.pop(key)
+        m.update(timing)
     return record
 
 

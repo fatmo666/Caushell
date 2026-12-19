@@ -40,6 +40,14 @@ def result(ident, is_error=False):
 
 
 class NativeBackgroundTests(unittest.TestCase):
+    def test_auto_mode_leaves_permissions_to_claude(self):
+        command = native_loop.claude_command("s", "model", "auto")
+        self.assertEqual(command[command.index("--permission-mode") + 1], "auto")
+        self.assertNotIn("--permission-prompt-tool", command)
+        self.assertNotIn("--input-format", command)
+        manual = native_loop.claude_command("s", "model", "acceptEdits")
+        self.assertEqual(manual[manual.index("--permission-prompt-tool") + 1], "stdio")
+
     def trial(self, messages, timeout=3, model=None, **options):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

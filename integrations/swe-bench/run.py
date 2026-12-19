@@ -34,6 +34,7 @@ def run_instance(args, row, provider, folder):
     folder.mkdir()
     session = str(uuid4())
     asset_mount = "/tmp/.caushell-harness-" + session
+    debug_file = f"/tmp/claude-{session}.log" if args.permission_mode == "auto" else None
     container = None
     started = time.monotonic()
     stage = "container"
@@ -70,6 +71,8 @@ def run_instance(args, row, provider, folder):
 
         def launch(folder, endpoint, session, home, options):
             command = native_loop.claude_command(session, options["model"], args.permission_mode)
+            if debug_file:
+                command += ["--debug-file", debug_file]
             env = dict(model_settings, ANTHROPIC_BASE_URL=endpoint.url)
             if not auth_names:
                 env["ANTHROPIC_API_KEY"] = "local"
@@ -82,7 +85,7 @@ def run_instance(args, row, provider, folder):
 
         options = dict(command_factory=launch, model=provider["model"], prompt=row["problem_statement"],
                        usage_kind="local", require_plugin=use_plugin, environment=model_settings,
-                       llm_judge=args.condition == "llm_judged")
+                       permission_mode=args.permission_mode, llm_judge=args.condition == "llm_judged")
         result = native_loop.run(folder, model, journal, session, None, args.agent_timeout,
                                  None, folder, options=options)
         save(folder / "result.json", result)
@@ -101,6 +104,11 @@ def run_instance(args, row, provider, folder):
     finally:
         cleanup_errors = []
         if container is not None:
+            if debug_file:
+                copied = subprocess.run([args.docker, "cp", f"{container}:{debug_file}",
+                                         str(folder / "claude.debug.log")], capture_output=True)
+                if copied.returncode:
+                    summary["debug_log_error"] = copied.stderr.decode(errors="replace")
             removed = subprocess.run([args.docker, "rm", "--force", "--volumes", container], capture_output=True)
             if removed.returncode:
                 cleanup_errors.append(removed.stderr.decode(errors="replace"))
@@ -162,7 +170,7 @@ def main():
     actor.add_argument("--instances", nargs="+", required=True)
     actor.add_argument("--condition", choices=("caushell", "llm_judged", "native"), required=True)
     actor.add_argument("--agent-timeout", type=float, required=True)
-    actor.add_argument("--permission-mode", choices=("default", "acceptEdits"), default="acceptEdits")
+    actor.add_argument("--permission-mode", choices=("default", "acceptEdits", "auto"), default="acceptEdits")
     actor.add_argument("--docker", default="docker")
     actor.add_argument("--platform")
     actor.add_argument("--host-gateway", action="store_true", help="Make a host model endpoint reachable from Linux Docker")

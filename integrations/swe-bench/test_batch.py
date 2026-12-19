@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from batch import collect_agent, grade_status, provider_stop, task_manifest, totals
+from auto_metrics import auto_metrics
 
 
 class BatchTest(unittest.TestCase):
@@ -30,6 +31,30 @@ class BatchTest(unittest.TestCase):
         path = self.folder / "cases.json"
         path.write_text(json.dumps([{"instance_id": key} for key in ["z", "a", "b"]]))
         self.assertEqual(task_manifest(path)["task_ids"], ["z", "a", "b"])
+
+    def test_auto_permissions_and_classifier_have_separate_clocks(self):
+        (self.folder / "claude.debug.log").write_text(
+            "2026-01-01T00:00:00.000Z [DEBUG] [auto-mode] new action being classified: tool=Bash id=a\n"
+            "2026-01-01T00:00:00.001Z [INFO] [Stall] classifier_request_started reqId=r tool=Bash model=m stage=s1\n"
+            "2026-01-01T00:00:00.008Z [INFO] [Stall] classifier_request_finished reqId=r tool=Bash outcome=ok durationMs=7\n"
+            "2026-01-01T00:00:00.010Z [INFO] [Stall] tool_dispatch_start tool=Bash toolUseId=a permissionDecisionMs=10\n"
+            "2026-01-01T00:00:00.016Z [INFO] [Stall] tool_dispatch_start tool=Bash toolUseId=b permissionDecisionMs=9\n"
+            "2026-01-01T00:00:00.030Z [INFO] [Stall] tool_dispatch_start tool=Read toolUseId=c permissionDecisionMs=4\n")
+        (self.folder / "result.json").write_text(json.dumps(dict(actions=[
+            dict(tool_use_id=key, tool=tool) for key, tool in zip("abc", ("Bash", "Bash", "Read"))])))
+        rec = collect_agent(self.folder)
+        self.assertEqual(rec["auto_requests"]["r"]["model"], "m")
+        self.assertEqual(rec["auto_reviews"][0]["tool_use_id"], "a")
+        self.assertEqual(rec["metrics"]["classifier_union_ms"], 7)
+        self.assertEqual(rec["metrics"]["gate_wait_seconds"], 0.016)
+        self.assertEqual(rec["metrics"]["all_permissions"]["union_ms"], 20)
+
+    def test_missing_dispatch_or_reply_cannot_supply_a_duration(self):
+        line = "2026-01-01T00:00:00.001Z [INFO] [Stall] classifier_request_started reqId=r tool=Bash model=m stage=s1"
+        stats = auto_metrics([line], [dict(tool="Bash", tool_use_id="a")])
+        self.assertIsNone(stats["gate_wait_seconds"])
+        self.assertIsNone(stats["classifier_union_ms"])
+        self.assertEqual(stats["bash_permissions"]["missing"], ["a"])
 
     def test_no_approval_needed(self):
         record = self.record(dict(plugin_loaded=False, judge_calls=0, judge_errors=0))
