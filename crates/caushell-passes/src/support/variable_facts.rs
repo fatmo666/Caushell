@@ -234,6 +234,7 @@ pub(super) fn declaration_has_shadow(
 pub(super) fn invalidate_evaluation(
     site: &caushell_parse::ShellEvaluationSite,
     bindings: &mut SessionBindings,
+    loop_locals: &[&str],
 ) {
     use caushell_parse::{ArithmeticReference as R, ShellEvaluationKind as K};
     if let K::ArrayElementAssignment { name, .. } = &site.kind {
@@ -255,14 +256,14 @@ pub(super) fn invalidate_evaluation(
     ) {
         return;
     }
-    fn writes(refs: &[R], bindings: &mut SessionBindings) {
+    fn writes(refs: &[R], bindings: &mut SessionBindings, loop_locals: &[&str]) {
         for reference in refs {
             match reference {
                 R::Assignment { name, value, .. } => {
                     bindings.forget_variable_facts(name);
-                    writes(value, bindings);
+                    writes(value, bindings, loop_locals);
                 }
-                R::Optional(items) => writes(items, bindings),
+                R::Optional(items) => writes(items, bindings, loop_locals),
                 R::ExpandedWord {
                     text,
                     quoted,
@@ -279,8 +280,9 @@ pub(super) fn invalidate_evaluation(
                     bindings.forget_all_variable_facts()
                 }
                 R::Variable(name)
-                    if bindings.variable_facts(name).scalar_shape
-                        != Some(StdoutScalarShape::ArithmeticText)
+                    if !loop_locals.contains(&name.as_str())
+                        && bindings.variable_facts(name).scalar_shape
+                            != Some(StdoutScalarShape::ArithmeticText)
                         && !bindings.get(name).is_some_and(|b| match b.value {
                             caushell_profile::SessionValue::ExactScalar(v)
                             | caushell_profile::SessionValue::RuntimeProduced {
@@ -297,7 +299,7 @@ pub(super) fn invalidate_evaluation(
         }
     }
     match caushell_parse::parse_arithmetic_references(&site.input.text) {
-        Some(refs) => writes(&refs, bindings),
+        Some(refs) => writes(&refs, bindings, loop_locals),
         None => bindings.forget_all_variable_facts(),
     }
 }

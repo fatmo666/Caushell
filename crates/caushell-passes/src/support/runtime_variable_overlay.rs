@@ -13,7 +13,7 @@ use caushell_types::{
 };
 
 use super::variable_overlay::{
-    apply_variable_overlay, apply_visible_variable_bindings_before_span,
+    OverlayContext, apply_variable_overlay, apply_visible_variable_bindings_before_span,
 };
 use super::{apply_alias_command, expand_alias_chain, request_variable_bindings};
 
@@ -170,16 +170,8 @@ pub(crate) fn runtime_variable_overlay(
     span_start_byte: usize,
     observed_at: CommandSequenceNo,
 ) -> RuntimeVariableOverlay {
-    runtime_variable_overlay_impl(
-        registry,
-        request,
-        bindings,
-        parsed,
-        span_start_byte,
-        observed_at,
-        None,
-        None,
-    )
+    runtime_context(registry, request, &bindings, None, None)
+        .replay(bindings, parsed, span_start_byte, observed_at)
 }
 
 pub(crate) fn runtime_variable_overlay_with_history(
@@ -191,16 +183,8 @@ pub(crate) fn runtime_variable_overlay_with_history(
     limits: caushell_types::AnalysisBudgetPolicy,
     session: caushell_query::QuerySession<'_>,
 ) -> RuntimeVariableOverlay {
-    runtime_variable_overlay_impl(
-        registry,
-        request,
-        bindings,
-        parsed,
-        usize::MAX,
-        observed_at,
-        Some(limits),
-        Some(session),
-    )
+    runtime_context(registry, request, &bindings, Some(limits), Some(session))
+        .replay(bindings, parsed, usize::MAX, observed_at)
 }
 
 pub(crate) fn runtime_source_bindings_before_span(
@@ -210,30 +194,39 @@ pub(crate) fn runtime_source_bindings_before_span(
     parsed: &ParsedCommandArtifact,
     end: usize,
 ) -> SessionBindings {
-    runtime_variable_overlay_impl(
-        registry,
-        request,
-        request_variable_bindings(session.summary(), request),
-        parsed,
-        end,
-        request.sequence_no,
-        None,
-        Some(session),
-    )
-    .bindings
+    let bindings = request_variable_bindings(session.summary(), request);
+    runtime_context(registry, request, &bindings, None, Some(session))
+        .replay(bindings, parsed, end, request.sequence_no)
+        .bindings
 }
 
-fn runtime_variable_overlay_impl(
+pub(super) fn bindings_for_numeric_proof(
     registry: &ProfileRegistry,
     request: &CheckRequest,
     bindings: SessionBindings,
     parsed: &ParsedCommandArtifact,
-    span_start_byte: usize,
-    observed_at: CommandSequenceNo,
+    before: usize,
+) -> SessionBindings {
+    // The proof must not assume the loop counter it is proving.
+    runtime_context(registry, request, &bindings, None, None)
+        .replay_events(
+            bindings,
+            parsed,
+            before,
+            request.sequence_no,
+            &BTreeMap::new(),
+        )
+        .bindings
+}
+
+fn runtime_context<'a>(
+    registry: &'a ProfileRegistry,
+    request: &'a CheckRequest,
+    bindings: &SessionBindings,
     capture_limits: Option<caushell_types::AnalysisBudgetPolicy>,
-    session: Option<caushell_query::QuerySession<'_>>,
-) -> RuntimeVariableOverlay {
-    let mut context = RuntimeVariableContext {
+    session: Option<caushell_query::QuerySession<'a>>,
+) -> RuntimeVariableContext<'a> {
+    RuntimeVariableContext {
         registry,
         request,
         depth: 0,
@@ -250,8 +243,7 @@ fn runtime_variable_overlay_impl(
         source_scopes: Vec::new(),
         sourced: false,
         work: std::rc::Rc::new(std::cell::Cell::new(1024usize)),
-    };
-    context.replay(bindings, parsed, span_start_byte, observed_at)
+    }
 }
 
 pub(super) struct RuntimeVariableContext<'a> {
@@ -484,6 +476,24 @@ impl RuntimeVariableContext<'_> {
         end: usize,
         observed_at: CommandSequenceNo,
     ) -> RuntimeVariableOverlay {
+        let locals = super::shell_evaluation::numeric_loop_locals(
+            self.registry,
+            self.request,
+            parsed,
+            &bindings,
+            end,
+        );
+        self.replay_events(bindings, parsed, end, observed_at, &locals)
+    }
+
+    fn replay_events(
+        &mut self,
+        bindings: SessionBindings,
+        parsed: &ParsedCommandArtifact,
+        end: usize,
+        observed_at: CommandSequenceNo,
+        loop_locals: &BTreeMap<usize, Vec<&str>>,
+    ) -> RuntimeVariableOverlay {
         let mut bindings = bindings;
         if self.sourced {
             let cost = parsed
@@ -532,6 +542,11 @@ impl RuntimeVariableContext<'_> {
                             || parsed.function_definitions.iter().any(|f| f.name == name)
                     })
             });
+        let context = OverlayContext {
+            registry: self.registry,
+            request: self.request,
+            loop_locals,
+        };
         if !candidate {
             // Static state effects still need the same ordered result for
             // persistence and for propagation through a called function.
@@ -540,7 +555,7 @@ impl RuntimeVariableContext<'_> {
                 parsed,
                 end,
                 observed_at,
-                Some((self.registry, self.request)),
+                Some(context),
                 None,
                 self.capture_limits.clone(),
             );
@@ -551,7 +566,7 @@ impl RuntimeVariableContext<'_> {
             parsed,
             end,
             observed_at,
-            Some((self.registry, self.request)),
+            Some(context),
             Some(self),
             capture_limits,
         );

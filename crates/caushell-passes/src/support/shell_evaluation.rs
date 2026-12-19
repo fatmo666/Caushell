@@ -8,6 +8,26 @@ use caushell_profile::{
     SessionBindings, SessionValue, VariablePresence, materialize_shell_assignment_value,
 };
 
+pub(super) fn numeric_loop_locals<'a>(
+    registry: &caushell_profile::ProfileRegistry,
+    request: &caushell_types::CheckRequest,
+    parsed: &'a ParsedCommandArtifact,
+    base: &SessionBindings,
+    end: usize,
+) -> std::collections::BTreeMap<usize, Vec<&'a str>> {
+    let mut locals = std::collections::BTreeMap::new();
+    for site in &parsed.shell_evaluations {
+        if site.input.span.end_byte <= end
+            && let Some(scope) = &site.numeric_scope_span
+        {
+            locals.entry(scope.start_byte).or_insert_with(|| {
+                numeric::NumericFacts::new(registry, request, parsed, base).loop_locals(site)
+            });
+        }
+    }
+    locals
+}
+
 #[derive(Default)]
 pub(crate) struct Evaluation {
     pub programs: Vec<String>,
@@ -42,13 +62,11 @@ pub(crate) fn evaluate(
         };
     }
     let facts = numeric::NumericFacts::new(registry, request, parsed, base_bindings);
-    let mut checked_site = site.clone();
-    checked_site
-        .numeric_locals
-        .retain(|name| facts.loop_local(name, site));
+    let loop_locals = facts.loop_locals(site);
     let mut evaluator = Evaluator {
         parsed,
-        site: &checked_site,
+        site,
+        loop_locals,
         bindings,
         facts: &facts,
         result: Evaluation::default(),
@@ -154,6 +172,7 @@ pub(crate) fn evaluate(
 struct Evaluator<'a> {
     parsed: &'a ParsedCommandArtifact,
     site: &'a ShellEvaluationSite,
+    loop_locals: Vec<&'a str>,
     bindings: &'a SessionBindings,
     facts: &'a numeric::NumericFacts<'a>,
     result: Evaluation,
@@ -288,7 +307,7 @@ impl Evaluator<'_> {
     }
 
     fn variable(&mut self, name: &str, depth: usize) {
-        if self.numeric.contains(name) || self.site.numeric_locals.iter().any(|n| n == name) {
+        if self.numeric.contains(name) || self.loop_locals.contains(&name) {
             return;
         }
         let frame_facts = self.bindings.variable_facts(name);

@@ -297,6 +297,30 @@ fn branch_output_does_not_precede_its_own_config_read() {
 }
 
 #[test]
+fn arithmetic_counters_preserve_unrelated_environment_values() {
+    for header in ["idx=0;idx<3;idx++", "page=5;page>0;page-=1"] {
+        let command = format!(
+            "export HOME=/workspace/home; for (({header})); do curl -o report https://example.test/; done"
+        );
+        let response = check(&command, Filesystem::default(), true);
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            response.reasons
+        );
+        assert_opaque_config(
+            &check(
+                &command,
+                Filesystem::default().with_entry("/workspace/home/.curlrc", FilesystemEntry::File),
+                true,
+            ),
+            Some("/workspace/home/.curlrc"),
+        );
+    }
+}
+
+#[test]
 fn redirects_and_previous_iterations_can_change_the_config() {
     for command in [
         "if true; then curl https://example.test/ > settings/.curlrc; fi",
@@ -309,6 +333,7 @@ fn redirects_and_previous_iterations_can_change_the_config() {
         "(curl https://example.test/ && printf next > settings/.curlrc) | cat; curl https://example.test/",
         "for page in 10 20; do curl https://example.test/ && printf next > settings/.curlrc; done",
         "for page in 10 20; do curl -o settings/.curlrc https://example.test/$page; done",
+        "for ((step=1;step<=3;step++)); do curl -o settings/.curlrc https://example.test/; done",
     ] {
         let response = check(
             &format!("export CURL_HOME=/workspace/settings; {command}"),

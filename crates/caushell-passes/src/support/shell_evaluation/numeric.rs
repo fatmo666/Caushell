@@ -58,13 +58,12 @@ impl<'a> NumericFacts<'a> {
         if let Some(bindings) = self.bindings.borrow().get(&before) {
             return bindings.clone();
         }
-        let bindings = super::super::apply_runtime_variable_bindings_before_span(
+        let bindings = super::super::runtime_variable_overlay::bindings_for_numeric_proof(
             self.registry,
             self.request,
             self.base.clone(),
             self.parsed,
             before,
-            self.request.sequence_no,
         );
         if self.bindings.borrow().len() < 64 {
             self.bindings.borrow_mut().insert(before, bindings.clone());
@@ -368,7 +367,15 @@ impl<'a> NumericFacts<'a> {
             .is_some_and(|values| values.iter().all(|v| arithmetic_text(v)))
     }
 
-    pub fn loop_local(&self, name: &str, site: &ShellEvaluationSite) -> bool {
+    pub fn loop_locals<'s>(&self, site: &'s ShellEvaluationSite) -> Vec<&'s str> {
+        site.numeric_locals
+            .iter()
+            .map(String::as_str)
+            .filter(|name| self.loop_local(name, site))
+            .collect()
+    }
+
+    fn loop_local(&self, name: &str, site: &ShellEvaluationSite) -> bool {
         let Some(span) = &site.numeric_scope_span else {
             return false;
         };

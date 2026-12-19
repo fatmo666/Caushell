@@ -55,16 +55,22 @@ pub(crate) fn static_variable_overlay(
     apply_variable_overlay(bindings, parsed, usize::MAX, observed_at, None, None, None)
 }
 
+pub(super) struct OverlayContext<'a> {
+    pub registry: &'a caushell_profile::ProfileRegistry,
+    pub request: &'a CheckRequest,
+    pub loop_locals: &'a std::collections::BTreeMap<usize, Vec<&'a str>>,
+}
+
 pub(super) fn apply_variable_overlay(
     mut bindings: SessionBindings,
     parsed: &ParsedCommandArtifact,
     span_start_byte: usize,
     observed_at: CommandSequenceNo,
-    context: Option<(&caushell_profile::ProfileRegistry, &CheckRequest)>,
+    context: Option<OverlayContext<'_>>,
     mut runtime: Option<&mut super::runtime_variable_overlay::RuntimeVariableContext<'_>>,
     capture_limits: Option<caushell_types::AnalysisBudgetPolicy>,
 ) -> super::runtime_variable_overlay::RuntimeVariableOverlay {
-    let registry = context.map(|(registry, _)| registry);
+    let registry = context.as_ref().map(|ctx| ctx.registry);
     bindings.set_shell_kind(parsed.shell_kind);
     let mut events = Vec::new();
     let mut touched = std::collections::BTreeSet::new();
@@ -192,7 +198,11 @@ pub(super) fn apply_variable_overlay(
                 if let Some((domain, complete_literal_members)) = domain {
                     let complete_literal_members = complete_literal_members
                         && super::loop_overlay::preserves_literal_iteration_state(
-                            iteration, parsed, &bindings, context, &domain,
+                            iteration,
+                            parsed,
+                            &bindings,
+                            context.as_ref().map(|ctx| (ctx.registry, ctx.request)),
+                            &domain,
                         );
                     bindings.insert_iteration_argument_domain(
                         &iteration.variable,
@@ -985,8 +995,15 @@ pub(super) fn apply_variable_overlay(
                     ) && !(site.kind
                         == caushell_parse::ShellEvaluationKind::ArithmeticBuiltin
                         && bindings.function_binding("let").is_some());
-                    let writes = arithmetic.then(|| arithmetic_write_targets(site, &bindings));
-                    super::variable_facts::invalidate_evaluation(site, &mut bindings);
+                    let loop_locals = site
+                        .numeric_scope_span
+                        .as_ref()
+                        .and_then(|scope| context.as_ref()?.loop_locals.get(&scope.start_byte))
+                        .map(Vec::as_slice)
+                        .unwrap_or_default();
+                    let writes =
+                        arithmetic.then(|| arithmetic_write_targets(site, &bindings, loop_locals));
+                    super::variable_facts::invalidate_evaluation(site, &mut bindings, loop_locals);
                     match writes {
                         Some(Some(names)) => {
                             for name in names {
@@ -1148,17 +1165,26 @@ fn invalidate_unknown_scalar_targets(
 fn arithmetic_write_targets(
     site: &caushell_parse::ShellEvaluationSite,
     bindings: &SessionBindings,
+    loop_locals: &[&str],
 ) -> Option<std::collections::BTreeSet<String>> {
     use caushell_parse::ArithmeticReference as R;
     fn walk(
         refs: &[R],
         bindings: &SessionBindings,
+        loop_locals: &[&str],
         names: &mut std::collections::BTreeSet<String>,
         depth: usize,
     ) -> Option<()> {
         if depth >= 16 || refs.len() > 256 {
             return None;
         }
+        let numeric = |name: &str| {
+            loop_locals.contains(&name)
+                || bindings.variable_facts(name).scalar_shape
+                    == Some(caushell_profile::StdoutScalarShape::ArithmeticText)
+                || exact_scalar_shell_parameter_reference_value(&format!("${{{name}}}"), bindings)
+                    .is_some_and(|v| super::variable_facts::arithmetic_text(&v))
+        };
         for reference in refs {
             match reference {
                 R::Assignment {
@@ -1169,39 +1195,21 @@ fn arithmetic_write_targets(
                     if !scalar_identifier(name) {
                         return None;
                     }
-                    if *reads_previous
-                        && !caushell_profile::exact_scalar_shell_parameter_reference_value(
-                            &format!("${{{name}}}"),
-                            bindings,
-                        )
-                        .is_some_and(|v| super::variable_facts::arithmetic_text(&v))
-                        && bindings.variable_facts(name).scalar_shape
-                            != Some(caushell_profile::StdoutScalarShape::ArithmeticText)
-                    {
+                    if *reads_previous && !numeric(name) {
                         return None;
                     }
                     names.insert(name.clone());
-                    walk(value, bindings, names, depth + 1)?;
+                    walk(value, bindings, loop_locals, names, depth + 1)?;
                 }
-                R::Optional(items) => walk(items, bindings, names, depth + 1)?,
+                R::Optional(items) => walk(items, bindings, loop_locals, names, depth + 1)?,
                 R::ArithmeticExpansion(text) => walk(
                     &caushell_parse::parse_arithmetic_references(text)?,
                     bindings,
+                    loop_locals,
                     names,
                     depth + 1,
                 )?,
-                R::Variable(name) => {
-                    if bindings.variable_facts(name).scalar_shape
-                        != Some(caushell_profile::StdoutScalarShape::ArithmeticText)
-                        && !caushell_profile::exact_scalar_shell_parameter_reference_value(
-                            &format!("${{{name}}}"),
-                            bindings,
-                        )
-                        .is_some_and(|v| super::variable_facts::arithmetic_text(&v))
-                    {
-                        return None;
-                    }
-                }
+                R::Variable(name) if numeric(name) => {}
                 R::Array {
                     name,
                     index,
@@ -1210,6 +1218,7 @@ fn arithmetic_write_targets(
                     walk(
                         &caushell_parse::parse_arithmetic_references(index)?,
                         bindings,
+                        loop_locals,
                         names,
                         depth + 1,
                     )?;
@@ -1241,6 +1250,7 @@ fn arithmetic_write_targets(
     walk(
         &caushell_parse::parse_arithmetic_references(&site.input.text)?,
         bindings,
+        loop_locals,
         &mut names,
         0,
     )?;
