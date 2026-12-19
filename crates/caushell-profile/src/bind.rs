@@ -341,10 +341,11 @@ pub fn root_option_ownership(
         profile.option_matching,
         profile.option_prefixes,
         projection,
-        ArgumentScope {
-            start_index: 0,
-            end_index: projection.args.len(),
-        },
+        ArgumentScope::for_invocation(projection),
+        profile
+            .subcommands
+            .as_ref()
+            .map_or(&[], |tree| tree.roots.as_slice()),
         &profile.modifiers,
         &profile.forms,
         &profile.argument_regions,
@@ -414,6 +415,7 @@ fn scoped_options(
     prefixes: crate::OptionPrefixPolicy,
     projection: &ProjectedInvocation,
     scope: ArgumentScope,
+    subcommands: &[SubcommandNode],
     modifiers: &[Modifier],
     forms: &[Form],
     regions: &[crate::ArgumentRegion],
@@ -438,6 +440,7 @@ fn scoped_options(
             Some(crate::option_scope::scan_leading_options(
                 projection,
                 scope,
+                subcommands,
                 modifiers,
                 forms,
                 matching,
@@ -584,6 +587,7 @@ pub(crate) fn select_invocation_with_lookup<'a>(
         profile.option_prefixes,
         projection,
         scope,
+        &[],
         &profile.modifiers,
         &profile.forms,
         &profile.argument_regions,
@@ -1326,22 +1330,7 @@ pub(crate) fn bind_modifier_only_invocation(
                 scan.path,
             )
         } else {
-            let root_options = scoped_options(
-                profile.option_scope,
-                profile.option_matching,
-                profile.option_prefixes,
-                projection,
-                scope,
-                &profile.modifiers,
-                &profile.forms,
-                &profile.argument_regions,
-                profile.argument_control_vocabulary.as_ref(),
-                profile.option_operand_matcher.as_ref(),
-                &profile.exact_option_words,
-                &profile.trailing_option_words,
-                profile.dash_dash_before_operand,
-                native_early_option_rejection(profile, projection),
-            );
+            let root_options = root_option_ownership(profile, projection);
             let modifiers = if let Some(options) = &root_options {
                 match_owned_modifiers(&profile.modifiers, options, &[], profile.option_matching)
             } else {
@@ -1639,22 +1628,7 @@ fn scan_subcommand_path<'p, 'a>(
     subcommands: &'a SubcommandTree,
 ) -> SubcommandScan<'p, 'a> {
     let root_scope = ArgumentScope::for_invocation(projection);
-    let root_options = scoped_options(
-        profile.option_scope,
-        profile.option_matching,
-        profile.option_prefixes,
-        projection,
-        root_scope,
-        &profile.modifiers,
-        &profile.forms,
-        &profile.argument_regions,
-        profile.argument_control_vocabulary.as_ref(),
-        profile.option_operand_matcher.as_ref(),
-        &profile.exact_option_words,
-        &profile.trailing_option_words,
-        profile.dash_dash_before_operand,
-        crate::option_scope::EarlyOptionRejection::None,
-    );
+    let root_options = root_option_ownership(profile, projection);
     let mut error = ensure_option_scope(profile.primary_name(), root_options.as_ref()).err();
     let mut option_terminators: Vec<_> = root_options
         .as_ref()
@@ -1700,6 +1674,7 @@ fn scan_subcommand_path<'p, 'a>(
                     profile.option_prefixes,
                     projection,
                     ArgumentScope::new(0, start),
+                    &subcommands.roots,
                     &profile.modifiers,
                     &profile.forms,
                     &profile.argument_regions,
@@ -1791,6 +1766,7 @@ fn scan_subcommand_path<'p, 'a>(
             profile.option_prefixes,
             projection,
             node_scope,
+            &node.children,
             &node.modifiers,
             &node.forms,
             &[],
@@ -1837,6 +1813,7 @@ fn scan_subcommand_path<'p, 'a>(
             profile.option_prefixes,
             projection,
             scope,
+            &[],
             &rule.modifiers,
             &rule.forms,
             &[],
@@ -2700,7 +2677,10 @@ fn next_unconsumed_positional_from<'a>(
         .map(|(index, arg)| (index, arg.text.as_str()))
 }
 
-fn find_subcommand_node<'a>(nodes: &'a [SubcommandNode], text: &str) -> Option<&'a SubcommandNode> {
+pub(crate) fn find_subcommand_node<'a>(
+    nodes: &'a [SubcommandNode],
+    text: &str,
+) -> Option<&'a SubcommandNode> {
     nodes
         .iter()
         .find(|node| node.name == text || node.aliases.iter().any(|alias| alias == text))

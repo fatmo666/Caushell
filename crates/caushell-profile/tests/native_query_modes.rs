@@ -18,6 +18,77 @@ fn resolved(registry: &ProfileRegistry, source: &str) -> BoundInvocation {
 }
 
 #[test]
+fn github_repository_options_still_bind_outside_api() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for command in [
+        "gh repo view -R org/repo",
+        "gh pr list --repo org/repo",
+        "gh pr list -s open -R org/repo",
+        "gh repo view api -R org/repo",
+    ] {
+        let bound = resolved(&registry, command);
+        assert!(bound.bound_parameters.iter().any(|p| p.name.as_str() == "repository"
+            && p.values.iter().any(|v| matches!(v, BoundValue::Argument { text, .. } if text == "org/repo"))),
+            "{command}");
+    }
+}
+
+#[test]
+fn github_api_owns_option_values_that_look_like_parent_flags() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for (command, expected) in [
+        ("gh api user --template '-R'", "-R"),
+        ("gh api user --template '--repo'", "--repo"),
+        ("gh api -t '--repo' user", "--repo"),
+        ("gh api user --template=-R", "-R"),
+        ("gh api user --template '--method'", "--method"),
+        ("gh api user --template '-F'", "-F"),
+        ("gh api user --template '--repo=org/name'", "--repo=org/name"),
+    ] {
+        let bound = resolved(&registry, command);
+        assert_eq!(bound.form_id.as_str(), "api_query", "{command}");
+        assert!(!bound.operation_semantics_unresolved, "{command}");
+        assert!(!bound.bound_parameters.iter().any(|p| p.name.as_str() == "repository"));
+        assert!(bound.bound_parameters.iter().any(|p| p.name.as_str() == "option_values"
+            && p.values.iter().any(|v| matches!(v, BoundValue::Argument { text, .. } if text == expected))),
+            "{command}");
+    }
+}
+
+#[test]
+fn github_api_binds_method_and_payload_separately_from_display_options() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for command in [
+        "gh api user",
+        "gh api user --allow-escape-sequences",
+        "gh api --allow-escape-sequences user --jq .login",
+        "gh api repos/org/name --jq '.name'",
+        "gh api -q '.login' user --paginate",
+        "gh api --method=GET user -f page=2",
+        "gh api -XGET user --jq=-F",
+    ] {
+        let bound = resolved(&registry, command);
+        assert_eq!(bound.form_id.as_str(), "api_query", "{command}");
+        assert!(!bound.operation_semantics_unresolved, "{command}");
+        assert!(bound.effects.iter().any(|e| e.kind == EffectKind::NetworkEndpoint));
+        assert!(!bound.effects.iter().any(|e| e.kind == EffectKind::WritePath));
+    }
+    for command in [
+        "gh api user -X PATCH",
+        "gh api -f key=value user",
+        "gh api user --field answer=1",
+        "gh api user --input request.json",
+        "gh api user --method GET -X POST",
+        "gh api user --template '-R' --method POST",
+        "gh repo view",
+    ] {
+        let bound = resolved(&registry, command);
+        assert_ne!(bound.form_id.as_str(), "api_query", "{command}");
+        assert!(bound.effects.iter().any(|e| e.kind == EffectKind::WritePath));
+    }
+}
+
+#[test]
 fn go_nm_reads_object_paths_after_its_own_options() {
     let registry = ProfileRegistry::built_in().unwrap();
     for command in [

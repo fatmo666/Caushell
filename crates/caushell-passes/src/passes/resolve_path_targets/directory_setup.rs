@@ -91,41 +91,39 @@ pub(super) fn foreground_command<'a>(
 
 pub(super) fn foreground_completes_before<'a>(
     parsed: Option<&ParsedCommandArtifact>,
-    earlier: &ExecutionUnitResolveRecord,
-    mut later: &'a ExecutionUnitResolveRecord,
+    earlier: &'a ExecutionUnitResolveRecord,
+    later: &'a ExecutionUnitResolveRecord,
     records: &BTreeMap<&str, &'a ExecutionUnitResolveRecord>,
 ) -> bool {
     let Some(parsed) = parsed.filter(|parsed| parsed.status == caushell_parse::ParseStatus::Complete)
     else {
         return false;
     };
-    let Some(first) = parsed.commands.get(earlier.command_ref.command_index).filter(|cmd| {
-        earlier.origin_kind == ExecutionUnitOriginKind::TopLevel
-            && cmd.span == earlier.command_ref.span
-            && cmd.control_flow_span.is_none()
-    }) else {
+    let owner = |mut record: &'a ExecutionUnitResolveRecord, dispatched_only: bool| {
+        while record.origin_kind != ExecutionUnitOriginKind::TopLevel {
+            if dispatched_only && record.origin_kind != ExecutionUnitOriginKind::Dispatch {
+                return None;
+            }
+            let parent = *records.get(record.parent_execution_node_id.0.as_str())?;
+            if parent.depth >= record.depth {
+                return None;
+            }
+            record = parent;
+        }
+        parsed.commands.get(record.command_ref.command_index)
+            .filter(|cmd| cmd.span == record.command_ref.span)
+    };
+    let (Some(first), Some(next)) = (owner(earlier, true), owner(later, false)) else {
         return false;
     };
-    while later.origin_kind != ExecutionUnitOriginKind::TopLevel {
-        let Some(parent) = records.get(later.parent_execution_node_id.0.as_str()) else {
-            return false;
-        };
-        if parent.depth >= later.depth {
-            return false;
-        }
-        later = parent;
-    }
-    parsed
-        .commands
-        .get(later.command_ref.command_index)
-        .is_some_and(|command| {
-            command.span == later.command_ref.span
-                && (parsed.success_required_before(first, command)
-                    || (first.shell_scope_span.is_none()
-                        && !first.in_pipeline
-                        && first.terminator != Some(StatementTerminator::Background)
-                        && first.top_level_span.end_byte <= command.top_level_span.start_byte))
-        })
+    // A foreground pipeline completes as a unit.
+    first.control_flow_span.is_none()
+        && (parsed.success_required_before(first, next)
+            || (first.terminator != Some(StatementTerminator::Background)
+                && (first.shell_scope_span.is_none()
+                    || (first.foreground_pipeline && first.pipeline_span.as_ref()
+                        .is_some_and(|pipeline| contains(&first.top_level_span, pipeline))))
+                && first.top_level_span.end_byte <= next.top_level_span.start_byte))
 }
 
 fn command_in_frame<'a>(

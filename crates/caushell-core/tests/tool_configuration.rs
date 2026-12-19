@@ -737,6 +737,24 @@ fn phpunit_binds_composer_entry_and_test_options() {
 }
 
 #[test]
+fn phpunit_result_cache_is_a_shared_regular_file() {
+    let command = "phpunit a.php | tail; phpunit b.php | tail";
+    let files = Files::default()
+        .file("/workspace/phpunit.xml", r#"<phpunit cacheResultFile="results.cache"/>"#)
+        .file("/workspace/a.php", "")
+        .file("/workspace/b.php", "");
+    let response = check(command, files);
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    for xml in [
+        r#"<phpunit cacheResultFile="/outside/results.cache"/>"#,
+        r#"<phpunit cacheDirectory="/outside/cache" cacheResultFile="results.cache"/>"#,
+    ] {
+        let response = check(command, Files::default().file("/workspace/phpunit.xml", xml));
+        assert_eq!(response.decision, Decision::NeedApproval, "{:?}", response.reasons);
+    }
+}
+
+#[test]
 fn phpunit_uses_selected_xml_and_cli_overrides_for_output_paths() {
     for (command, expected) in [
         ("phpunit", Decision::NeedApproval),

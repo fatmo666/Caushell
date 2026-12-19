@@ -74,6 +74,7 @@ pub(crate) fn expand_alias_chain(
     let expansion = expand_alias_scope(command, shell_kind, aliases, max_hops);
     let mut expanded = expansion.command;
     expanded.in_pipeline = command.in_pipeline;
+    expanded.foreground_pipeline = command.foreground_pipeline;
     expanded.pipeline_position = command.pipeline_position;
     expanded.pipeline_span = command.pipeline_span.clone();
     expanded.terminator = command.terminator;

@@ -5,6 +5,7 @@ use caushell_profile::{
     ResolvedInvocationArtifact, ScopedOptions, SemanticValueResolution, ValueProjection,
     project_value, root_option_ownership,
 };
+use caushell_types::PathNamespaceEffect;
 use roxmltree::{Document, Node};
 
 use super::{ConfigurationFiles, append_write_path};
@@ -100,13 +101,16 @@ fn apply_xml(
         })
         .unwrap_or_else(|| !matches!(root.attribute("cacheResult"), Some("false" | "0")));
     if !cli_cache {
-        let cache = root.attribute("cacheDirectory").or_else(|| {
-            result_cache
-                .then(|| root.attribute("cacheResultFile"))
-                .flatten()
-        });
+        let (cache, effect) = match root.attribute("cacheDirectory") {
+            Some(dir) => (Some(dir), None),
+            None if result_cache => (
+                root.attribute("cacheResultFile"),
+                Some(PathNamespaceEffect::RegularFileWrite),
+            ),
+            None => (None, None),
+        };
         if let Some(path) = cache.and_then(|path| relative_to(base, path)) {
-            append_write_path(bound, Some(path), None);
+            append_write_path(bound, Some(path), effect);
         }
     }
     if !has_option(options, "--coverage-cache")

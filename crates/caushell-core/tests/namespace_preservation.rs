@@ -196,6 +196,28 @@ fn bash_pid_redirect_keeps_the_directory_proof_and_namespace_checks() {
 }
 
 #[test]
+fn foreground_pipeline_completes_before_the_next_statement() {
+    let fixture = || Namespace::ordinary().set("/workspace/source.go", FilesystemEntry::File);
+    for command in [
+        "chmod u+w source.go | head; gofmt -w source.go",
+        "env chmod u+w source.go | head; env gofmt -w source.go | tail",
+        "chmod u+w source.go | head && gofmt -w source.go",
+        "{ chmod u+w source.go | head; }; gofmt -w source.go",
+    ] {
+        allowed(command, fixture());
+    }
+    for command in [
+        "chmod u+w source.go | gofmt -w source.go",
+        "env chmod u+w source.go | head & gofmt -w source.go",
+        "{ chmod u+w source.go | head; } & gofmt -w source.go",
+        "chmod u+w source.go | head; gofmt -w /outside/source.go",
+    ] {
+        let result = check(command, fixture());
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn a_later_formatter_does_not_invalidate_an_earlier_file_redirection() {
     for entry in [FilesystemEntry::File, FilesystemEntry::Missing] {
         for command in [

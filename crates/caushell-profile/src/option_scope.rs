@@ -519,6 +519,7 @@ pub(crate) enum EarlyOptionRejection {
 pub(crate) fn scan_leading_options(
     projection: &ProjectedInvocation,
     scope: ArgumentScope,
+    subcommands: &[crate::SubcommandNode],
     modifiers: &[Modifier],
     forms: &[Form],
     matching: OptionMatchingPolicy,
@@ -692,6 +693,13 @@ pub(crate) fn scan_leading_options(
                 continue;
             }
             if let Some(positionals) = &mut result.positionals {
+                // A declared subcommand owns the rest of the forwarded arguments.
+                if forwards_unknown_flags
+                    && positionals.is_empty()
+                    && crate::bind::find_subcommand_node(subcommands, token).is_some()
+                {
+                    break;
+                }
                 if positional_prefix.is_some_and(|limit| positionals.len() >= limit) {
                     break;
                 }

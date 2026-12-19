@@ -9,6 +9,7 @@ trust:
   tier: tier_a
   source: built_in
 
+option_scope: permuted_options_with_forwarding
 
 forms:
   - id: github_control
@@ -22,11 +23,13 @@ forms:
         binding:
           kind: remaining_args
         cardinality: optional_many
-    effects:
-      - kind: network_endpoint
+    effects: &control_effects
+      - &network
+        kind: network_endpoint
         target:
           kind: none
-      - kind: load_config
+      - &repository_config
+        kind: load_config
         target:
           kind: tool_convention_path
           path: .git/config
@@ -62,7 +65,48 @@ modifiers:
           kind: slot
           name: repository
 
-subcommands: null
+subcommands:
+  roots:
+    - name: api
+      option_scope: permuted_options
+      forms:
+        - id: api_query
+          selector: &query
+            kind: any
+            items:
+              - {kind: has_modifier_parameter_matching, modifier: method, parameter: method, matcher: {kind: literal, value: GET}, last: true}
+              - kind: not
+                item:
+                  kind: any
+                  items:
+                    - {kind: has_modifier, modifier: method}
+                    - {kind: has_modifier, modifier: fields}
+                    - {kind: has_modifier, modifier: input}
+          parameters: &endpoint
+            - {name: endpoint, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+          effects: [*network, *repository_config]
+        - id: api_request
+          selector: {kind: not, item: *query}
+          parameters: *endpoint
+          effects: *control_effects
+      modifiers:
+        - id: method
+          matcher: {kind: any_flag, flags: [-X, --method]}
+          parameters:
+            - {name: method, semantic: &plain {kind: plain_value}, binding: &value {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+        - id: fields
+          matcher: {kind: any_flag, flags: [-f, --raw-field, -F, --field]}
+          parameters: [{name: fields, semantic: *plain, binding: *value, cardinality: required_many}]
+        - id: input
+          matcher: {kind: any_flag, flags: [--input]}
+          parameters: [{name: input, semantic: {kind: path, role: read, purpose: generic_operand}, binding: *value, cardinality: required_many}]
+          effects: [{kind: read_path, target: {kind: slot, name: input}}]
+        - id: api_options
+          matcher: {kind: any_flag, flags: [-q, --jq, -t, --template, -H, --header, -p, --preview, --hostname, --cache]}
+          parameters: [{name: option_values, semantic: *plain, binding: *value, cardinality: required_many}]
+        - {id: display, matcher: {kind: any_flag, flags: [-i, --include, --paginate, --silent, --slurp, --verbose, --allow-escape-sequences, -h, --help]}}
+      children: []
 extensions:
   caushell.profile/source_research:
+    - https://cli.github.com/manual/gh_api
     - command-frequency/D3-real-incidents/frequency_sorted.csv

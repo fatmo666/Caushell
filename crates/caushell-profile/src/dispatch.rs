@@ -93,6 +93,7 @@ impl DispatchCommandCandidate {
             prefix_assignments: Vec::new(),
             tokens,
             in_pipeline: false,
+            foreground_pipeline: false,
             pipeline_position: None,
             pipeline_span: None,
             terminator: None,

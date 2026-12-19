@@ -61,6 +61,8 @@ pub struct CommandFact {
     pub prefix_assignments: Vec<VariableAssignmentFact>,
     pub tokens: Vec<CommandToken>,
     pub in_pipeline: bool,
+    /// The enclosing pipeline runs in the foreground of the outer shell.
+    pub foreground_pipeline: bool,
     pub pipeline_position: Option<PipelinePosition>,
     pub pipeline_span: Option<SourceSpan>,
     pub terminator: Option<StatementTerminator>,

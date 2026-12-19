@@ -220,6 +220,7 @@ fn try_restore(
             return false;
         };
         command.in_pipeline = topology.in_pipeline;
+        command.foreground_pipeline = topology.foreground_pipeline;
         command.pipeline_position = topology.pipeline_position;
         command.pipeline_span = topology.pipeline_span.clone();
         command.terminator = topology.terminator;

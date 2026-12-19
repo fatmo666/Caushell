@@ -5808,6 +5808,7 @@ fn execution_body_scope(
         prefix_assignments: Vec::new(),
         tokens: Vec::new(),
         in_pipeline: false,
+        foreground_pipeline: false,
         pipeline_position: None,
         pipeline_span: None,
         terminator: None,
