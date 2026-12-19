@@ -166,6 +166,8 @@ forms:
       name: output_path
   extensions: {caushell.form/require_proven_option_ownership: true}
 modifiers:
+- id: optimize
+  matcher: {kind: any_flag, flags: [-O]}
 - id: edition
   matcher: {kind: any_flag, flags: [--edition]}
   parameters:

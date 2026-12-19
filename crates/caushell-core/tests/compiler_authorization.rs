@@ -184,6 +184,8 @@ fn syntax_only_keeps_independent_effects() {
 fn rustc_explicit_output_proves_the_guarded_executable_path() {
     for command in [
         "rustc fixture.rs -o build/tool && ./build/tool",
+        "rustc -O fixture.rs -o build/tool && ./build/tool",
+        "rustc fixture.rs -o build/tool -O && ./build/tool",
         concat!(
             "rustc fixture.rs -o build/tool && g++ -x c++ fixture.rs -o build/cpp",
             " && for n in 1 3; do printf '%s %s\\n' \"$(./build/tool $n)\" \"$(./build/cpp $n)\"; done"
@@ -212,6 +214,9 @@ fn rustc_explicit_output_proves_the_guarded_executable_path() {
 fn rustc_explicit_output_still_requires_known_arguments_and_contained_paths() {
     for command in [
         "rustc fixture.rs -o /outside/tool",
+        "rustc -O fixture.rs -o /outside/tool",
+        "rustc fixture.rs -O -o",
+        "rustc -O fixture.rs -o build/tool > /outside/log",
         "rustc fixture.rs -o build/tool > /outside/log",
         "rustc @options -o build/tool && ./build/tool",
         "rustc fixture.rs -o @options && ./@options",
