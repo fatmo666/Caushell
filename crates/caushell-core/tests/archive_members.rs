@@ -475,12 +475,101 @@ fn unknown_environment_cannot_certify_archive_members() {
 }
 
 #[test]
-fn unsupported_options_filters_and_unresolved_environment_remain_ask() {
+fn ordinary_extraction_checks_destinations_without_claiming_member_paths() {
+    for command in [
+        "cd /tmp && tar -xzf bundle.tgz src/main.rs 'src/other file.rs'",
+        "tar xzf bundle.tgz -C /tmp",
+        "tar --extract --gzip --file=bundle.tgz --directory=cache",
+        "tar -xJf bundle.txz -C cache -C sub",
+        "tar -xf bundle.tar result.txt",
+        "tar -zxf bundle.tar",
+        "tar -xzf bundle.tgz -C /tmp a -C /workspace b",
+        "TAR_OPTIONS='-C /tmp' tar -xzf bundle.tgz",
+    ] {
+        let result = check(command, files());
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+        assert!(!proof(&result).complete);
+        assert!(
+            result.decision_trace.path_targets.iter().any(|fact| {
+                fact.operation == PathTargetOperation::Write
+                    && matches!(
+                        fact.lexical,
+                        PathResolution::DerivedUnresolved {
+                            reason: DerivedPathUnresolvedReason::UnknownArchiveMembers,
+                            ..
+                        }
+                    )
+            }),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_extraction_preserves_other_effects_and_path_boundaries() {
+    for command in [
+        "cd /outside && tar -xzf bundle.tgz",
+        "tar -xzf bundle.tgz -C /outside",
+        "tar -xzf bundle.tgz -C /outside a -C /workspace b",
+        "TAR_OPTIONS='--directory=/outside' tar -xzf bundle.tgz",
+        "tar -xzf bundle.tgz -C \"$unknown\"",
+        "tar -xzf bundle.tgz -C cache/../..",
+        "tar -xzf bundle.tgz ../outside/file",
+        "tar -xzf bundle.tgz --transform=s,a,b,",
+        "tar -xPzf bundle.tgz",
+        "tar -xzf bundle.tgz > /outside/log",
+        "tar -xzf bundle.tgz && rm stale",
+        "tar -xzf bundle.tgz -C linked",
+        "tar -xzf bundle.tgz linked/file",
+        "ln -s /outside redirect && tar -xzf bundle.tgz -C redirect",
+        "unzip bundle.zip linked/file",
+        "unzip bundle.zip -d linked",
+    ] {
+        let mut fixture = files();
+        fixture.entries.insert(
+            "/workspace/linked".into(),
+            FilesystemEntry::Symlink {
+                target: "/outside".into(),
+            },
+        );
+        let result = check(command, fixture);
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+}
+
+#[test]
+fn extraction_keeps_known_links_and_configured_write_scope() {
+    let fixture = Files {
+        bytes: archive(&[("tree/link", b'2', "/outside/file")]),
+        ..Default::default()
+    };
+    let result = check("tar -xf bundle.tar tree", fixture);
+    assert_eq!(result.decision, Decision::NeedApproval);
+    assert!(!proof(&result).complete);
+
+    let mut policy = PolicyConfig::default();
+    policy.mutation_path_exemptions.clear();
+    let result = ShellQueryCore::with_policy(policy)
+        .with_filesystem_view(Arc::new(files()))
+        .check(request("tar -xzf bundle.tgz -C /tmp", 1));
+    assert_eq!(result.decision, Decision::NeedApproval);
+}
+
+#[test]
+fn unsupported_options_and_unresolved_environment_remain_ask() {
     for command in [
         "tar -xf bundle.tar --strip-components=1",
         "tar -xf bundle.tar --transform=s,a,b,",
-        "tar -xf bundle.tar result.txt",
-        "tar -zxf bundle.tar",
         "tar -Pxf bundle.tar",
         "tar -xf bundle.tar --keep-directory-symlink",
         "tar -xf bundle.tar --recursive-unlink",

@@ -218,7 +218,7 @@ pub use types::PathScope;
 pub use types::StdoutPathFormatSyntax;
 pub use types::{StdoutScalarArgvGrammar, StdoutScalarShape};
 pub use types::WordContext;
-pub use types::{ArchiveExtraction, OptionEnvironment, OptionEnvironmentSyntax};
+pub use types::{ArchiveExtraction, ArchiveOutput, OptionEnvironment, OptionEnvironmentSyntax};
 pub use types::{
     ArgumentBindingSource, ArgumentFileRule, ArgumentRegion, ArgumentRegionTerminator, BindingSpec,
     BoundArgumentMaterialization, BoundImplicitArgumentOrigin, BoundImplicitInput, BoundInvocation,

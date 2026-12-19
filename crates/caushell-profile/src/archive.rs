@@ -2,6 +2,9 @@
 pub struct ArchiveInvocation {
     pub archive: String,
     pub directories: Vec<String>,
+    pub compressed: bool,
+    /// Each filter uses the directory in effect at its position in argv.
+    pub member_filters: Vec<(usize, String)>,
 }
 
 pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static str> {
@@ -12,13 +15,23 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
         .ok_or("unsupported old-style archive options")?;
     let mut archive = None;
     let mut directories = Vec::new();
+    let mut member_filters = Vec::new();
+    let mut compressed = false;
+    let mut options = true;
     let mut extracts = 0;
     let mut force_local = false;
     let mut index = 0;
     while index < argv.len() {
         let arg = &argv[index];
-        if arg == "--" && index + 1 == argv.len() {
-            break;
+        if options && arg == "--" {
+            options = false;
+            index += 1;
+            continue;
+        }
+        if !options || !arg.starts_with('-') || arg == "-" {
+            member_filters.push((directories.len(), arg.clone()));
+            index += 1;
+            continue;
         }
         let mut operand = |attached: &str| -> Result<String, &'static str> {
             if !attached.is_empty() {
@@ -37,6 +50,11 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
             match (flag, attached) {
                 ("extract" | "get", None) => extracts += 1,
                 ("verbose", None) => {}
+                (
+                    "gzip" | "ungzip" | "bzip2" | "xz" | "zstd" | "lzma" | "lzip" | "lzop"
+                    | "compress",
+                    None,
+                ) => compressed = true,
                 ("force-local", None) => force_local = true,
                 ("file", _) => {
                     let value = match attached {
@@ -58,6 +76,7 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
                 match letter {
                     'x' => extracts += 1,
                     'v' => {}
+                    'z' | 'j' | 'J' | 'Z' => compressed = true,
                     'f' | 'C' => {
                         let value = operand(&short[offset + 1..])?;
                         if letter == 'f' {
@@ -72,8 +91,6 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
                     _ => return Err("unsupported archive extraction option or transform"),
                 }
             }
-        } else {
-            return Err("archive member selection is unsupported");
         }
         index += 1;
     }
@@ -90,6 +107,8 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
     Ok(ArchiveInvocation {
         archive,
         directories,
+        compressed,
+        member_filters,
     })
 }
 use crate::{

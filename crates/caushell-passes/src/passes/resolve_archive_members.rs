@@ -1,13 +1,15 @@
 use caushell_profile::{
-    ArchiveExtraction, DerivedPathSource, EffectKind, EffectTarget, ProfileRegistry,
-    ResolveInvocationArtifactResult, argument_structure, gnu_tar_extraction,
+    ArchiveExtraction, ArchiveInvocation, ArchiveOutput, DerivedPathSource, EffectKind,
+    EffectTarget, ProfileRegistry, ResolveInvocationArtifactResult, argument_structure,
+    gnu_tar_extraction,
 };
 use caushell_runner::{
     FileContentRead, MAX_FILE_CONTENT_BYTES, RunnerContext, SessionTransformPass, SessionView,
 };
 use caushell_types::{
     ArchiveMembersEvidence, DerivedPathRule, Evidence, EvidenceKind, FileContentSource,
-    FilesystemEntry, PathTargetAccess, RuleId, SemanticResolution,
+    FileContentStatus, FilesystemEntry, PathResolution, PathTargetAccess, RuleId,
+    SemanticResolution,
 };
 
 use super::discover_tool_config_inputs::possible_writes;
@@ -15,7 +17,7 @@ use super::resolve_tool_configuration::known_content;
 use crate::path::archive::tar_members;
 use crate::path::namespace::NamespaceResolver;
 use crate::support::{
-    ExecutionResolveRecordRef, StaticFileContent, graph_backed_execution_resolve_records,
+    ExecutionResolveRecordRef, StaticFileContent, graph_backed_execution_resolve_records, unzip,
 };
 
 pub struct ResolveArchiveMembersPass {
@@ -41,7 +43,8 @@ impl SessionTransformPass for ResolveArchiveMembersPass {
             let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
                 continue;
             };
-            if resolved.bound.archive_extraction != Some(ArchiveExtraction::GnuTar) {
+            let is_tar = resolved.bound.archive_extraction == Some(ArchiveExtraction::GnuTar);
+            if !is_tar && unzip::ordinary_extraction(record.result()).is_none() {
                 continue;
             }
             for (index, effect) in resolved.bound.effects.iter().enumerate() {
@@ -74,7 +77,13 @@ impl SessionTransformPass for ResolveArchiveMembersPass {
                     members: Vec::new(),
                     errors: Vec::new(),
                 };
-                let result = if remaining == 0 {
+                let result = if !is_tar {
+                    let cwd = ctx
+                        .execution_cwd_for_node(record.source_node_id())
+                        .and_then(caushell_runner::EffectiveCwd::as_known)
+                        .filter(|_| !record.static_input_cwd_unproven());
+                    unzip::destinations(&resolved.bound, cwd).map(ArchiveOutput::Destinations)
+                } else if remaining == 0 {
                     Err("archive observation budget exceeded".into())
                 } else {
                     remaining -= 1;
@@ -87,26 +96,25 @@ impl SessionTransformPass for ResolveArchiveMembersPass {
                         &mut evidence,
                     )
                 };
-                let paths = match result {
-                    Ok(paths) => {
-                        evidence.complete = true;
-                        Some(paths)
+                let output = match result {
+                    Ok(output) => {
+                        evidence.complete = matches!(output, ArchiveOutput::Members(_));
+                        Some(output)
                     }
                     Err(error) => {
                         evidence.errors.push(error);
                         None
                     }
                 };
-                updates.push((record.source_node_id().clone(), index, paths, evidence));
+                updates.push((record.source_node_id().clone(), index, output, evidence));
             }
         }
-        for (node, index, paths, evidence) in updates {
-            if let Some(ResolveInvocationArtifactResult::Resolved(resolved)) =
-                ctx.execution_result_mut(&node)
+        for (node, index, output, evidence) in updates {
+            if let Some(output) = output
+                && let Some(ResolveInvocationArtifactResult::Resolved(resolved)) =
+                    ctx.execution_result_mut(&node)
             {
-                if let Some(paths) = paths {
-                    resolved.bound.bound_archive_members.insert(index, paths);
-                }
+                resolved.bound.archive_outputs.insert(index, output);
             }
             ctx.add_evidence(Evidence {
                 rule_id: RuleId::SelectionError,
@@ -129,7 +137,7 @@ fn prove(
     record: ExecutionResolveRecordRef<'_>,
     records: &[ExecutionResolveRecordRef<'_>],
     evidence: &mut ArchiveMembersEvidence,
-) -> Result<Vec<String>, String> {
+) -> Result<ArchiveOutput, String> {
     let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
         unreachable!()
     };
@@ -157,6 +165,9 @@ fn prove(
     let archive = spelling(cwd, &invocation.archive);
     let view = ctx.filesystem_view();
     let mut namespace = NamespaceResolver::new(view.clone());
+    if invocation.compressed {
+        return extraction_destinations(&invocation, cwd);
+    }
     let (source_resolution, source_observations) =
         namespace.resolve(&archive, PathTargetAccess::Follow);
     evidence
@@ -193,6 +204,16 @@ fn prove(
         StaticFileContent::Unobserved => view.read_file(source, MAX_FILE_CONTENT_BYTES),
     };
     evidence.file = Some(read.observation.clone());
+    if !invocation.member_filters.is_empty()
+        && matches!(
+            read.observation.status,
+            FileContentStatus::TooLarge
+                | FileContentStatus::Missing
+                | FileContentStatus::Unavailable
+        )
+    {
+        return extraction_destinations(&invocation, cwd);
+    }
     let bytes = read
         .complete_bytes(source, MAX_FILE_CONTENT_BYTES)
         .ok_or("archive content observation is incomplete")?;
@@ -210,6 +231,25 @@ fn prove(
         return Err("archive namespace changed during observation".into());
     }
     evidence.members = tar_members(bytes)?;
+    if !invocation.member_filters.is_empty() {
+        for member in &evidence.members {
+            let selected = invocation.member_filters.iter().any(|(_, filter)| {
+                let name = member.name.trim_start_matches("./");
+                let filter = filter.trim_start_matches("./").trim_end_matches('/');
+                name == filter
+                    || name
+                        .strip_prefix(filter)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            });
+            if selected && !ordinary_member(member) {
+                return Err(format!(
+                    "archive member {} is not a plain output",
+                    member.order
+                ));
+            }
+        }
+        return extraction_destinations(&invocation, cwd);
+    }
     let mut directory = cwd.to_string();
     for operand in invocation.directories {
         directory = spelling(&directory, &operand);
@@ -226,21 +266,9 @@ fn prove(
     let mut paths = Vec::new();
     let mut prior_files = Vec::<String>::new();
     for member in &mut evidence.members {
-        if !matches!(member.typeflag, 0 | b'0' | b'5')
-            || !member.link_name.is_empty()
-            || member.typeflag == b'5' && member.size != 0
-        {
+        if !ordinary_member(member) {
             return Err(format!(
-                "archive member {} has an unsupported type or link",
-                member.order
-            ));
-        }
-        if member.name.is_empty()
-            || member.name.starts_with('/')
-            || member.name.split('/').any(|c| c == "..")
-        {
-            return Err(format!(
-                "archive member {} has an absolute or traversing name",
+                "archive member {} is not a plain output",
                 member.order
             ));
         }
@@ -268,7 +296,45 @@ fn prove(
         member.target = Some(target.clone());
         paths.push(target);
     }
-    Ok(paths)
+    Ok(ArchiveOutput::Members(paths))
+}
+
+fn ordinary_member(member: &caushell_types::ArchiveMemberEvidence) -> bool {
+    matches!(member.typeflag, 0 | b'0' | b'5')
+        && member.link_name.is_empty()
+        && (member.typeflag != b'5' || member.size == 0)
+        && !member.name.starts_with('/')
+        && !member.name.is_empty()
+        && !member.name.split('/').any(|c| c == "..")
+}
+
+fn extraction_destinations(
+    invocation: &ArchiveInvocation,
+    cwd: &str,
+) -> Result<ArchiveOutput, String> {
+    let mut destinations = Vec::new();
+    let mut directory = cwd.to_owned();
+    let mut applied = 0;
+    for (at, member) in &invocation.member_filters {
+        if destinations.is_empty() || *at != applied {
+            for operand in &invocation.directories[applied..*at] {
+                directory = spelling(&directory, operand);
+            }
+            applied = *at;
+            destinations.push(directory.clone());
+        }
+        if member.starts_with('/') || member.split('/').any(|c| c == "..") {
+            return Err("archive member selection is absolute or traversing".into());
+        }
+        destinations.push(spelling(&directory, member));
+    }
+    if destinations.is_empty() {
+        for operand in &invocation.directories {
+            directory = spelling(&directory, operand);
+        }
+        destinations.push(directory);
+    }
+    Ok(ArchiveOutput::Destinations(destinations))
 }
 
 fn spelling(base: &str, value: &str) -> String {
@@ -279,7 +345,7 @@ fn spelling(base: &str, value: &str) -> String {
     }
 }
 
-fn concrete(value: &SemanticResolution<caushell_types::PathResolution>) -> Option<&str> {
+fn concrete(value: &SemanticResolution<PathResolution>) -> Option<&str> {
     match value {
         SemanticResolution::Resolved { value } => value.concrete_path(),
         _ => None,

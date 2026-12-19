@@ -122,6 +122,12 @@ pub enum ArchiveExtraction {
     GnuTar,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveOutput {
+    Members(Vec<String>),
+    Destinations(Vec<String>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommandName(String);
 
@@ -2273,8 +2279,7 @@ pub struct BoundInvocation {
     /// Effect-indexed filename records. Absent means unknown; Paths(empty)
     /// means a proven empty list. Raw effect declarations remain intact.
     pub bound_path_lists: std::collections::BTreeMap<usize, BoundPathList>,
-    /// Complete, effect-indexed archive output paths in member order.
-    pub bound_archive_members: BTreeMap<usize, Vec<String>>,
+    pub archive_outputs: BTreeMap<usize, ArchiveOutput>,
     /// A declared operation may have additional, unmodeled semantics.
     pub operation_semantics_unresolved: bool,
     /// The only modeled control effect is termination, but static argv
@@ -2283,6 +2288,13 @@ pub struct BoundInvocation {
 }
 
 impl BoundInvocation {
+    pub fn archive_members(&self, index: usize) -> Option<&[String]> {
+        match self.archive_outputs.get(&index)? {
+            ArchiveOutput::Members(paths) => Some(paths),
+            ArchiveOutput::Destinations(_) => None,
+        }
+    }
+
     /// Preserve the resolver's lookup result when refining only argv effects.
     pub fn retain_native_lookup_from(&mut self, original: &Self) {
         self.ordinary_native_lookup =
@@ -2352,7 +2364,7 @@ impl BoundInvocation {
             effects: Vec::new(),
             residuals: Vec::new(),
             bound_path_lists: std::collections::BTreeMap::new(),
-            bound_archive_members: BTreeMap::new(),
+            archive_outputs: BTreeMap::new(),
             operation_semantics_unresolved: false,
             conditional_shell_termination: false,
         }

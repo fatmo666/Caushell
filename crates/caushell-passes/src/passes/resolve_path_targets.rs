@@ -565,11 +565,26 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                     {
                         continue;
                     }
+                    if let Some(caushell_profile::ArchiveOutput::Destinations(paths)) =
+                        bound.archive_outputs.get(&effect_index)
+                    {
+                        for path in paths {
+                            inputs.push(new_input(
+                                ctx,
+                                record.source_node_id(),
+                                format!("effect:{effect_index}"),
+                                crate::support::unzip::DESTINATION.into(),
+                                PathTargetOperation::Write,
+                                PathTargetAccess::Follow,
+                                PathResolution::Concrete { path: normalize_shell_path(path) },
+                                Some(path.clone()),
+                            ));
+                        }
+                    }
                     let start = inputs.len();
                     for target in targets.iter().filter(|t| t.effect_index == effect_index) {
                         let backup = effect.namespace_effect == Some(PathNamespaceEffect::EntryReplacementBackup);
-                        let archive_members =
-                            bound.bound_archive_members.contains_key(&effect_index);
+                        let archive_members = bound.archive_members(effect_index).is_some();
                         let access = if archive_members {
                             PathTargetAccess::Follow
                         } else if backup || matches!(
@@ -772,10 +787,7 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                         let absent = path_target_is_inapplicable(bound, &effect.target)
                             || matches!(effect.target, EffectTarget::ConfiguredPath(_))
                             || matches!(bound.bound_path_lists.get(&effect_index), Some(caushell_profile::BoundPathList::Paths(paths)) if paths.is_empty())
-                            || bound
-                                .bound_archive_members
-                                .get(&effect_index)
-                                .is_some_and(Vec::is_empty)
+                            || bound.archive_members(effect_index).is_some_and(<[String]>::is_empty)
                             || (effect.path_access
                                 == Some(caushell_profile::PathAccessKind::ContentOpen)
                                 && matches!(&effect.target, EffectTarget::Slot(slot) if bound.bound_parameters.iter()

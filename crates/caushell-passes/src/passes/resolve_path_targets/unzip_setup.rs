@@ -13,6 +13,13 @@ pub(super) fn completes_before_unzip(
     records: &BTreeMap<&str, &ExecutionUnitResolveRecord>,
     parsed: Option<&ParsedCommandArtifact>,
 ) -> bool {
+    // The extraction destination is selected before this invocation writes its members.
+    if target.fact.source_node_id == writer.fact.source_node_id
+        && unzip::destination(&target.fact)
+        && (unzip::unknown_member_write(&writer.fact) || unzip::directory_write(&writer.fact))
+    {
+        return true;
+    }
     if !unzip::directory_write(&writer.fact) && !unzip::unknown_member_write(&writer.fact) {
         return false;
     }
@@ -22,7 +29,7 @@ pub(super) fn completes_before_unzip(
     // A derived node can represent repeated invocations. Ordering its
     // directory setup before its own writes does not order those invocations.
     if extraction.origin_kind != ExecutionUnitOriginKind::TopLevel
-        || !unzip::ordinary_extraction(extraction).is_some_and(unzip::has_explicit_directory)
+        || !unzip::ordinary_extraction(&extraction.result).is_some_and(unzip::has_explicit_directory)
     {
         return false;
     }

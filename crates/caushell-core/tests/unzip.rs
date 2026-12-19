@@ -251,6 +251,21 @@ fn workspace_explicit_extraction_keeps_setup_and_member_effects_distinct() {
         )
     }), "{result:#?}");
 }
+
+#[test]
+fn extraction_follows_the_configured_write_scope() {
+    for command in [
+        "cd /tmp && unzip -oq archive.zip src/main.rs",
+        "unzip -o archive.zip -d /tmp/out",
+    ] {
+        check(command, Decision::Allow);
+        let mut policy = PolicyConfig::default();
+        policy.mutation_path_exemptions.clear();
+        let response = ShellQueryCore::with_policy(policy).check(request(command));
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}");
+    }
+}
+
 #[test]
 fn timestamp_mutates_archive_not_ignored_output_directory() {
     check("unzip -zT /opt/archive.zip -d /opt/unused", Decision::Allow);

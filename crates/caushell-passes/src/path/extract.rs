@@ -482,7 +482,7 @@ fn effect_path_scope(
 }
 
 fn effect_paths_slot(bound: &BoundInvocation, index: usize) -> String {
-    if bound.bound_archive_members.contains_key(&index) {
+    if bound.archive_members(index).is_some() {
         format!("archive_members_{index}")
     } else {
         format!("stdin_paths_{index}")
@@ -494,7 +494,7 @@ fn path_list_resolutions(
     effect_index: usize,
     cwd: &str,
 ) -> Option<Vec<(PathResolution, bool)>> {
-    if let Some(paths) = invocation.bound_archive_members.get(&effect_index) {
+    if let Some(paths) = invocation.archive_members(effect_index) {
         return Some(
             paths
                 .iter()

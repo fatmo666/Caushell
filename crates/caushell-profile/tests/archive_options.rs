@@ -171,6 +171,18 @@ fn extraction_codec_preserves_directory_order_and_option_operands() {
 }
 
 #[test]
+fn extraction_filters_follow_their_own_directory_options() {
+    let args = ["xzf", "a", "first", "-C", "sub", "second", "--", "-C"];
+    let decoded = gnu_tar_extraction(&args.map(str::to_owned)).unwrap();
+    assert!(decoded.compressed);
+    assert_eq!(decoded.directories, ["sub"]);
+    assert_eq!(
+        decoded.member_filters,
+        [(0, "first".into()), (1, "second".into()), (1, "-C".into())]
+    );
+}
+
+#[test]
 fn extraction_codec_rejects_incomplete_or_unsupported_semantics() {
     for args in [
         vec!["-xf"],
@@ -178,10 +190,8 @@ fn extraction_codec_rejects_incomplete_or_unsupported_semantics() {
         vec!["-xf", "host:archive"],
         vec!["-xxf", "archive"],
         vec!["-xf", "a", "-f", "b"],
-        vec!["-xf", "a", "member"],
         vec!["-xf", "a", "--strip-components=1"],
         vec!["-xf", "a", "--transform=s,x,y,"],
-        vec!["-zxf", "a"],
         vec!["-Pxf", "a"],
         vec!["-xf", "a", "--directory="],
     ] {
