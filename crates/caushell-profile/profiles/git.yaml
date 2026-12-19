@@ -1652,6 +1652,7 @@ subcommands:
       aliases: []
       forms:
         - id: inspect_merge_base
+          stdout_scalar: hex_token
           selector:
             kind: all
             items:

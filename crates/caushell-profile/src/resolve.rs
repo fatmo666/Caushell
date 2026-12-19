@@ -690,6 +690,18 @@ fn resolve_invocation_with_proofs<'a>(
                 match proof {
                     crate::SubstitutionOutputProof::ScalarShape(shape) => {
                         arg.substitution_shape = Some(*shape);
+                        if *shape == crate::StdoutScalarShape::HexToken {
+                            arg.implicit_input_source =
+                                Some(caushell_types::ImplicitInputSource::CommandSubstitution);
+                            arg.runtime_argument_domain =
+                                Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty);
+                            arg.runtime_data = true;
+                            arg.node_kind = if arg.quoted {
+                                "runtime_scalar"
+                            } else {
+                                "runtime_argument_list"
+                            }.into();
+                        }
                     }
                     crate::SubstitutionOutputProof::DecimalPidFields => {
                         arg.substitution_shape = Some(crate::StdoutScalarShape::ArithmeticText);

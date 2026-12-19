@@ -602,6 +602,39 @@ fn history_patch_range_and_blame_keep_native_conversion_effects() {
 }
 
 #[test]
+fn merge_base_supplies_revision_data_to_diff() {
+    for command in [
+        "git diff --stat $(git merge-base HEAD topic) topic",
+        "git diff $(git merge-base main topic) topic -- a",
+        "git diff \"$(git merge-base topic HEAD)\" HEAD -- a",
+        "git diff HEAD $(git merge-base main HEAD) -- a",
+        "git diff $(git merge-base main HEAD) HEAD -- --no-index",
+        "git diff --stat $(git merge-base HEAD topic) HEAD -- a",
+    ] {
+        check(command, Files::clean(), Decision::Allow);
+    }
+}
+
+#[test]
+fn merge_base_keeps_native_controls_and_paths() {
+    for command in [
+        "git diff $(git merge-base HEAD topic) --help",
+        "git diff $(git merge-base HEAD topic 2>&1) topic -- a",
+        "git diff $(git merge-base --all HEAD topic) topic -- a",
+        "git diff $(git merge-base HEAD topic)/../../outside topic",
+        "git diff $(git merge-base HEAD topic) HEAD --output=/outside/report",
+        "git diff $(cat a) HEAD -- a",
+        "git diff --no-index $(git merge-base HEAD topic) /outside/file",
+        "git diff $(git merge-base HEAD topic) HEAD -- /outside/file",
+        "git diff --stat $(git merge-base HEAD topic) HEAD > /outside/report",
+        "git -c diff.external=helper diff $(git merge-base HEAD topic) HEAD",
+        "git -c core.fsmonitor=helper diff --stat $(git merge-base HEAD topic) HEAD",
+    ] {
+        check(command, Files::clean(), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn repository_diff_uses_action_cwd_and_native_path_count() {
     fn files() -> Files {
         let mut files = Files::clean();

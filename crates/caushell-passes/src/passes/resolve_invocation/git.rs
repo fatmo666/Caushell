@@ -553,22 +553,38 @@ fn diff_index_use(
         return IndexUse::May;
     };
     let scope = selection.form_scope;
-    let Some(raw) = resolved
+    let Some(args) = resolved
         .materialized_projection
         .invocation
         .args
         .get(scope.start_index..scope.end_index)
-        .and_then(|args| {
-            args.iter()
-                .map(|a| {
-                    caushell_profile::argument_structure(a)
-                        .exact_value()
-                        .map(str::to_owned)
-                })
-                .collect::<Option<Vec<_>>>()
-        })
     else {
         return IndexUse::May;
+    };
+    let words: Vec<_> = args.iter().map(caushell_profile::argument_structure).collect();
+    let Some(raw) = words.iter().map(|word| word.exact_value()).collect::<Option<Vec<_>>>() else {
+        // Variable field counts cannot select no-index when every possible
+        // operand stays in the worktree and no option requests it.
+        let Some(root) = root else { return IndexUse::May };
+        if words.iter().map(|word| word.exact_value())
+            .take_while(|word| *word != Some("--"))
+            .any(|word| word == Some("--no-index"))
+        {
+            return IndexUse::May;
+        }
+        let local = args.iter().zip(&words).all(|(arg, word)| match word.exact_value() {
+            Some(value) => native_path_inside(value, root, cwd, inputs) == Some(true),
+            None => matches!(arg.runtime_argument_domain,
+                Some(caushell_types::RuntimeArgumentDomain::LocalFilenameOrEmpty))
+                && native_path_inside(".", root, cwd, inputs) == Some(true),
+        });
+        return if !local {
+            IndexUse::May
+        } else if selection.form.id.as_str() == "inspect_diff" {
+            IndexUse::MayInRepository
+        } else {
+            IndexUse::Index
+        };
     };
     // Reproduce cmd_diff's pre-scan on native argv, not the operand projection:
     // that scan deliberately stops at the first non-option and does not skip
@@ -599,8 +615,8 @@ fn diff_index_use(
         };
     };
     if raw.len() == i + 2 {
-        let left = native_path_inside(&raw[i], root, cwd, inputs);
-        let right = native_path_inside(&raw[i + 1], root, cwd, inputs);
+        let left = native_path_inside(raw[i], root, cwd, inputs);
+        let right = native_path_inside(raw[i + 1], root, cwd, inputs);
         match (left, right) {
             (Some(false), _) | (_, Some(false)) => return IndexUse::Never,
             (Some(true), Some(true)) => (),

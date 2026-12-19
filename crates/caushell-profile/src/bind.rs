@@ -1596,10 +1596,11 @@ fn dispatch_override_forms<'a>(
     path: &[String],
     start: usize,
 ) -> Result<Option<&'a crate::DispatchOverride>, BindError> {
-    if !profile.dispatch_overrides.iter().any(|rule| {
+    let rules = profile.dispatch_overrides.iter().filter(|rule| {
         rule.subcommand_depth == path.len()
             && (rule.subcommand_paths.is_empty() || rule.subcommand_paths.iter().any(|p| p == path))
-    }) {
+    });
+    if rules.clone().next().is_none() {
         return Ok(None);
     }
     let unresolved = || BindError::IndeterminateDispatch {
@@ -1613,27 +1614,20 @@ fn dispatch_override_forms<'a>(
     {
         return Err(unresolved());
     }
-    let Some(arg) = projection.args.get(start) else {
-        return Ok(None);
-    };
-    let structure = crate::argument_structure(arg);
-    if structure.fields != crate::ArgumentFieldCount::ExactlyOne {
-        return Err(unresolved());
-    }
-    for rule in profile.dispatch_overrides.iter().filter(|rule| {
-        rule.subcommand_depth == path.len()
-            && (rule.subcommand_paths.is_empty() || rule.subcommand_paths.iter().any(|p| p == path))
-    }) {
-        if let Some(value) = structure.exact_value() {
-            if rule.first_arguments.iter().any(|word| word == value) {
-                return Ok(Some(rule));
+    // A disappearing word exposes the next argument to the same dispatch check.
+    for (index, arg) in projection.args[start..].iter().enumerate() {
+        let structure = crate::argument_structure(arg);
+        for rule in rules.clone() {
+            if rule.first_arguments.iter().any(|word| structure.may_equal(word)) {
+                return if index == 0 && structure.exact {
+                    Ok(Some(rule))
+                } else {
+                    Err(unresolved())
+                };
             }
-        } else if rule
-            .first_arguments
-            .iter()
-            .any(|word| structure.may_equal(word))
-        {
-            return Err(unresolved());
+        }
+        if structure.fields == crate::ArgumentFieldCount::ExactlyOne {
+            break;
         }
     }
     Ok(None)

@@ -422,6 +422,8 @@ pub enum StdoutScalarShape {
     ArithmeticText,
     /// A single unsigned decimal value, or no output on failure.
     UnsignedDecimal,
+    /// One hexadecimal word, or no output.
+    HexToken,
     /// Plain hexadecimal digits and LF. The captured value may be empty.
     PlainHexText,
     /// Standard Base64 alphabet, padding and line breaks. The value may be empty.

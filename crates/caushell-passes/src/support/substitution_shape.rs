@@ -303,11 +303,12 @@ pub(crate) fn substitution_shapes(
                 return Some((token.span.clone(), SubstitutionOutputProof::LocalFilenameFields));
             }
             let quoted = token.quoted && token.node_kind == "string";
-            if quoted
+            let quoted_capture = quoted
                 && substitution_word_parts(token, substitution).is_some_and(|(parts, marker)| {
                     matches!(parts.as_slice(),
                         [ScalarArgumentPart::CommandSubstitution(word)] if word == &marker)
-                })
+                });
+            if quoted_capture
                 && calendar_date_format(registry, substitution, bindings, aliases, false)
                     .is_some_and(|format| calendar_filename_format(&format, true))
             {
@@ -410,6 +411,10 @@ pub(crate) fn substitution_shapes(
                 return Some((token.span.clone(), SubstitutionOutputProof::DecimalPidFields));
             }
             let proof = match (shape, field) {
+                (StdoutScalarShape::HexToken, _) => {
+                    (quoted_capture || (!token.quoted && token.text == substitution.text))
+                        .then_some(SubstitutionOutputProof::ScalarShape(shape))?
+                }
                 (StdoutScalarShape::UnsignedDecimal, _) if decimal_option.is_some() => {
                     decimal_option?
                 }
