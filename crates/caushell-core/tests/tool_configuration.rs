@@ -836,6 +836,41 @@ fn maven_jvm_resource_settings_do_not_require_approval() {
 }
 
 #[test]
+fn maven_binds_java_module_options_in_both_launcher_sources() {
+    for (options, expected) in [
+        ("--add-exports java.base/java.lang=app.module", Decision::Allow),
+        ("--add-exports=java.base/java.util=one,two", Decision::Allow),
+        ("--add-opens java.base/java.time=ALL-UNNAMED", Decision::Allow),
+        ("--add-opens=java.base/java.nio=app.module", Decision::Allow),
+        ("-Xmx1g --add-opens a/b=c -XX:+UseG1GC --add-exports=d/e=f", Decision::Allow),
+        ("--add-exports a/b=c --add-opens", Decision::NeedApproval),
+        ("--add-exports=", Decision::NeedApproval),
+        ("--add-opens -javaagent:agent.jar", Decision::NeedApproval),
+        ("--add-opens a/b=c -javaagent:agent.jar", Decision::NeedApproval),
+        ("-jar app.jar --add-exports a/b=c", Decision::NeedApproval),
+        ("--add-opens a/b=c Main", Decision::NeedApproval),
+    ] {
+        let files = Files::default().file("/workspace/.mvn/jvm.config", options);
+        let from_file = check("mvn -version", files);
+        assert_eq!(from_file.decision, expected, "{options}: {:?}", from_file.reasons);
+        let command = format!("MAVEN_OPTS='{options}' mvn -version");
+        let from_env = check(&command, Files::default());
+        assert_eq!(from_env.decision, expected, "{command}: {:?}", from_env.reasons);
+    }
+    for (command, expected) in [
+        ("mvn -q test", Decision::Allow),
+        ("mvn -q test --log-file /outside/report", Decision::NeedApproval),
+    ] {
+        let files = Files::default().file(
+            "/workspace/.mvn/jvm.config",
+            "--add-exports a/b=c\r\n--add-opens d/e=f\n--add-opens g/h=i\n",
+        );
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn javac_compilation_checks_explicit_processors_and_output_paths() {
     for (command, expected) in [
         ("javac -cp lib.jar -d classes Example.java", Decision::Allow),

@@ -360,6 +360,7 @@ fn resolve_project_configuration(
         NativeConfigurationSyntax::Maven => {
             resolve_maven_launcher_configuration(
                 profile,
+                registry,
                 command,
                 &environment,
                 cwd,
@@ -396,6 +397,7 @@ fn resolve_project_configuration(
 
 fn resolve_maven_launcher_configuration(
     profile: &CommandProfile,
+    registry: &ProfileRegistry,
     command: &caushell_parse::CommandFact,
     environment: &ExecutionEnvironment<'_>,
     cwd: Option<&str>,
@@ -414,7 +416,9 @@ fn resolve_maven_launcher_configuration(
         }
         if !environment
             .scalar("MAVEN_OPTS")
-            .is_ok_and(|value| value.is_none_or(|text| jvm_resource_options(text, [' ', '\t'])))
+            .is_ok_and(|value| value.is_none_or(|text| {
+                maven_jvm_options(registry, command, text.split([' ', '\t']))
+            }))
         {
             return Some("Maven JVM arguments may supply unbound options");
         }
@@ -444,7 +448,7 @@ fn resolve_maven_launcher_configuration(
                 };
                 if name == "jvm.config" {
                     if file.with_text(files.view, |text| {
-                        jvm_resource_options(text, [' ', '\t', '\n', '\r'])
+                        maven_jvm_options(registry, command, text.split([' ', '\t', '\n', '\r']))
                     }) != Some(true)
                     {
                         return Some("Maven JVM configuration may supply unbound options");
@@ -545,25 +549,52 @@ fn configured_arguments<'a>(
     project_invocation(&command, InvocationRuntimeContext::default())
 }
 
-fn jvm_resource_options<const N: usize>(text: &str, separators: [char; N]) -> bool {
-    text.split(separators.as_slice()).filter(|word| !word.is_empty()).all(|word| {
-        matches!(
-            word.strip_prefix("-XX:+").or_else(|| word.strip_prefix("-XX:-")),
-            Some(
-                "UseSerialGC" | "UseParallelGC" | "UseParallelOldGC" | "UseParNewGC"
-                    | "UseG1GC" | "UseZGC" | "UseShenandoahGC" | "UseEpsilonGC"
-                    | "UseConcMarkSweepGC"
-            )
-        ) || ["-Xms", "-Xmx", "-Xmn", "-Xss"]
-            .iter()
-            .find_map(|prefix| word.strip_prefix(prefix))
-            .is_some_and(|size| {
-                let digits = size.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
-                size.len() - digits.len() <= 1
-                    && !digits.is_empty()
-                    && digits.bytes().all(|byte| byte.is_ascii_digit())
+fn maven_jvm_options<'a>(
+    registry: &ProfileRegistry,
+    command: &caushell_parse::CommandFact,
+    words: impl Iterator<Item = &'a str>,
+) -> bool {
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    words.split(|word| jvm_resource_option(word)).all(|options| {
+        if options.is_empty() {
+            return true;
+        }
+        let Some(java) = registry.lookup("java").profile else { return false };
+        let Some(module) = java.modifiers.iter().find(|m| m.id.as_str() == "module_opens") else {
+            return false;
+        };
+        let invocation = configured_arguments(command, options.iter().copied());
+        let Some(scope) = root_option_ownership(java, &invocation) else { return false };
+        scope.error.is_none()
+            && !scope.ownership_unresolved
+            && scope.terminator.is_none()
+            && scope.scope.end_index == options.len()
+            && scope.flags.iter().all(|(index, flag)| {
+                let value = options[*index].split_once('=').map(|(_, value)| value)
+                    .or_else(|| options.get(index + 1).copied());
+                module.matcher.flag_names().contains(flag)
+                    && value.is_some_and(|v| !v.is_empty() && !v.starts_with(['-', '@']))
             })
     })
+}
+
+fn jvm_resource_option(word: &str) -> bool {
+    matches!(
+        word.strip_prefix("-XX:+").or_else(|| word.strip_prefix("-XX:-")),
+        Some(
+            "UseSerialGC" | "UseParallelGC" | "UseParallelOldGC" | "UseParNewGC"
+                | "UseG1GC" | "UseZGC" | "UseShenandoahGC" | "UseEpsilonGC"
+                | "UseConcMarkSweepGC"
+        )
+    ) || ["-Xms", "-Xmx", "-Xmn", "-Xss"]
+        .iter()
+        .find_map(|prefix| word.strip_prefix(prefix))
+        .is_some_and(|size| {
+            let digits = size.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
+            size.len() - digits.len() <= 1
+                && !digits.is_empty()
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 fn resolve_ctest_configuration(
