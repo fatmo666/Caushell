@@ -2782,6 +2782,10 @@ pub(crate) fn materialize_projected_invocation_with_argument_fields(
                     ) {
                         exact_integer_fields = Some(fields);
                         None
+                    } else if let Some(members @ caushell_types::RuntimeArgumentDomain::LiteralSet { .. }) =
+                        materialize_argument_domain(arg, bindings)
+                    {
+                        Some(members)
                     } else {
                         Some(domain)
                     }
@@ -3122,6 +3126,17 @@ pub(crate) fn literal_loop_fields(
     arg: &ProjectedArg,
     bindings: &SessionBindings,
 ) -> Option<(Vec<String>, bool)> {
+    let (_, mut values, may_be_omitted) = ordered_loop_fields(arg, bindings)?;
+    values.sort();
+    values.dedup();
+    Some((values, may_be_omitted))
+}
+
+// Preserve the iteration variable and member order for consumers of several related fields.
+pub(crate) fn ordered_loop_fields(
+    arg: &ProjectedArg,
+    bindings: &SessionBindings,
+) -> Option<(String, Vec<String>, bool)> {
     use caushell_parse::ScalarArgumentPart::{Literal, Parameter, UnquotedParameter};
     use caushell_types::RuntimeArgumentDomain::{LiteralSet, PathSet};
 
@@ -3170,9 +3185,7 @@ pub(crate) fn literal_loop_fields(
         }
         values.push(value.clone());
     }
-    values.sort();
-    values.dedup();
-    (!values.is_empty()).then_some((values, may_be_omitted))
+    (!values.is_empty()).then_some((name, values, may_be_omitted))
 }
 
 fn parameter_argument_domain<'a>(

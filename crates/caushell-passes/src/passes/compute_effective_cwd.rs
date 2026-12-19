@@ -1102,6 +1102,7 @@ fn cwd_source_events(
                         .filter(|s| scope.as_ref() == Some(*s))
                         .cloned()
                 }),
+                outer_loop_end: None,
                 control_flow_span: parsed.commands.iter().find_map(|command| {
                     command
                         .control_flow_span

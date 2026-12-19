@@ -2175,6 +2175,7 @@ fn extract_test_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
     let pipeline_position =
         pipeline.and_then(|pipeline| pipeline_position_for_command(node, pipeline));
 
+    let (control_flow_span, outer_loop_end) = control_flow_context(node);
     Some(CommandFact {
         command_name: Some(command_name),
         command_name_runtime_data: false,
@@ -2189,16 +2190,8 @@ fn extract_test_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
         conditional_execution: conditionally_executed_in_shell(node),
         shell_scope_span: enclosing_shell_scope(node),
         subshell_span: nearest_ancestor_span(node, &["subshell"]),
-        control_flow_span: outermost_ancestor_span(
-            node,
-            &[
-                "if_statement",
-                "while_statement",
-                "for_statement",
-                "c_style_for_statement",
-                "case_statement",
-            ],
-        ),
+        control_flow_span,
+        outer_loop_end,
         top_level_span: top_level_command_span(node),
         span: span_for(node),
     })
@@ -3619,6 +3612,7 @@ fn extract_single_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> 
     let pipeline_position =
         pipeline.and_then(|pipeline| pipeline_position_for_command(node, pipeline));
 
+    let (control_flow_span, outer_loop_end) = control_flow_context(node);
     Some(CommandFact {
         command_name,
         command_name_runtime_data: false,
@@ -3633,16 +3627,8 @@ fn extract_single_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> 
         conditional_execution: conditionally_executed_in_shell(node),
         shell_scope_span: enclosing_shell_scope(node),
         subshell_span: nearest_ancestor_span(node, &["subshell"]),
-        control_flow_span: outermost_ancestor_span(
-            node,
-            &[
-                "if_statement",
-                "while_statement",
-                "for_statement",
-                "c_style_for_statement",
-                "case_statement",
-            ],
-        ),
+        control_flow_span,
+        outer_loop_end,
         top_level_span: top_level_command_span(node),
         span,
     })
@@ -3906,16 +3892,21 @@ fn nearest_ancestor_span(mut node: Node<'_>, kinds: &[&str]) -> Option<SourceSpa
     None
 }
 
-fn outermost_ancestor_span(mut node: Node<'_>, kinds: &[&str]) -> Option<SourceSpan> {
-    let mut span = None;
+fn control_flow_context(mut node: Node<'_>) -> (Option<SourceSpan>, Option<usize>) {
+    let mut control_flow = None;
+    let mut outer_loop_end = None;
     while let Some(parent) = node.parent() {
-        if kinds.iter().any(|kind| parent.kind() == *kind) {
-            span = Some(span_for(parent));
+        match parent.kind() {
+            "while_statement" | "for_statement" | "c_style_for_statement" => {
+                outer_loop_end = Some(parent.end_byte());
+                control_flow = Some(span_for(parent));
+            }
+            "if_statement" | "case_statement" => control_flow = Some(span_for(parent)),
+            _ => {}
         }
         node = parent;
     }
-
-    span
+    (control_flow, outer_loop_end)
 }
 
 fn named_children_of_kind<'tree>(node: Node<'tree>, kind: Option<&str>) -> Vec<Node<'tree>> {
@@ -4582,6 +4573,7 @@ fn redirection_opening_statement(node: Node<'_>, source: &[u8]) -> Option<Comman
 
 fn opening_statement_for_owner(owner: Node<'_>, source: &[u8]) -> CommandFact {
     let pipeline = find_ancestor_kind(owner, "pipeline");
+    let (control_flow_span, outer_loop_end) = control_flow_context(owner);
     CommandFact {
         command_name: None,
         command_name_runtime_data: false,
@@ -4596,16 +4588,8 @@ fn opening_statement_for_owner(owner: Node<'_>, source: &[u8]) -> CommandFact {
         conditional_execution: conditionally_executed_in_shell(owner),
         shell_scope_span: enclosing_shell_scope(owner),
         subshell_span: nearest_ancestor_span(owner, &["subshell"]),
-        control_flow_span: outermost_ancestor_span(
-            owner,
-            &[
-                "if_statement",
-                "while_statement",
-                "for_statement",
-                "c_style_for_statement",
-                "case_statement",
-            ],
-        ),
+        control_flow_span,
+        outer_loop_end,
         top_level_span: top_level_command_span(owner),
         span: span_for(owner),
     }
@@ -5073,6 +5057,33 @@ mod tests {
         assert_eq!(nested_command.tokens[1].text, "rm \"$1\"");
         assert_eq!(nested_command.tokens[3].text, "$1");
         assert!(!nested_command.tokens[3].text.contains('\\'));
+    }
+
+    #[test]
+    fn branch_and_loop_boundaries_are_distinct() {
+        for source in [
+            "if true; then probe; fi",
+            "case x in x) probe;; esac",
+            "while probe; do true; done",
+            "until true; do probe; done",
+            "for ((i=0;i<2;i++)); do probe; done",
+            "if true; then for a in x y; do probe; done; fi",
+            "for a in x y; do if true; then probe; fi; done",
+            "for a in x y; do for b in m n; do probe; done; done",
+        ] {
+            let parsed = parse_command(source, ShellKind::Bash).unwrap();
+            let probe = parsed
+                .commands
+                .iter()
+                .find(|cmd| cmd.command_name.as_deref() == Some("probe"))
+                .unwrap();
+            assert!(probe.control_flow_span.is_some(), "{source}");
+            assert_eq!(
+                probe.outer_loop_end,
+                source.rfind("done").map(|i| i + "done".len()),
+                "{source}"
+            );
+        }
     }
 
     #[test]

@@ -82,6 +82,7 @@ pub(crate) fn expand_alias_chain(
     expanded.shell_scope_span = command.shell_scope_span.clone();
     expanded.subshell_span = command.subshell_span.clone();
     expanded.control_flow_span = command.control_flow_span.clone();
+    expanded.outer_loop_end = command.outer_loop_end;
     expanded.span = command.span.clone();
     (expanded, expansion.hops)
 }

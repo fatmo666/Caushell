@@ -15,6 +15,7 @@ trust:
 
 implicit_config_files:
   - id: default_config
+    before_command_effects: true
     disabled_by_first_argument:
       words: [--disable]
       prefixes: [-q]

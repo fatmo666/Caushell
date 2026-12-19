@@ -18,6 +18,7 @@ use caushell_types::{
     ToolConfigInputEvidence, ToolConfigInputStatus,
 };
 
+use super::resolve_archive_members::{TarPlan, tar_plan};
 use super::resolve_tool_configuration::runtime_token;
 use crate::path::namespace::NamespaceResolver;
 use crate::path::{collect_effect_mutation_targets, collect_redirection_path_facts};
@@ -544,28 +545,32 @@ fn possible_writes_with_redirections(
     reader: Option<ExecutionResolveRecordRef<'_>>,
 ) -> BTreeSet<Option<String>> {
     let mut writes = BTreeSet::new();
-    let foreground = reader.and_then(|reader| {
-        reader.command().filter(|command| {
-            reader.parsed_scope().status == ParseStatus::Complete
-                && command.shell_scope_span.is_none()
-                && command.control_flow_span.is_none()
-                && !command.in_pipeline
-                && command.terminator != Some(StatementTerminator::Background)
-        })
-    });
+    let reader = reader.and_then(|r| r.command().map(|command| (r, command)));
     for record in records {
-        let after = foreground
-            .zip(reader)
-            .filter(|(_, reader)| {
-                reader.parsed_scope() == record.parsed_scope()
-                    && reader.variable_frame() == record.variable_frame()
+        let after = reader
+            .filter(|(r, _)| {
+                r.parsed_scope().status == ParseStatus::Complete
+                    && r.parsed_scope() == record.parsed_scope()
+                    && r.variable_frame() == record.variable_frame()
             })
-            .map(|(command, _)| command.span.end_byte);
-        let mutates_before_read = !reader
-            .is_some_and(|reader| reader.source_node_id() == record.source_node_id())
+            .filter(|(_, command)| {
+                (command.shell_scope_span.is_none()
+                    && !command.in_pipeline
+                    && command.terminator != Some(StatementTerminator::Background))
+                    || record.command().is_some_and(|other| {
+                        record.parsed_scope().success_required_before(command, other)
+                    })
+            })
+            .map(|(_, command)| command.outer_loop_end.unwrap_or(command.span.end_byte));
+        // Only a loop can bring this operation's own output back to its next read.
+        let own_output = reader.is_some_and(|(r, command)| {
+            command.outer_loop_end.is_none() && r.source_node_id() == record.source_node_id()
+        });
+        let mutates_before_read = !own_output
             && !after
                 .zip(record.command())
                 .is_some_and(|(end, command)| end <= command.span.start_byte);
+        let destinations = OnceCell::new();
         for cwd in record.cwd_options(&ctx.request().shell_state_before.cwd) {
             let base = cwd.unwrap_or(&ctx.request().shell_state_before.cwd);
             let mut paths = if mutates_before_read {
@@ -576,6 +581,17 @@ fn possible_writes_with_redirections(
             .into_iter()
             .map(|target| (target.resolution, target.cwd_dependent))
             .collect::<Vec<_>>();
+            // At config discovery the archive pass has not run yet.
+            if paths.iter().any(|(path, _)| crate::support::unzip::unknown_members(path))
+                && let Ok(TarPlan::Destinations(roots)) = destinations.get_or_init(|| {
+                    tar_plan(*record, &ctx.request().shell_state_before.cwd)
+                })
+            {
+                paths.retain(|(path, _)| !crate::support::unzip::unknown_members(path));
+                paths.extend(roots.iter().map(|path| {
+                    (caushell_types::PathResolution::Concrete { path: path.clone() }, false)
+                }));
+            }
             if redirections {
                 paths.extend(
                     collect_redirection_path_facts(

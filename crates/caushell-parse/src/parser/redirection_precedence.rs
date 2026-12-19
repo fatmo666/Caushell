@@ -228,6 +228,7 @@ fn try_restore(
         command.shell_scope_span = topology.shell_scope_span.clone();
         command.subshell_span = topology.subshell_span.clone();
         command.control_flow_span = topology.control_flow_span.clone();
+        command.outer_loop_end = topology.outer_loop_end;
         command.top_level_span = topology.top_level_span.clone();
     }
     // Other shell-state producers must see the same corrected execution scope.

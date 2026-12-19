@@ -71,6 +71,8 @@ pub struct CommandFact {
     pub shell_scope_span: Option<SourceSpan>,
     pub subshell_span: Option<SourceSpan>,
     pub control_flow_span: Option<SourceSpan>,
+    /// End byte of the outermost enclosing loop, including its condition.
+    pub outer_loop_end: Option<usize>,
     pub top_level_span: SourceSpan,
     pub span: SourceSpan,
 }

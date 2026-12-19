@@ -5816,6 +5816,7 @@ fn execution_body_scope(
         shell_scope_span: None,
         subshell_span: None,
         control_flow_span: None,
+        outer_loop_end: None,
         top_level_span: span.clone(),
         span,
     });

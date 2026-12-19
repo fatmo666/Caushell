@@ -45,7 +45,8 @@ pub(super) fn guarded_in_same_iteration(
             setup.origin_kind,
             ExecutionUnitOriginKind::TopLevel | ExecutionUnitOriginKind::ShellCommandStringPayload
         )
-        || setup.parent_execution_node_id != successor.parent_execution_node_id
+        || (setup.origin_kind == ExecutionUnitOriginKind::ShellCommandStringPayload
+            && setup.parent_execution_node_id != successor.parent_execution_node_id)
         || setup.parsed_scope.for_loops.is_empty()
         || setup.parsed_scope != successor.parsed_scope
     {
@@ -98,7 +99,11 @@ pub(super) fn foreground_completes_before<'a>(
     else {
         return false;
     };
-    let Some(earlier) = foreground_command(parsed, earlier) else {
+    let Some(first) = parsed.commands.get(earlier.command_ref.command_index).filter(|cmd| {
+        earlier.origin_kind == ExecutionUnitOriginKind::TopLevel
+            && cmd.span == earlier.command_ref.span
+            && cmd.control_flow_span.is_none()
+    }) else {
         return false;
     };
     while later.origin_kind != ExecutionUnitOriginKind::TopLevel {
@@ -115,7 +120,11 @@ pub(super) fn foreground_completes_before<'a>(
         .get(later.command_ref.command_index)
         .is_some_and(|command| {
             command.span == later.command_ref.span
-                && earlier.top_level_span.end_byte <= command.top_level_span.start_byte
+                && (parsed.success_required_before(first, command)
+                    || (first.shell_scope_span.is_none()
+                        && !first.in_pipeline
+                        && first.terminator != Some(StatementTerminator::Background)
+                        && first.top_level_span.end_byte <= command.top_level_span.start_byte))
         })
 }
 

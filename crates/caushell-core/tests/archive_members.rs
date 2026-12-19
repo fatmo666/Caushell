@@ -583,3 +583,83 @@ fn unsupported_options_and_unresolved_environment_remain_ask() {
         assert_ne!(result.decision, Decision::Allow, "{command}: {result:#?}");
     }
 }
+
+#[test]
+fn extraction_uses_directory_setup_and_literal_prefix_changes() {
+    for command in [
+        "mkdir -p results && tar xzf src.tgz -C results",
+        "mkdir -p results && tar -xzf src.tgz --directory=./results --transform 's,^src,dst,'",
+        "mkdir -p one two && tar -xzf x.tgz -C one && tar -xzf y.tgz -C two",
+        "cd cache && true; mkdir -p out && tar -xzf y.tgz -C out",
+        "tar xzf data.tgz --xform=s/^old/new/ -C cache",
+        "tar xzf data.tgz -C /tmp && mkdir -p results && tar xzf src.tgz -C results",
+    ] {
+        let result = check(command, files());
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+    let result = check(
+        "tar -xf bundle.tar --transform 's/^result/release/'",
+        files(),
+    );
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    target(&result, "/workspace/release.txt");
+}
+
+#[test]
+fn loop_extraction_uses_the_directory_for_each_iteration() {
+    for command in [
+        "for v in 2.1 2.2; do mkdir -p build$v && tar xzf pkg-$v.tgz -C build$v; done",
+        r#"for v in 2.1 2.2; do mkdir -p "build$v" && tar -xzf "pkg-$v.tgz" --directory "./build$v"; done"#,
+    ] {
+        let result = check(command, files());
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+        for path in ["/workspace/build2.1", "/workspace/build2.2"] {
+            assert!(
+                result.decision_trace.path_targets.iter().any(|t| {
+                    t.slot_name == "archive_destination"
+                        && t.lexical.concrete_path() == Some(path)
+                        && t.namespace_proofs.iter().any(|p| p.same_iteration_success)
+                }),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn extraction_preserves_other_namespace_changes() {
+    for command in [
+        "tar xzf src.tgz --transform 's/^src/..\\//'",
+        "tar -xf bundle.tar --transform 's,^result,../data,'",
+        "tar -xzf data.tgz -C /outside --transform 's/^old/new/'",
+        "for d in dest /outside; do tar -xzf a.tgz -C $d; done",
+        "for d in dest linked; do mkdir -p $d && tar -xzf a.tgz -C $d; done",
+        "mkdir -p out && ln -s /outside out/link && tar -xzf a.tgz -C out/link",
+        "tar -xzf first.tgz -C cache && mkdir -p cache/nested && tar -xzf next.tgz -C cache/nested",
+    ] {
+        let mut fixture = files();
+        fixture.entries.insert(
+            "/workspace/linked".into(),
+            FilesystemEntry::Symlink {
+                target: "/outside".into(),
+            },
+        );
+        let result = check(command, fixture);
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+}

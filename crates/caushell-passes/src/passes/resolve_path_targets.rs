@@ -222,7 +222,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     target.fact.source_node_id == pair.nonempty
                         && pair.empty.as_ref() == Some(&writer.fact.source_node_id)
                 })
-                || unzip_setup::completes_before_unzip(
+                || unzip_setup::completes_before_extraction(
                 target,
                 writer,
                 &records,
@@ -551,6 +551,24 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
             .bindings()
             .tilde_home_with_default(ctx.request().home.as_deref());
         if let Some(bound) = bound_invocation(record.result()) {
+            for (&effect_index, output) in &bound.archive_outputs {
+                if let caushell_profile::ArchiveOutput::Destinations(paths) = output {
+                    for path in paths {
+                        let mut destination = new_input(
+                            ctx,
+                            record.source_node_id(),
+                            format!("effect:{effect_index}"),
+                            crate::support::unzip::DESTINATION.into(),
+                            PathTargetOperation::Write,
+                            PathTargetAccess::Follow,
+                            PathResolution::Concrete { path: normalize_shell_path(path) },
+                            Some(path.clone()),
+                        );
+                        destination.namespace_write = true;
+                        inputs.push(destination);
+                    }
+                }
+            }
             for case in
                 effective_cwd_cases(ctx.execution_cwd_for_node(record.source_node_id()), cwd)
             {
@@ -564,22 +582,6 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                         && matches!(effect.target, EffectTarget::None)
                     {
                         continue;
-                    }
-                    if let Some(caushell_profile::ArchiveOutput::Destinations(paths)) =
-                        bound.archive_outputs.get(&effect_index)
-                    {
-                        for path in paths {
-                            inputs.push(new_input(
-                                ctx,
-                                record.source_node_id(),
-                                format!("effect:{effect_index}"),
-                                crate::support::unzip::DESTINATION.into(),
-                                PathTargetOperation::Write,
-                                PathTargetAccess::Follow,
-                                PathResolution::Concrete { path: normalize_shell_path(path) },
-                                Some(path.clone()),
-                            ));
-                        }
                     }
                     let start = inputs.len();
                     for target in targets.iter().filter(|t| t.effect_index == effect_index) {
@@ -756,7 +758,17 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             input.directory_anchor = Some(path.to_owned());
                         }
                         input.fact.implicit_incidental_cache = target.implicit_incidental_cache;
-                        if not_applicable {
+                        if crate::support::unzip::unknown_member_write(&input.fact)
+                            && matches!(bound.archive_outputs.get(&effect_index),
+                                Some(caushell_profile::ArchiveOutput::Destinations(paths)) if !paths.is_empty())
+                        {
+                            // Destinations carry the write scope, not a list of observed members.
+                            input.pending_resolution = false;
+                            input.fact.resolution = unresolved(
+                                SemanticGapKind::UnknownTarget,
+                                "archive member names are unknown",
+                            );
+                        } else if not_applicable {
                             input.pending_resolution = false;
                             input.fact.resolution = SemanticResolution::NotApplicable {
                                 reason: "content channel has no filesystem mutation target".into(),

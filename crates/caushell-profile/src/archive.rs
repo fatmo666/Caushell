@@ -3,8 +3,85 @@ pub struct ArchiveInvocation {
     pub archive: String,
     pub directories: Vec<String>,
     pub compressed: bool,
+    pub prefix_replacements: Vec<(String, String)>,
     /// Each filter uses the directory in effect at its position in argv.
     pub member_filters: Vec<(usize, String)>,
+}
+
+impl ArchiveInvocation {
+    pub fn output_name(&self, name: &str) -> String {
+        let mut name = name.to_owned();
+        for (from, to) in &self.prefix_replacements {
+            if name.starts_with(from) {
+                name.replace_range(..from.len(), to);
+            }
+        }
+        name
+    }
+}
+
+// A literal prefix replacement keeps the first component nonempty and preserves separators.
+fn prefix_replacement(expression: &str) -> Option<(String, String)> {
+    let mut rest = expression.strip_prefix('s')?.chars();
+    let sep = rest.next()?;
+    let mut parts = rest.as_str().split(sep);
+    let from = parts.next()?.strip_prefix('^')?;
+    let to = parts.next()?;
+    let literal = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    (parts.next()?.is_empty() && parts.next().is_none() && literal(from) && literal(to))
+        .then(|| (from.to_owned(), to.to_owned()))
+}
+
+pub fn gnu_tar_extractions(
+    resolved: &crate::ResolvedInvocationArtifact,
+    bindings: &crate::SessionBindings,
+) -> Result<Vec<ArchiveInvocation>, &'static str> {
+    let args = &resolved.materialized_projection.invocation.args;
+    let mut argv = Vec::with_capacity(args.len());
+    let mut fields = Vec::new();
+    let mut iteration = None;
+    for (i, arg) in args.iter().enumerate() {
+        let field = crate::argument_structure(arg);
+        if let Some(value) = field.exact_value() {
+            argv.push(value.to_owned());
+            continue;
+        }
+        let Some(caushell_types::RuntimeArgumentDomain::LiteralSet { .. }) =
+            &arg.runtime_argument_domain
+        else {
+            return Err("archive argv is incomplete");
+        };
+        let Some((variable, values, false)) = resolved
+            .projection
+            .args
+            .iter()
+            .find(|raw| raw.span == arg.span && raw.text == arg.text)
+            .and_then(|raw| crate::materialize::ordered_loop_fields(raw, bindings))
+        else {
+            return Err("archive argv is incomplete");
+        };
+        let key = (variable, values.len());
+        if field.fields != crate::ArgumentFieldCount::ExactlyOne
+            || iteration.as_ref().is_some_and(|prior| prior != &key)
+        {
+            return Err("archive fields do not share one iteration");
+        }
+        iteration = Some(key);
+        fields.push((i, values));
+        argv.push(String::new());
+    }
+    (0..iteration.map_or(1, |(_, count)| count))
+        .map(|n| {
+            for (index, values) in &fields {
+                argv[*index].clone_from(&values[n]);
+            }
+            gnu_tar_extraction(&argv)
+        })
+        .collect()
 }
 
 pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static str> {
@@ -17,6 +94,7 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
     let mut directories = Vec::new();
     let mut member_filters = Vec::new();
     let mut compressed = false;
+    let mut prefix_replacements = Vec::new();
     let mut options = true;
     let mut extracts = 0;
     let mut force_local = false;
@@ -56,6 +134,14 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
                     None,
                 ) => compressed = true,
                 ("force-local", None) => force_local = true,
+                ("transform" | "xform", _) => {
+                    let expr = match attached {
+                        Some(value) => value.into(),
+                        None => operand("")?,
+                    };
+                    prefix_replacements
+                        .push(prefix_replacement(&expr).ok_or("unsupported archive transform")?);
+                }
                 ("file", _) => {
                     let value = match attached {
                         Some(value) => value.into(),
@@ -108,6 +194,7 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
         archive,
         directories,
         compressed,
+        prefix_replacements,
         member_filters,
     })
 }

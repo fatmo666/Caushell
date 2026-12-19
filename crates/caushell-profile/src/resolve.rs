@@ -16486,6 +16486,7 @@ mod tests {
             shell_scope_span: None,
             subshell_span: None,
             control_flow_span: None,
+            outer_loop_end: None,
             top_level_span: empty_span(),
             span: empty_span(),
         };

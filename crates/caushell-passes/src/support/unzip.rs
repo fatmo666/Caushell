@@ -99,13 +99,16 @@ pub(crate) fn directory_write(fact: &PathTargetFact) -> bool {
 }
 
 pub(crate) fn unknown_member_write(fact: &PathTargetFact) -> bool {
-    fact.operation == PathTargetOperation::Write
-        && matches!(
-            &fact.lexical,
-            PathResolution::DerivedUnresolved {
-                rule: DerivedPathRule::ArchiveMembers,
-                reason: DerivedPathUnresolvedReason::UnknownArchiveMembers,
-                ..
-            }
-        )
+    fact.operation == PathTargetOperation::Write && unknown_members(&fact.lexical)
+}
+
+pub(crate) fn unknown_members(path: &PathResolution) -> bool {
+    matches!(
+        path,
+        PathResolution::DerivedUnresolved {
+            rule: DerivedPathRule::ArchiveMembers,
+            reason: DerivedPathUnresolvedReason::UnknownArchiveMembers,
+            ..
+        }
+    )
 }

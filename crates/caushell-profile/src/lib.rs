@@ -25,7 +25,7 @@ mod filesystem_impact;
 pub use filesystem_impact::FilesystemNamespaceImpact;
 pub use environment_snapshot::environment_observations;
 mod option_environment;
-pub use archive::{ArchiveInvocation, gnu_tar_extraction};
+pub use archive::{ArchiveInvocation, gnu_tar_extraction, gnu_tar_extractions};
 pub use configuration::{
     ConfigurationOption, ConfigurationParse, ConfigurationParseError, mark_configuration_pending,
     parse_configuration,

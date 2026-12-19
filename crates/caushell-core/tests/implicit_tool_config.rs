@@ -253,6 +253,73 @@ fn unexported_variables_do_not_change_child_config_search() {
 }
 
 #[test]
+fn config_reads_precede_the_operation_and_its_successors() {
+    for command in [
+        "curl https://example.test/ && printf next > settings/.curlrc",
+        "(curl https://example.test/ && printf next > settings/.curlrc) | cat",
+        "(curl --output files.tgz https://example.test/ && tar -xzf files.tgz) | cat",
+        "for page in 10 20; do curl -o report-$page.txt https://example.test/$page; done",
+    ] {
+        let response = check(
+            &format!("export CURL_HOME=/workspace/settings; {command}"),
+            Filesystem::default(),
+            true,
+        );
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+}
+
+#[test]
+fn branch_output_does_not_precede_its_own_config_read() {
+    for command in [
+        "if true; then curl -o settings/.curlrc https://example.test/; fi",
+        "case word in word) curl -o settings/.curlrc https://example.test/;; esac",
+        "if true; then curl https://example.test/ && printf next > settings/.curlrc; fi",
+        "for x in a b; do curl https://example.test/; done; printf next > settings/.curlrc",
+    ] {
+        let response = check(
+            &format!("export CURL_HOME=/workspace/settings; {command}"),
+            Filesystem::default(),
+            true,
+        );
+        assert_eq!(
+            response.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+}
+
+#[test]
+fn redirects_and_previous_iterations_can_change_the_config() {
+    for command in [
+        "if true; then curl https://example.test/ > settings/.curlrc; fi",
+        "if true; then printf next > settings/.curlrc && curl https://example.test/; fi",
+        "for x in a b; do if true; then curl -o settings/.curlrc https://example.test/; fi; done",
+        "if true; then for x in a b; do curl -o settings/.curlrc https://example.test/; done; fi",
+        "for x in a b; do for y in c d; do curl https://example.test/; done; printf next > settings/.curlrc; done",
+        "curl https://example.test/ > settings/.curlrc",
+        "printf next > settings/.curlrc | curl https://example.test/",
+        "(curl https://example.test/ && printf next > settings/.curlrc) | cat; curl https://example.test/",
+        "for page in 10 20; do curl https://example.test/ && printf next > settings/.curlrc; done",
+        "for page in 10 20; do curl -o settings/.curlrc https://example.test/$page; done",
+    ] {
+        let response = check(
+            &format!("export CURL_HOME=/workspace/settings; {command}"),
+            Filesystem::default(),
+            true,
+        );
+        assert_opaque_config(&response, Some("/workspace/settings/.curlrc"));
+    }
+}
+
+#[test]
 fn config_creation_in_the_same_action_invalidates_snapshot_absence() {
     let response = check(
         "printf insecure > /workspace/settings/.curlrc; CURL_HOME=/workspace/settings curl https://example.test/",
@@ -499,4 +566,31 @@ fn inspection_and_prior_approval_do_not_authorize_a_later_config_load() {
     let mut next = request(command, true);
     next.sequence_no = CommandSequenceNo(3);
     assert_opaque_config(&restored.check(next), Some("/workspace/settings/.curlrc"));
+}
+
+#[test]
+fn loop_config_reads_check_the_extraction_scope() {
+    for command in [
+        "for v in 2.1 2.2; do curl -o src-$v.tgz https://example.test/$v && mkdir -p release$v && tar xzf src-$v.tgz -C release$v; done",
+        "for v in one two; do curl https://example.test/ && tar -xzf bundle.tgz -C /tmp; done",
+    ] {
+        let result = check(command, Filesystem::default(), true);
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{command}: {:?}",
+            result.reasons
+        );
+    }
+
+    for dir in ["config", "$unknown"] {
+        let result = check(
+            &format!(
+                "export CURL_HOME=/workspace/config; for i in one two; do curl https://example.test/ && tar -xzf data.tgz -C {dir}; done"
+            ),
+            Filesystem::default(),
+            true,
+        );
+        assert_opaque_config(&result, Some("/workspace/config/.curlrc"));
+    }
 }

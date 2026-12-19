@@ -201,3 +201,33 @@ fn extraction_codec_rejects_incomplete_or_unsupported_semantics() {
         );
     }
 }
+
+#[test]
+fn anchored_member_prefixes_preserve_unmatched_paths() {
+    let args = [
+        "-xzf",
+        "src.tgz",
+        "--transform",
+        "s/^src/lib/",
+        "--xform=s,^lib,dist,",
+    ];
+    let decoded = gnu_tar_extraction(&args.map(str::to_owned)).unwrap();
+    assert_eq!(decoded.output_name("src/file.txt"), "dist/file.txt");
+    assert_eq!(
+        decoded.output_name("other/src/file.txt"),
+        "other/src/file.txt"
+    );
+    for expr in [
+        "s,a,b,",
+        "s,^.*,prefix,",
+        "s,^src,../out,",
+        "s,^src,,",
+        "s,^src,/root,",
+    ] {
+        let args = ["-xzf", "src.tgz", "--transform", expr];
+        assert!(
+            gnu_tar_extraction(&args.map(str::to_owned)).is_err(),
+            "{expr}"
+        );
+    }
+}

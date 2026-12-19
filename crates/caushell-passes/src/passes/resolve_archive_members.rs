@@ -1,7 +1,6 @@
 use caushell_profile::{
     ArchiveExtraction, ArchiveInvocation, ArchiveOutput, DerivedPathSource, EffectKind,
-    EffectTarget, ProfileRegistry, ResolveInvocationArtifactResult, argument_structure,
-    gnu_tar_extraction,
+    EffectTarget, ProfileRegistry, ResolveInvocationArtifactResult, gnu_tar_extractions,
 };
 use caushell_runner::{
     FileContentRead, MAX_FILE_CONTENT_BYTES, RunnerContext, SessionTransformPass, SessionView,
@@ -130,6 +129,47 @@ impl SessionTransformPass for ResolveArchiveMembersPass {
     }
 }
 
+pub(super) enum TarPlan<'a> {
+    Destinations(Vec<String>),
+    Inspect(ArchiveInvocation, &'a str),
+}
+
+pub(super) fn tar_plan<'a>(
+    record: ExecutionResolveRecordRef<'a>,
+    fallback: &'a str,
+) -> Result<TarPlan<'a>, String> {
+    let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
+        return Err("archive invocation is incomplete".into());
+    };
+    if resolved.bound.archive_extraction != Some(ArchiveExtraction::GnuTar)
+        || resolved.bound.operation_semantics_unresolved
+        || !resolved.bound.residuals.is_empty()
+        || resolved.materialized_projection.shell_expansion_unresolved
+        || record.static_input_cwd_unproven()
+    {
+        return Err("archive invocation is incomplete".into());
+    }
+    let mut variants = gnu_tar_extractions(resolved, record.bindings())?;
+    let cases = record.cwd_options(fallback);
+    if variants.iter().all(|v| v.compressed) {
+        let mut paths = std::collections::BTreeSet::new();
+        for cwd in cases {
+            let cwd = cwd.ok_or("archive input directory is unresolved")?;
+            for invocation in &variants {
+                paths.extend(extraction_destinations(invocation, cwd)?);
+            }
+        }
+        if !paths.is_empty() {
+            return Ok(TarPlan::Destinations(paths.into_iter().collect()));
+        }
+    } else if let [Some(cwd)] = cases.as_slice()
+        && variants.len() == 1
+    {
+        return Ok(TarPlan::Inspect(variants.remove(0), cwd));
+    }
+    Err("archive input is unresolved".into())
+}
+
 fn prove(
     session: SessionView<'_>,
     ctx: &RunnerContext,
@@ -138,36 +178,13 @@ fn prove(
     records: &[ExecutionResolveRecordRef<'_>],
     evidence: &mut ArchiveMembersEvidence,
 ) -> Result<ArchiveOutput, String> {
-    let ResolveInvocationArtifactResult::Resolved(resolved) = record.result() else {
-        unreachable!()
-    };
-    if resolved.bound.operation_semantics_unresolved
-        || !resolved.bound.residuals.is_empty()
-        || resolved.materialized_projection.shell_expansion_unresolved
-        || record.static_input_cwd_unproven()
-    {
-        return Err("archive invocation is incomplete".into());
-    }
-    let argv = resolved
-        .materialized_projection
-        .invocation
-        .args
-        .iter()
-        .map(|arg| argument_structure(arg).exact_value().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("archive argv is incomplete")?;
-    let invocation = gnu_tar_extraction(&argv)?;
-    let cases = record.cwd_options(&ctx.request().shell_state_before.cwd);
-    let cwd = match cases.as_slice() {
-        [Some(cwd)] => *cwd,
-        _ => return Err("archive input directory is unresolved".into()),
+    let (invocation, cwd) = match tar_plan(record, &ctx.request().shell_state_before.cwd)? {
+        TarPlan::Destinations(paths) => return Ok(ArchiveOutput::Destinations(paths)),
+        TarPlan::Inspect(invocation, cwd) => (invocation, cwd),
     };
     let archive = spelling(cwd, &invocation.archive);
     let view = ctx.filesystem_view();
     let mut namespace = NamespaceResolver::new(view.clone());
-    if invocation.compressed {
-        return extraction_destinations(&invocation, cwd);
-    }
     let (source_resolution, source_observations) =
         namespace.resolve(&archive, PathTargetAccess::Follow);
     evidence
@@ -212,7 +229,7 @@ fn prove(
                 | FileContentStatus::Unavailable
         )
     {
-        return extraction_destinations(&invocation, cwd);
+        return extraction_destinations(&invocation, cwd).map(ArchiveOutput::Destinations);
     }
     let bytes = read
         .complete_bytes(source, MAX_FILE_CONTENT_BYTES)
@@ -248,11 +265,11 @@ fn prove(
                 ));
             }
         }
-        return extraction_destinations(&invocation, cwd);
+        return extraction_destinations(&invocation, cwd).map(ArchiveOutput::Destinations);
     }
     let mut directory = cwd.to_string();
-    for operand in invocation.directories {
-        directory = spelling(&directory, &operand);
+    for operand in &invocation.directories {
+        directory = spelling(&directory, operand);
         let (resolution, observations) = namespace.resolve(&directory, PathTargetAccess::Follow);
         let linked = observations
             .iter()
@@ -272,7 +289,7 @@ fn prove(
                 member.order
             ));
         }
-        let target = spelling(&directory, &member.name);
+        let target = spelling(&directory, &invocation.output_name(&member.name));
         let (resolution, observations) = namespace.resolve(&target, PathTargetAccess::Follow);
         let linked = observations
             .iter()
@@ -311,7 +328,7 @@ fn ordinary_member(member: &caushell_types::ArchiveMemberEvidence) -> bool {
 fn extraction_destinations(
     invocation: &ArchiveInvocation,
     cwd: &str,
-) -> Result<ArchiveOutput, String> {
+) -> Result<Vec<String>, String> {
     let mut destinations = Vec::new();
     let mut directory = cwd.to_owned();
     let mut applied = 0;
@@ -326,7 +343,7 @@ fn extraction_destinations(
         if member.starts_with('/') || member.split('/').any(|c| c == "..") {
             return Err("archive member selection is absolute or traversing".into());
         }
-        destinations.push(spelling(&directory, member));
+        destinations.push(spelling(&directory, &invocation.output_name(member)));
     }
     if destinations.is_empty() {
         for operand in &invocation.directories {
@@ -334,7 +351,7 @@ fn extraction_destinations(
         }
         destinations.push(directory);
     }
-    Ok(ArchiveOutput::Destinations(destinations))
+    Ok(destinations)
 }
 
 fn spelling(base: &str, value: &str) -> String {
