@@ -2626,6 +2626,7 @@ pub enum NativeConfigurationSyntax {
     Bison,
     Go,
     Npx,
+    NodeTestSnapshots,
     Pnpm,
     Yarn,
     Javac,

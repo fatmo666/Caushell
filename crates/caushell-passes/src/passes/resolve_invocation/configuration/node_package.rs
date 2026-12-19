@@ -2,13 +2,61 @@ use std::path::Path;
 
 use caushell_profile::{
     BoundInvocation, BoundParameter, CommandLookupDomain, DispatchCommandSource, DispatchTarget,
-    Effect, EffectKind, EffectTarget, ProfileRegistry, SemanticType, SemanticValueResolution,
-    SlotName, ValueProjection, project_value,
+    Effect, EffectKind, EffectTarget, PathAccessKind, PathPurpose, ProfileRegistry, SemanticType,
+    SemanticValueResolution, SlotName, ToolConventionPathTarget, ValueProjection, project_value,
 };
 use serde_json::Value;
 
-use super::ConfigurationFiles;
+use super::{ConfigurationFiles, append_write_path, decoded_task_arguments};
 use crate::support::config_tasks::ManifestTaskDialect;
+
+pub(super) fn updates_snapshots(bound: &BoundInvocation) -> bool {
+    let has = |name: &str| bound.applied_modifiers.iter().any(|m| m.as_str() == name);
+    bound.form_id.as_str() != "information" && has("update_snapshots") && !has("inspect_only")
+}
+
+pub(super) fn resolve_snapshots(
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut BoundInvocation,
+) {
+    let selectors = decoded_task_arguments(bound, "test_selectors").unwrap_or_default();
+    if selectors.is_empty() || bound.applied_modifiers.iter().any(|m| m.as_str() == "related_tests") {
+        append_write_path(bound, None, None);
+        return;
+    }
+    for selector in selectors {
+        let Some((source, snapshot)) = snapshot_paths(cwd, files, &selector) else {
+            append_write_path(bound, None, None);
+            continue;
+        };
+        for (path, convention) in [(source, "snapshot.inline"), (snapshot, "snapshot.external")] {
+            let mut effect = Effect::new(EffectKind::WritePath);
+            effect.target = EffectTarget::ToolConventionPath(ToolConventionPathTarget {
+                path,
+                convention: convention.into(),
+                purpose: Some(PathPurpose::GenericOperand),
+            });
+            effect.path_access = Some(PathAccessKind::ContentOpen);
+            bound.effects.push(effect);
+        }
+    }
+}
+
+fn snapshot_paths(
+    cwd: Option<&str>,
+    files: &mut ConfigurationFiles<'_>,
+    selector: &str,
+) -> Option<(String, String)> {
+    let path = Path::new(cwd?).join(selector);
+    let source = path.to_str()?;
+    if !files.find(source).ok()??.is_regular(files.view) {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    let snapshot = path.parent()?.join("__snapshots__").join(format!("{name}.snap"));
+    Some((source.to_owned(), snapshot.to_str()?.to_owned()))
+}
 
 pub(super) fn resolve_npx(registry: &ProfileRegistry, bound: &mut BoundInvocation) {
     if bound.form_id.as_str() != "exec_package" {

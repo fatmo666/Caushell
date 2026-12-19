@@ -60,6 +60,7 @@ pub(super) fn resolve_native_configuration(
             | NativeConfigurationSyntax::Rake
             | NativeConfigurationSyntax::Maven
             | NativeConfigurationSyntax::Phpunit
+            | NativeConfigurationSyntax::NodeTestSnapshots
             | NativeConfigurationSyntax::Pnpm
             | NativeConfigurationSyntax::Yarn
             | NativeConfigurationSyntax::CTest
@@ -260,6 +261,8 @@ fn resolve_project_configuration(
         (NativeConfigurationSyntax::CTest | NativeConfigurationSyntax::Phpunit | NativeConfigurationSyntax::Bison, "information")
     ) || (syntax == NativeConfigurationSyntax::Bundler && !matches!(form, "exec_child" | "installed_gem_path"))
         || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
+        || (syntax == NativeConfigurationSyntax::NodeTestSnapshots
+            && !node_package::updates_snapshots(&resolved.bound))
         || (syntax == NativeConfigurationSyntax::Pnpm && form != "package_shorthand")
         || (syntax == NativeConfigurationSyntax::Yarn
             && node_package::yarn_binary(registry, &resolved.bound).is_none())
@@ -368,6 +371,9 @@ fn resolve_project_configuration(
             resolve_ctest_configuration(cwd, &mut files, &mut resolved.bound);
         }
         NativeConfigurationSyntax::Phpunit => phpunit::resolve(profile, cwd, &mut files, resolved),
+        NativeConfigurationSyntax::NodeTestSnapshots => {
+            node_package::resolve_snapshots(cwd, &mut files, &mut resolved.bound);
+        }
         NativeConfigurationSyntax::Pnpm => {
             node_package::resolve_pnpm(registry, cwd, &mut files, &mut resolved.bound);
         }

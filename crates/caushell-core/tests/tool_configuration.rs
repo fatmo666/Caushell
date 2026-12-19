@@ -1001,6 +1001,117 @@ fn node_package_bins_forward_argv_and_yarn_projects_keep_script_precedence() {
 }
 
 #[test]
+fn vitest_reporters_preserve_output_and_code_effects() {
+    for (args, expected) in [
+        ("run --reporter=dot", Decision::Allow),
+        ("--run --reporter default --reporter dot", Decision::Allow),
+        ("run --reporter=json --outputFile results.json", Decision::Allow),
+        ("run --reporter dot --outputFile=/outside/report", Decision::NeedApproval),
+        ("run --reporter /outside/custom-reporter.js", Decision::NeedApproval),
+        ("run --reporter", Decision::NeedApproval),
+    ] {
+        let response = check(&format!("npx vitest {args}"), Files::default());
+        assert_eq!(response.decision, expected, "{args}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn snapshot_updates_check_inline_and_external_writes() {
+    for command in [
+        "npx vitest run suite/example.test.ts -u",
+        "vitest --run --update suite/example.test.ts",
+        "yarn jest suite/example.test.ts -u",
+        "jest --runTestsByPath suite/example.test.ts --updateSnapshot",
+        "npx jest --update-snapshot suite/example.test.ts",
+    ] {
+        let files = || {
+            let mut view = Files::default()
+                .file("/workspace/package.json", "{}")
+                .file("/workspace/suite/example.test.ts", "")
+                .file("/workspace/suite/__snapshots__/example.test.ts.snap", "")
+                .file("/outside/target", "");
+            view.links.insert("/workspace/suite/__snapshots__/other.snap".into(), "/outside/target".into());
+            view
+        };
+        let response = check(command, files());
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+        for file in ["suite/example.test.ts", "suite/__snapshots__/example.test.ts.snap"] {
+            let path = format!("/workspace/{file}");
+            assert!(response.decision_trace.path_targets.iter().any(|target| {
+                target.operation == PathTargetOperation::Write
+                    && target.lexical.concrete_path() == Some(path.as_str())
+            }), "{command}: missing write to {path}");
+        }
+        for link in ["suite/example.test.ts", "suite/__snapshots__", "suite/__snapshots__/example.test.ts.snap"] {
+            let mut view = files();
+            view.links.insert(format!("/workspace/{link}"), "/outside/target".into());
+            let response = check(command, view);
+            assert_eq!(response.decision, Decision::NeedApproval, "{command}: {link}");
+        }
+    }
+    for command in [
+        "vitest run suite/example.ts /outside/other.ts -u",
+        "jest -u ../other.test.js",
+        "jest -u suite/example.ts --json --outputFile=/outside/report.json",
+        "vitest run -u suite/example.ts --outputFile /outside/report.json",
+    ] {
+        let files = Files::default()
+            .file("/workspace/suite/example.ts", "")
+            .file("/outside/other.ts", "")
+            .file("/other.test.js", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}: {:?}", response.reasons);
+    }
+}
+
+#[test]
+fn jest_inspection_skips_snapshot_writes_but_keeps_explicit_output() {
+    for command in [
+        "jest --listTests -u",
+        "jest --updateSnapshot --showConfig",
+        "npx jest --listTests suite/example.test.ts --update-snapshot",
+        "jest --showConfig -u --runTestsByPath suite/example.test.ts",
+        "jest -u --listTests --findRelatedTests src/math.ts",
+    ] {
+        let files = Files::default()
+            .file("/workspace/suite/example.test.ts", "")
+            .file("/workspace/src/math.ts", "");
+        let response = check(command, files);
+        assert_eq!(response.decision, Decision::Allow, "{command}: {:?}", response.reasons);
+        assert!(!response.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Write
+        }), "{command}");
+    }
+    let response = check(
+        "jest --listTests -u --json --outputFile=/outside/report.json",
+        Files::default(),
+    );
+    assert_eq!(response.decision, Decision::NeedApproval);
+    assert!(response.decision_trace.path_targets.iter().any(|target| {
+        target.operation == PathTargetOperation::Write
+            && target.lexical.concrete_path() == Some("/outside/report.json")
+    }));
+}
+
+#[test]
+fn snapshot_filters_are_not_write_targets() {
+    for command in [
+        "jest --findRelatedTests src/math.ts -u",
+        "jest -u 'example.*'",
+        "vitest run -u",
+        "vitest run -u example",
+    ] {
+        let response = check(command, Files::default().file("/workspace/src/math.ts", ""));
+        assert_eq!(response.decision, Decision::NeedApproval, "{command}");
+        let writes: Vec<_> = response.decision_trace.path_targets.iter()
+            .filter(|target| target.operation == PathTargetOperation::Write)
+            .map(|target| target.lexical.concrete_path())
+            .collect();
+        assert_eq!(writes, [None], "{command}");
+    }
+}
+
+#[test]
 fn rspec_config_uses_the_same_binding_as_cli_options() {
     let files = Files::default()
         .file("/workspace/.rspec", "require 'rspec/core/rake_task'\n\nRSpec::Core::RakeTask.new(:spec)\n--default-path ./\n--require './support files/helper'\n--color\n--format=d\n")
