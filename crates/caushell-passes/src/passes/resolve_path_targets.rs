@@ -52,6 +52,7 @@ struct Input {
     declared_namespace_effect: Option<PathNamespaceEffect>,
     namespace_effect: Option<caushell_types::PathNamespaceEffect>,
     directory_file_selection: Option<DirectoryFileSelection>,
+    input_patterns: Vec<caushell_profile::PathnamePattern>,
     move_from_dot_search: bool,
     relocation_scope: Option<entry_relocation::RelocationScope>,
 }
@@ -527,6 +528,7 @@ fn new_input(
         declared_namespace_effect: None,
         namespace_effect: None,
         directory_file_selection: None,
+        input_patterns: Vec::new(),
         move_from_dot_search: false,
         relocation_scope: None,
     }

@@ -164,6 +164,108 @@ fn has_command(r: &CheckResponse, name: &str) -> bool {
 }
 
 #[test]
+fn code_inputs_check_each_loop_path_as_a_file_or_directory() {
+    let result = check(
+        request(r#"for item in sub entry; do mocha "$item"; done"#),
+        Files::new(&["sub", "entry"]),
+    );
+    let target = result.decision_trace.path_targets.iter()
+        .find(|t| t.operation == PathTargetOperation::LoadCode).unwrap();
+    assert!(matches!(target.resolution, SemanticResolution::Resolved { .. }), "{target:?}");
+    for path in ["/workspace/sub/inner", "/workspace/entry"] {
+        assert!(target.observations.iter().any(|o| o.path == path), "{target:?}");
+    }
+    let result = check(
+        request(r#"for item in entry /opt/other; do mocha "$item"; done"#),
+        Files::new(&["entry"]),
+    );
+    assert!(result.decision_trace.findings.iter().any(|f| f.rule_id == RuleId::CodeLoadPath));
+}
+
+#[test]
+fn loop_literals_only_resolve_their_own_argument_origin() {
+    let run = |command| {
+        let mut req = request(command);
+        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::cwd_persistent();
+        req.shell_state_before = ShellStateSnapshot::new("/workspace")
+            .with_variable_knowledge(ShellStateKnowledge::ExportedOnly);
+        check(req, Files::new(&["sub", "entry"]))
+    };
+    let result = run(r#"for spec in sub entry; do mocha "$spec"; done"#);
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+
+    for command in [
+        r#"for spec in sub/*; do mocha "$spec"; done"#,
+        r#"for spec in sub entry; do read -r spec; mocha "$spec"; done"#,
+        r#"read -r other; for spec in sub entry; do mocha "$spec" "$other"; done"#,
+    ] {
+        let result = run(command);
+        assert_eq!(
+            result.decision, Decision::NeedApproval,
+            "{command}: {:?}", result.reasons
+        );
+        assert!(
+            result.decision_trace.findings.iter().any(|f| f.rule_id == RuleId::TaintedExecution),
+            "{command}: {:?}", result.reasons
+        );
+    }
+}
+
+#[test]
+fn code_input_globs_visit_matching_paths_and_keep_link_checks() {
+    let run = |command| {
+        let mut r = request(command);
+        r.shell_state_before.pathname = None;
+        check(r, Files::new(&["sub", ".link", "extra"]))
+    };
+    let result = run("mocha sub/i*");
+    let target = result.decision_trace.path_targets.iter()
+        .find(|t| t.operation == PathTargetOperation::LoadCode).unwrap();
+    assert!(matches!(target.resolution, SemanticResolution::Resolved { .. }), "{target:?}");
+    assert!(target.observations.iter().any(|o| o.path == "/workspace/sub/inner"));
+    assert!(!target.observations.iter().any(|o| o.path == "/workspace/.link"));
+    let result = run("mocha sub/i* missing/.l*");
+    assert!(result.decision_trace.path_targets.iter().any(|t| {
+        t.operation == PathTargetOperation::LoadCode
+            && matches!(t.resolution, SemanticResolution::Resolved { .. })
+    }));
+    for command in ["mocha sub/i* .l*", "mocha sub/i* .L*", "mocha .l*/inner"] {
+        let result = run(command);
+        assert!(result.decision_trace.findings.iter().any(|f| f.rule_id == RuleId::CodeLoadPath),
+            "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn code_input_globs_match_unicode_link_names_by_pattern() {
+    let run = |command| {
+        let mut req = request(command);
+        req.shell_state_before.pathname = None;
+        let mut files = Files::new(&["sub", ".link"]);
+        let mut link = files.dirs.get_mut("/workspace").unwrap().pop().unwrap();
+        link.name = "资料.txt".into();
+        files.dirs.get_mut("/workspace/sub").unwrap().push(link);
+        check(req, files)
+    };
+    let result = run("mocha sub/i*");
+    assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+    let result = run("mocha sub/*.txt");
+    assert_eq!(result.decision, Decision::NeedApproval);
+    assert!(result.decision_trace.findings.iter().any(|f| f.rule_id == RuleId::CodeLoadPath));
+}
+
+#[test]
+fn code_inputs_keep_unavailable_directory_evidence_unresolved() {
+    let mut files = Files::new(&["sub", "entry"]);
+    files.failure = Some(DirectoryReadStatus::Missing);
+    let result = check(request(r#"for item in sub entry; do mocha "$item"; done"#), files);
+    assert!(result.decision_trace.path_targets.iter().any(|target| {
+        target.operation == PathTargetOperation::LoadCode
+            && matches!(target.resolution, SemanticResolution::Unresolved { .. })
+    }));
+}
+
+#[test]
 fn native_fields_keep_byte_order_and_do_not_reparse_shell_text() {
     let names = [
         "z",

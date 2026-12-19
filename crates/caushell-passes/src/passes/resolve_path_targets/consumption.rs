@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use caushell_profile::{PathnamePattern, ProjectedInvocation, ResolveInvocationArtifactResult};
 use caushell_runner::{CwdPathContext, PendingMutation, RunnerContext};
 use caushell_types::{
     PathResolution, PathTargetAccess, PathTargetOperation, ProvenanceVariableValueState,
@@ -23,6 +25,20 @@ fn operation(purpose: ResolvedPathPurpose) -> Option<PathTargetOperation> {
         ResolvedPathPurpose::StartupConfig => Some(PathTargetOperation::StartupConfig),
         _ => None,
     }
+}
+
+fn input_pattern(
+    invocation: &ProjectedInvocation,
+    root: &str,
+    selector: &str,
+) -> Option<PathnamePattern> {
+    let relative = Path::new(selector).strip_prefix(root).ok()?;
+    let arg = invocation.args.iter().find(|arg| {
+        Path::new(arg.text.strip_prefix("./").unwrap_or(&arg.text)) == relative
+    })?;
+    let mut pattern = PathnamePattern::from_argument(arg, invocation.shell_kind).ok()??;
+    pattern.components.retain(|part| part.literal().as_deref() != Some("."));
+    pattern.supports_option_independent_match_bound().then_some(pattern)
 }
 
 pub(super) fn collect(ctx: &RunnerContext) -> Vec<Input> {
@@ -92,9 +108,10 @@ pub(super) fn collect(ctx: &RunnerContext) -> Vec<Input> {
                     .map(|record| collect_path_facts(&[record], cwd, home))
                     .unwrap_or_default()
             });
-        let candidate = paths
+        let matching = paths
             .iter()
-            .find(|path| path.slot_name == *slot_name && path.resolution == *resolution);
+            .filter(|path| path.slot_name == *slot_name && path.resolution == *resolution);
+        let candidate = matching.clone().next();
         let semantic_slot = candidate
             .and_then(|path| path.semantic_slot.as_ref())
             .map(|s| s.as_str())
@@ -161,6 +178,18 @@ pub(super) fn collect(ctx: &RunnerContext) -> Vec<Input> {
                 spelling,
             );
             input.cwd_dependent = cwd_dependent;
+            if operation == PathTargetOperation::LoadCode
+                && let PathResolution::BoundedPathSet { roots, may_escape: false } = resolution
+                && let [root] = roots.as_slice()
+                && let Some(record) = record
+                && let ResolveInvocationArtifactResult::Resolved(resolved) = record.result()
+            {
+                // A shared directory bound covers every operand in the slot.
+                input.input_patterns = matching.clone()
+                    .map(|path| input_pattern(&resolved.projection, root, path.content_selector.as_deref()?))
+                    .collect::<Option<_>>()
+                    .unwrap_or_default();
+            }
             if record
                 .and_then(|record| bound_invocation(record.result()))
                 .is_some_and(|bound| bound.operation_semantics_unresolved)

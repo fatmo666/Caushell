@@ -1,4 +1,4 @@
-//! Close a declared link-free directory/file write family under its namespace.
+//! Resolve bounded file and directory inputs and outputs.
 //! Observations do not assert that any output exists or grant write permission.
 use super::{Input, namespace_state::Baseline};
 use crate::path::namespace::{NamespaceResolver, unresolved};
@@ -72,9 +72,9 @@ pub(super) fn resolve(
                     evidence.roots.push(entry);
                 }
             }
-            queue.push((path, 0));
+            queue.push((path, 0, input.input_patterns.iter().collect::<Vec<_>>()));
         }
-        while let Some((path, depth)) = queue.pop() {
+        while let Some((path, depth, patterns)) = queue.pop() {
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -144,7 +144,8 @@ pub(super) fn resolve(
                 FilesystemEntry::Missing => {
                     return Err("directory write family changed during traversal".into());
                 }
-                FilesystemEntry::File if depth == 0 && accepts_file => continue,
+                FilesystemEntry::File if depth == 0
+                    && (accepts_file || input.fact.operation == PathTargetOperation::LoadCode) => continue,
                 FilesystemEntry::Directory => file_only = false,
                 _ => {
                     return Err(
@@ -162,6 +163,14 @@ pub(super) fn resolve(
                 );
             };
             for child in children {
+                // A directory matched by the final component includes its contents.
+                let matching = patterns.iter().copied().filter(|pattern| {
+                    pattern.components.get(depth)
+                        .is_none_or(|part| part.matches(&child.name, true, true))
+                });
+                if !patterns.is_empty() && matching.clone().next().is_none() {
+                    continue;
+                }
                 if child.kind == DirectoryEntryKind::Directory {
                     if matches!(input.directory_file_selection,
                         Some(DirectoryFileSelection::Generated { recursive: false, .. }))
@@ -226,7 +235,7 @@ pub(super) fn resolve(
                     entry: actual,
                 });
                 if child.kind == DirectoryEntryKind::Directory {
-                    queue.push((child_path, depth + 1));
+                    queue.push((child_path, depth + 1, matching.collect()));
                 }
             }
         }

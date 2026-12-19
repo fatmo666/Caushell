@@ -1,8 +1,8 @@
 use caushell_graph::{EdgeKind, NodeId};
 use caushell_parse::SourceSpan;
 use caushell_profile::{
-    BindingOrigin, BoundInvocation, BoundValue, EffectKind, ResolveInvocationArtifactResult,
-    ValueMaterialization,
+    BindingOrigin, BoundInvocation, BoundValue, EffectKind, ImplicitInputSource,
+    ResolveInvocationArtifactResult, ValueMaterialization,
 };
 use caushell_runner::{
     PendingMutation, RunnerContext, SessionTransformPass, SessionView,
@@ -11,8 +11,8 @@ use caushell_runner::{
 use caushell_types::{
     CommandSequenceNo, ProvenanceArtifact, ProvenanceConsumeKind, ProvenanceEdgeSemantics,
     ProvenanceMaterializedValueState, ProvenanceProduceKind, ProvenanceVariableValueState,
-    RuntimeInputCapture, RuntimeInputSource, SessionSummary, SessionVariableBinding,
-    SessionVariableValue,
+    RuntimeArgumentDomain, RuntimeInputCapture, RuntimeInputSource, SessionSummary,
+    SessionVariableBinding, SessionVariableValue,
 };
 
 use crate::support::{
@@ -798,10 +798,18 @@ fn collect_implicit_argument_provenance_mutations(
         };
         for parameter in &resolved.bound.bound_parameters {
             for (index, value) in parameter.values.iter().enumerate() {
-                let BoundValue::ImplicitInput { source, .. } = value else {
-                    continue;
+                let resolution = match value {
+                    // Every alternative has a literal origin. Keep the full set on the bound argument.
+                    BoundValue::ImplicitInput {
+                        source: ImplicitInputSource::ShellIteration,
+                        domain: Some(RuntimeArgumentDomain::LiteralSet { values }),
+                        ..
+                    } if !values.is_empty() => ValueMaterialization::Static,
+                    BoundValue::ImplicitInput { source, .. } => {
+                        ValueMaterialization::requires_implicit_input(*source)
+                    }
+                    BoundValue::Argument { .. } => continue,
                 };
-                let resolution = ValueMaterialization::requires_implicit_input(*source);
                 let Some(state) = materialized_value_state(&resolution) else {
                     continue;
                 };
