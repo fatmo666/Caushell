@@ -18,6 +18,45 @@ fn resolved(registry: &ProfileRegistry, source: &str) -> BoundInvocation {
 }
 
 #[test]
+fn go_nm_reads_object_paths_after_its_own_options() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for command in [
+        "go tool nm -sort name -size a.o 'second file'",
+        "go tool nm -type -sort=size a.o 'second file'",
+        "go tool nm -n -- a.o 'second file'",
+    ] {
+        let bound = resolved(&registry, command);
+        assert!(!bound.operation_semantics_unresolved, "{command}");
+        let paths: Vec<_> = bound
+            .bound_parameters
+            .iter()
+            .filter(|p| p.name.as_str() == "object_paths")
+            .flat_map(|p| &p.values)
+            .map(|value| match value {
+                BoundValue::Argument { text, .. } => text.as_str(),
+                other => panic!("{command}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, ["a.o", "second file"], "{command}");
+        assert!(bound.effects.iter().any(|e| e.kind == EffectKind::ReadPath));
+    }
+}
+
+#[test]
+fn jq_version_does_not_consume_filter_inputs() {
+    let registry = ProfileRegistry::built_in().unwrap();
+    for command in ["jq --version", "jq -V"] {
+        let bound = resolved(&registry, command);
+        assert_eq!(bound.form_id.as_str(), "version_information");
+        assert!(bound.effects.is_empty(), "{command}");
+    }
+    for command in ["jq -f --version", "jq --arg name -V '.'", "jq . -- --version"] {
+        let bound = resolved(&registry, command);
+        assert_ne!(bound.form_id.as_str(), "version_information", "{command}");
+    }
+}
+
+#[test]
 fn rust_format_checks_read_every_file_without_rewriting_it() {
     let registry = ProfileRegistry::built_in().unwrap();
     for source in [
@@ -189,6 +228,7 @@ fn repository_queries_own_native_filters_and_do_not_create_host_writes() {
         ("git bundle verify -", "verify_bundle_stdin"),
         ("git ls-tree -r HEAD path/in/tree", "inspect_tree"),
         ("git rev-list --all", "inspect_revision_list"),
+        ("git --no-pager log --children HEAD", "inspect_history_no_pager"),
         ("git status --short", "inspect_worktree_status"),
         ("git merge-base main topic", "inspect_merge_base"),
         (

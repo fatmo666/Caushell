@@ -1372,7 +1372,7 @@ subcommands:
                 kind: none
             - {kind: open_interactive_escape_surface, target: {kind: none}, surface: {kind: pager, requires_stdout_tty: true, capabilities: [spawn_shell, run_command, launch_external_editor]}}
       modifiers:
-        - {id: history_modes, matcher: {kind: any_flag, flags: ["--oneline", "--all", "--graph", "--no-decorate", "--source", "--reverse", "--first-parent"]}}
+        - {id: history_modes, matcher: {kind: any_flag, flags: ["--oneline", "--all", "--graph", "--no-decorate", "--source", "--reverse", "--first-parent", "--children"]}}
         - id: history_ancestry
           matcher: {kind: any_flag, flags: [--ancestry-path]}
           parameters:

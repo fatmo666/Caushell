@@ -11,6 +11,11 @@ trust:
 
 
 forms:
+  - id: version_information
+    selector: {kind: has_argument_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '\A(?:-V|--version)\z'}}
+    parameters: [{name: ignored_tail, semantic: {kind: plain_value}, binding: {kind: remaining_args}, cardinality: optional_many}]
+    stream_contract: {stdin_mode: ignored, stdout_mode: data, stderr_mode: data}
+
   # -n disables the implicit first input, not input/inputs inside a filter.
   # Only complete scalar literals prove no reads here. Strings with backslashes
   # are excluded, so jq interpolation cannot manufacture a false guarantee.
