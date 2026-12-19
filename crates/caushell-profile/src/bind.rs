@@ -63,6 +63,11 @@ impl InvocationShape {
     }
 
     pub(crate) fn observe_positional_width(&mut self, arg: &crate::ProjectedArg) {
+        if let Some(shape) = arg.pathname_alternatives() {
+            self.positional_templates.insert(self.positional_args.len(), shape);
+            self.exact_positional_count = None;
+            return;
+        }
         if let Some(count) = self.exact_positional_count {
             self.exact_positional_count = (arg.runtime_data && arg.implicit_input_source.is_none()
                 || crate::argument_structure(arg).fields == crate::ArgumentFieldCount::ExactlyOne)
@@ -4834,7 +4839,10 @@ fn form_matches(form: &Form, shape: &InvocationShape) -> bool {
 // A known argv boundary does not prove the value-dependent native operation.
 // Keep the legacy exact-shape path allocation-free when no text template exists.
 fn scoped_selector_certainty(selector: &SelectorExpr, shape: &InvocationShape) -> Option<bool> {
-    if shape.argument_templates.is_empty() && shape.template_modifier_parameters.is_empty() {
+    if shape.argument_templates.is_empty()
+        && shape.positional_templates.is_empty()
+        && shape.template_modifier_parameters.is_empty()
+    {
         return Some(selector_matches(selector, shape));
     }
     match selector {

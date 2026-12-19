@@ -3593,15 +3593,14 @@ fn materialize_pathname_fields(
         frame = Err("pathname execution frame is incomplete".into());
     }
     let writes_after_expansion = frame.as_ref().is_ok_and(|value| *value);
-    let mut proofs = super::pathname_fields::observe(
+    let (mut proofs, alternatives) = super::pathname_fields::observe(
         ctx,
         &entry.source_node_id.0,
-        &resolved.projection.args,
+        resolved,
         &entry.bindings,
         entry.shell_kind,
         &cwd,
         frame.map(|_| ()),
-        resolved.bound.operation_semantics_unresolved || !resolved.bound.residuals.is_empty(),
     );
     if proofs.is_empty() {
         return;
@@ -3667,8 +3666,8 @@ fn materialize_pathname_fields(
     entry.bindings.set_pathname_fields(proofs);
     entry.result = match envelope.or(exact_read_only) {
         Some(resolved) => ResolveInvocationArtifactResult::Resolved(resolved),
-        None => resolve_invocation_artifact_with_bindings(
-            registry, source_command, runtime_context, &entry.bindings,
+        None => caushell_profile::resolve_invocation_artifact_with_argument_proofs(
+            registry, source_command, runtime_context, &entry.bindings, &[], &alternatives,
         ),
     };
 }

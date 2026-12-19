@@ -2568,6 +2568,8 @@ pub struct ArgumentFieldsProof {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentFieldLayout {
     Exact(Vec<String>),
+    /// Possible spellings of each generated pathname, with no ordering or count.
+    PathnameAlternatives { literal: String, matches: Vec<String> },
     Optional(crate::OptionalBashField),
 }
 
@@ -2575,7 +2577,7 @@ impl ArgumentFieldsProof {
     pub fn exact_fields(&self) -> Option<&[String]> {
         match &self.layout {
             ArgumentFieldLayout::Exact(fields) => Some(fields),
-            ArgumentFieldLayout::Optional(_) => None,
+            ArgumentFieldLayout::PathnameAlternatives { .. } | ArgumentFieldLayout::Optional(_) => None,
         }
     }
 }
@@ -2651,6 +2653,16 @@ pub(crate) fn materialize_projected_invocation_with_argument_fields(
                             args.push(field);
                             arg_resolutions.push(ValueMaterialization::ResolvedShellWord { value: text.clone() });
                         }
+                        continue;
+                    }
+                    ArgumentFieldLayout::PathnameAlternatives { literal, matches } => {
+                        let mut field = original.clone();
+                        field.runtime_argument_domain =
+                            Some(caushell_types::RuntimeArgumentDomain::LiteralSet {
+                                values: matches.iter().chain([literal]).cloned().collect(),
+                            });
+                        args.push(field);
+                        arg_resolutions.push(ValueMaterialization::Static);
                         continue;
                     }
                     ArgumentFieldLayout::Optional(shape) if supports_region_alternatives => {

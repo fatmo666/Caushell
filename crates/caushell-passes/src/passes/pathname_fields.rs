@@ -2,8 +2,8 @@ use caushell_parse::{CommandFact, ParsedCommandArtifact};
 use caushell_profile::{
     ArgumentBindingSource, ArgumentFieldLayout, ArgumentFieldsProof, ArgumentOwnership,
     BoundArgumentMaterialization, BoundInvocation, BoundParameter, BoundValue, CommandProfile,
-    Effect, EffectKind, EffectTarget, InvocationRuntimeContext, PathnamePattern, ProfileRegistry,
-    ProjectedArg,
+    Effect, EffectKind, EffectTarget, InvocationRuntimeContext, PathPurpose, PathnamePattern,
+    PositionalBindingSource, ProfileRegistry, ProjectedArg,
     ResolveInvocationArtifactResult, ResolvedInvocationArtifact, SemanticType, SessionBindings,
     ValueProjection, resolve_invocation_artifact_with_argument_proofs,
 };
@@ -19,13 +19,16 @@ use crate::path::{checked_metadata_mutation_for_target, namespace::NamespaceReso
 pub(super) fn observe(
     ctx: &mut RunnerContext,
     node_id: &str,
-    args: &[ProjectedArg],
+    original: &ResolvedInvocationArtifact,
     bindings: &SessionBindings,
     shell: ShellKind,
     cwd: &EffectiveCwd,
     frame: Result<(), String>,
-    exact_fields_required: bool,
-) -> Vec<PathnameFieldsEvidence> {
+) -> (Vec<PathnameFieldsEvidence>, Vec<ArgumentFieldsProof>) {
+    let args = &original.projection.args;
+    let bound = &original.bound;
+    let exact_fields_required = bound.operation_semantics_unresolved || !bound.residuals.is_empty();
+    let mut alternatives = Vec::new();
     let mut proofs = Vec::new();
     for arg in args {
         let parsed = PathnamePattern::from_argument(arg, shell);
@@ -58,13 +61,24 @@ pub(super) fn observe(
             if shell != ShellKind::Bash {
                 return Err("pathname shell dialect is unsupported".into());
             }
-            expand(ctx, &parsed?.unwrap(), &mut proof, bindings.pathname_noglob())
+            expand(
+                ctx,
+                &parsed?.unwrap(),
+                &mut proof,
+                bindings.pathname_noglob(),
+                exact_fields_required && is_variadic_code_input(bound, arg),
+            )
         });
         match result {
-            Ok(fields) => {
+            Ok(ArgumentFieldLayout::Exact(fields)) => {
                 proof.complete = true;
                 proof.fields = fields;
             }
+            Ok(layout) => alternatives.push(ArgumentFieldsProof {
+                span: arg.span.clone(),
+                source_word: arg.text.clone(),
+                layout,
+            }),
             Err(reason) => proof.gap = Some(reason),
         }
         proofs.push(proof);
@@ -79,14 +93,22 @@ pub(super) fn observe(
             })
         })
         .collect::<Vec<_>>();
-    let count = fixed.len() + proofs.iter().map(|p| p.fields.len()).sum::<usize>();
-    let bytes = fixed.iter().map(|a| a.text.len()).sum::<usize>()
+    let mut count = fixed.len() + proofs.iter().map(|p| p.fields.len()).sum::<usize>();
+    let mut bytes = fixed.iter().map(|a| a.text.len()).sum::<usize>()
         + proofs
             .iter()
             .flat_map(|p| &p.fields)
             .map(String::len)
             .sum::<usize>();
+    for alternative in &alternatives {
+        if let ArgumentFieldLayout::PathnameAlternatives { literal, matches } = &alternative.layout
+        {
+            count += matches.len().max(1);
+            bytes += matches.iter().map(String::len).sum::<usize>().max(literal.len());
+        }
+    }
     if count > 4096 || bytes > 262_144 {
+        alternatives.clear();
         for proof in &mut proofs {
             proof.complete = false;
             proof.exact_fields_required = true;
@@ -96,7 +118,23 @@ pub(super) fn observe(
             proof.gap = Some("pathname argv budget exceeded".into());
         }
     }
-    proofs
+    (proofs, alternatives)
+}
+
+fn is_variadic_code_input(bound: &BoundInvocation, arg: &ProjectedArg) -> bool {
+    bound.bound_parameters.iter().any(|parameter| {
+        matches!(&parameter.semantic, SemanticType::Path(path)
+            if path.purpose == Some(PathPurpose::InProcessCode))
+            && parameter.values.iter().any(|value| {
+                matches!(value, BoundValue::Argument {
+                    span,
+                    binding_source: ArgumentBindingSource::Positional {
+                        kind: PositionalBindingSource::RemainingPositionals,
+                    },
+                    ..
+                } if *span == arg.span)
+            })
+    })
 }
 
 /// Reuse a complete zero-match observation when the shell retains the literal
@@ -633,9 +671,10 @@ fn expand(
     pattern: &PathnamePattern,
     proof: &mut PathnameFieldsEvidence,
     noglob: Option<bool>,
-) -> Result<Vec<String>, String> {
+    operand_names: bool,
+) -> Result<ArgumentFieldLayout, String> {
     if noglob == Some(true) {
-        return Ok(vec![pattern.literal.clone()]);
+        return Ok(ArgumentFieldLayout::Exact(vec![pattern.literal.clone()]));
     }
     let Some(options) = proof.shell_options.clone() else {
         if pattern.supports_option_independent_match_bound() {
@@ -649,8 +688,16 @@ fn expand(
                     unicode: true,
                     skip_dots: false,
                     bounded: true,
+                    operand_names,
                 },
             )?;
+            if operand_names {
+                // The shell can also retain the pattern itself when nothing matches.
+                return Ok(ArgumentFieldLayout::PathnameAlternatives {
+                    literal: pattern.literal.clone(),
+                    matches: search.fields,
+                });
+            }
             retain_small_match_bound(pattern, proof, &search.fields);
         }
         return Err("pathname shell options are not observed".into());
@@ -682,6 +729,7 @@ fn expand(
             unicode,
             skip_dots: options.globskipdots,
             bounded: !known_collation,
+            operand_names: false,
         },
     )?;
     let mut fields = search.fields;
@@ -702,7 +750,7 @@ fn expand(
     if fields.is_empty() && !options.nullglob {
         fields.push(pattern.literal.clone());
     }
-    Ok(fields)
+    Ok(ArgumentFieldLayout::Exact(fields))
 }
 
 fn retain_small_match_bound(
@@ -727,6 +775,7 @@ fn retain_small_match_bound(
 }
 
 struct Matching {
+    operand_names: bool,
     dotglob: bool,
     nocase: bool,
     unicode: bool,
@@ -838,7 +887,9 @@ fn collect_matches(
                     .complete_entries(&path, DirectoryReadLimits::default())
                     .ok_or("pathname directory observation is incomplete")?;
                 for entry in entries {
-                    if matching.nocase && matching.unicode && !entry.name.is_ascii() {
+                    if matching.nocase && matching.unicode && !entry.name.is_ascii()
+                        && !matching.operand_names
+                    {
                         return Err("non-ASCII case-folded pathname is unsupported".into());
                     }
                     if component.matches_in_locale(

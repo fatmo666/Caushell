@@ -584,6 +584,9 @@ pub fn argument_structure(arg: &ProjectedArg) -> ArgumentStructure {
         }
         return incomplete_word(String::new(), true);
     }
+    if let Some(shape) = arg.pathname_alternatives() {
+        return shape;
+    }
     if let Some(prefix) = &arg.lexical_field_prefix
         && !arg.runtime_data
         && arg.implicit_input_source.is_none()
@@ -1040,6 +1043,27 @@ pub fn argument_structure(arg: &ProjectedArg) -> ArgumentStructure {
         exact,
         spelling: Some(spelling),
         pathname_generation,
+    }
+}
+
+impl ProjectedArg {
+    pub(crate) fn pathname_alternatives(&self) -> Option<ArgumentStructure> {
+        let caushell_types::RuntimeArgumentDomain::LiteralSet { values } =
+            self.runtime_argument_domain.as_ref()?
+        else {
+            return None;
+        };
+        if self.runtime_data || self.implicit_input_source.is_some() || values.is_empty() {
+            return None;
+        }
+        Some(ArgumentStructure {
+            fields: ArgumentFieldCount::ZeroOrMore,
+            static_prefix: String::new(),
+            static_suffix: String::new(),
+            exact: false,
+            spelling: Some(vec![SpellingPart::LiteralAlternatives(values.clone())]),
+            pathname_generation: true,
+        })
     }
 }
 

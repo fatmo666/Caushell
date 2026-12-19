@@ -255,6 +255,59 @@ fn code_input_globs_match_unicode_link_names_by_pattern() {
 }
 
 #[test]
+fn code_input_globs_use_observed_operand_names_without_claiming_exact_argv() {
+    for (command, names) in [
+        ("mocha *.js", &["main.js"][..]),
+        ("mocha *.js", &["main.js", "other.js", "-notes.txt", ".link"][..]),
+        ("mocha --bail *.spec.js", &["a.spec.js", "b.spec.js"][..]),
+        ("qunit *.js", &["suite.js", "another.js"][..]),
+        ("mocha *.js *.spec.cjs", &["suite.js", "other.spec.cjs"][..]),
+        ("mocha *.js", &["main.js", "资料.txt"][..]),
+        ("mocha *.js", &["测试.js", "main.js"][..]),
+        ("mocha main.js *", &["main.js", "init"][..]),
+    ] {
+        let result = check(without_pathname_options(command), Files::new(names));
+        assert_eq!(result.decision, Decision::Allow, "{command}: {names:?}: {:?}", result.reasons);
+        let proof = proofs(&result)[0];
+        assert!(!proof.complete && proof.fields.is_empty());
+        let paths = result.decision_trace.path_targets.iter()
+            .filter(|path| path.operation == PathTargetOperation::LoadCode)
+            .flat_map(|path| &path.observations).collect::<Vec<_>>();
+        for name in names.iter().filter(|name| name.ends_with(".js")) {
+            assert!(paths.iter().any(|path| path.path == format!("/workspace/{name}")), "{paths:?}");
+        }
+    }
+}
+
+#[test]
+fn code_input_globs_preserve_controls_and_path_checks() {
+    for (command, names) in [
+        ("mocha *.js", &["main.js", "--require=setup.js"][..]),
+        ("mocha *.js", &["--config=other.js"][..]),
+        ("mocha *.js", &["main.js", "-rSETUP.JS"][..]),
+        ("qunit *.js", &["main.js", "--require=setup.js"][..]),
+        ("mocha *", &["init", "project"][..]),
+        ("mocha *.js /opt/other.js", &["main.js"][..]),
+        ("mocha *.js --reporter json --reporter-option output=/opt/out", &["main.js"][..]),
+    ] {
+        let result = check(without_pathname_options(command), Files::new(names));
+        assert_eq!(result.decision, Decision::NeedApproval, "{command}: {names:?}: {:?}", result.reasons);
+    }
+    let run = |files| check(without_pathname_options("mocha *.js"), files);
+    let mut files = Files::new(&["main.js", ".link"]);
+    files.dirs.get_mut("/workspace").unwrap()[1].name = "alias.js".into();
+    let linked = run(files);
+    assert!(linked.decision_trace.findings.iter().any(|f| f.rule_id == RuleId::CodeLoadPath),
+        "{:?}", linked.reasons);
+    let mut files = Files::new(&["main.js"]);
+    files.failure = Some(DirectoryReadStatus::Missing);
+    assert_eq!(run(files).decision, Decision::NeedApproval);
+    let mut files = Files::new(&["main.js"]);
+    files.changed = true;
+    assert_eq!(run(files).decision, Decision::NeedApproval);
+}
+
+#[test]
 fn code_inputs_keep_unavailable_directory_evidence_unresolved() {
     let mut files = Files::new(&["sub", "entry"]);
     files.failure = Some(DirectoryReadStatus::Missing);
