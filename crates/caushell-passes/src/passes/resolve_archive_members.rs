@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use caushell_profile::{
     ArchiveExtraction, ArchiveInvocation, ArchiveOutput, DerivedPathSource, EffectKind,
     EffectTarget, ProfileRegistry, ResolveInvocationArtifactResult, gnu_tar_extractions,
@@ -20,12 +22,14 @@ use crate::support::{
 };
 
 pub struct ResolveArchiveMembersPass {
-    registry: ProfileRegistry,
+    registry: Arc<ProfileRegistry>,
 }
 
 impl ResolveArchiveMembersPass {
-    pub fn new(registry: ProfileRegistry) -> Self {
-        Self { registry }
+    pub fn new(registry: impl Into<Arc<ProfileRegistry>>) -> Self {
+        Self {
+            registry: registry.into(),
+        }
     }
 }
 

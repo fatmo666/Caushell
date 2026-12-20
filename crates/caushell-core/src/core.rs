@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use caushell_config::{LoadConfigError, load_config_from_path};
@@ -828,25 +829,27 @@ fn terminal_escape_optional_read(
 }
 
 fn build_default_runner(registry: ProfileRegistry) -> PassRunner {
+    let registry = Arc::new(registry);
     let mut runner = PassRunner::new();
     runner.register_request_transform_pass(ParseCommandPass);
     runner.register_session_transform_pass(ProjectTopLevelCommandsPass);
     runner.register_session_transform_pass(ExtractAliasBindingsPass);
-    runner.register_session_transform_pass(ResolveInvocationPass::new(registry.clone()));
+    runner.register_session_transform_pass(ResolveInvocationPass::new(Arc::clone(&registry)));
     runner.register_session_transform_pass(ExtractFunctionBindingsPass);
     runner.register_session_transform_pass(ComputeEffectiveCwdPass);
     runner.register_session_transform_pass(ExtractCurrentWorkingDirectoryPass);
     runner.register_session_transform_pass(ExtractPipelineFlowPass);
     runner.register_session_transform_pass(caushell_passes::DiscoverToolConfigInputsPass::new(
-        registry.clone(),
+        Arc::clone(&registry),
     ));
     runner.register_session_transform_pass(caushell_passes::ResolveToolConfigurationPass::new(
-        registry.clone(),
+        Arc::clone(&registry),
     ));
     runner.register_session_transform_pass(ExtractImportedPackageProvenancePass);
     runner.register_session_transform_pass(ExtractVariableBindingIntentPass);
-    runner
-        .register_session_transform_pass(caushell_passes::ResolveArchiveMembersPass::new(registry.clone()));
+    runner.register_session_transform_pass(caushell_passes::ResolveArchiveMembersPass::new(
+        Arc::clone(&registry),
+    ));
     runner.register_session_transform_pass(caushell_passes::ObserveStdoutRecordsPass);
     runner.register_session_transform_pass(caushell_passes::ValidatePathnameFieldsPass);
     runner.register_session_transform_pass(ExtractPathFactsPass);

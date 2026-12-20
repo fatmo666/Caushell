@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, collections::BTreeSet};
+use std::{cell::OnceCell, collections::BTreeSet, sync::Arc};
 
 use caushell_parse::{ParseStatus, StatementTerminator};
 use caushell_profile::{
@@ -26,12 +26,14 @@ use crate::support::ruby_shell_words::ruby_shell_words;
 use crate::support::{ExecutionResolveRecordRef, graph_backed_execution_resolve_records};
 
 pub struct DiscoverToolConfigInputsPass {
-    registry: ProfileRegistry,
+    registry: Arc<ProfileRegistry>,
 }
 
 impl DiscoverToolConfigInputsPass {
-    pub fn new(registry: ProfileRegistry) -> Self {
-        Self { registry }
+    pub fn new(registry: impl Into<Arc<ProfileRegistry>>) -> Self {
+        Self {
+            registry: registry.into(),
+        }
     }
 }
 

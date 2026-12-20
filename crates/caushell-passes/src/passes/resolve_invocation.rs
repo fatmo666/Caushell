@@ -56,12 +56,14 @@ const MAX_ALIAS_EXPANSION_HOPS: usize = 8;
 #[path = "observed_xargs_tests.rs"]
 mod observed_xargs_tests;
 pub struct ResolveInvocationPass {
-    registry: ProfileRegistry,
+    registry: Arc<ProfileRegistry>,
 }
 
 impl ResolveInvocationPass {
-    pub fn new(registry: ProfileRegistry) -> Self {
-        Self { registry }
+    pub fn new(registry: impl Into<Arc<ProfileRegistry>>) -> Self {
+        Self {
+            registry: registry.into(),
+        }
     }
 }
 

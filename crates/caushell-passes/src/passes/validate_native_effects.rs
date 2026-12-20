@@ -2,7 +2,7 @@
 //! may retire only its consumer's native-byte gap after strict argv binding
 //! and the existing target resolver have accounted for every child effect.
 //! Policy guards still decide whether those effects are authorized.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use caushell_profile::{
     BoundInvocation, BoundValue, CommandProfile, Effect, EffectKind, EffectTarget,
@@ -22,11 +22,13 @@ use caushell_types::{
 };
 
 pub struct ValidateNativeEffectsPass {
-    registry: ProfileRegistry,
+    registry: Arc<ProfileRegistry>,
 }
 impl ValidateNativeEffectsPass {
-    pub fn new(registry: ProfileRegistry) -> Self {
-        Self { registry }
+    pub fn new(registry: impl Into<Arc<ProfileRegistry>>) -> Self {
+        Self {
+            registry: registry.into(),
+        }
     }
 }
 

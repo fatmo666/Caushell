@@ -33,12 +33,14 @@ use crate::support::{
 };
 
 pub struct ResolveToolConfigurationPass {
-    registry: ProfileRegistry,
+    registry: Arc<ProfileRegistry>,
 }
 
 impl ResolveToolConfigurationPass {
-    pub fn new(registry: ProfileRegistry) -> Self {
-        Self { registry }
+    pub fn new(registry: impl Into<Arc<ProfileRegistry>>) -> Self {
+        Self {
+            registry: registry.into(),
+        }
     }
 }
 
