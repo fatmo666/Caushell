@@ -681,48 +681,6 @@ impl SessionStore {
             .join(format!("{}.jsonl", session_log_file_stem(session_id)))
     }
 
-    pub fn compact_log_after_snapshot(
-        &self,
-        session_id: &SessionId,
-        retain_tail_event_count: u64,
-    ) -> Result<(), SessionStoreError> {
-        let Some(snapshot) = self.read_snapshot(session_id)? else {
-            return Ok(());
-        };
-
-        self.compact_log_up_to(
-            session_id,
-            snapshot
-                .last_event_index
-                .saturating_sub(retain_tail_event_count),
-        )
-    }
-
-    fn compact_log_up_to(
-        &self,
-        session_id: &SessionId,
-        through_event_index: u64,
-    ) -> Result<(), SessionStoreError> {
-        if through_event_index == 0 {
-            return Ok(());
-        }
-
-        let retained_events = self.read_log_events(session_id, through_event_index)?;
-        let path = self.session_log_path(session_id);
-        let temp_path = path.with_extension("jsonl.compact.tmp");
-
-        {
-            let mut temp_file = open_private_truncate(&temp_path)?;
-            for event in &retained_events {
-                append_event_jsonl(&mut temp_file, event)?;
-            }
-            temp_file.sync_data()?;
-        }
-
-        fs::rename(&temp_path, &path)?;
-        Ok(())
-    }
-
     fn read_log_events(
         &self,
         session_id: &SessionId,
@@ -776,11 +734,6 @@ impl SessionStoreMaterializer {
         self.store
             .materialize_event_with_connection(&self.conn, event)
     }
-
-    pub fn write_snapshot(&mut self, snapshot: &SessionSnapshot) -> Result<(), SessionStoreError> {
-        self.store
-            .write_snapshot_with_connection(&self.conn, snapshot)
-    }
 }
 
 impl SessionLogWriter {
@@ -832,37 +785,6 @@ impl SessionLogWriter {
             File::open(self.store.session_logs_dir())?.sync_all()?;
             File::open(&self.store.root_dir)?.sync_all()?;
         }
-        Ok(())
-    }
-
-    pub fn compact_up_to(
-        &mut self,
-        session_id: &SessionId,
-        through_event_index: u64,
-    ) -> Result<(), SessionStoreError> {
-        if through_event_index == 0 {
-            return Ok(());
-        }
-
-        let existing_file = if let Some(file) = self.files.get_mut(session_id) {
-            file.sync_data()?;
-            true
-        } else {
-            false
-        };
-
-        self.store
-            .compact_log_up_to(session_id, through_event_index)?;
-
-        let path = self.store.session_log_path(session_id);
-
-        let retained_events = self.store.read_log_events(session_id, 0)?;
-        if existing_file || !retained_events.is_empty() {
-            let reopened = open_private_append(&path)?;
-            self.files.insert(session_id.clone(), reopened);
-        }
-        self.unsynced_event_counts.insert(session_id.clone(), 0);
-
         Ok(())
     }
 }

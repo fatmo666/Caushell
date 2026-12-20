@@ -26,7 +26,6 @@ use caushell_runtime_security::{
 };
 use caushell_store::{
     SessionListPageRequest, SessionOverviewPageRequest, SessionStore, SessionStoreError,
-    SessionStoreMaterializer,
 };
 use caushell_types::{
     AliasHistoryQueryResponse, CheckResponse, ClaudeSessionRequest, ClaudeStartupStatus,
@@ -63,7 +62,6 @@ pub enum CliError {
     Core(ShellQueryCoreError),
     InitStore(SessionStoreError),
     Store(SessionStoreError),
-    SnapshotWorkerDisconnected,
     Io(io::Error),
     InvalidArguments(String),
     UnsupportedPlatform(&'static str),
@@ -102,9 +100,6 @@ impl std::fmt::Display for CliError {
             Self::Core(error) => write!(f, "caushell core failure: {error}"),
             Self::InitStore(error) => write!(f, "failed to initialize caushell store: {error}"),
             Self::Store(error) => write!(f, "caushell store failure: {error}"),
-            Self::SnapshotWorkerDisconnected => {
-                write!(f, "caushell snapshot worker channel disconnected")
-            }
             Self::Io(error) => write!(f, "caushell I/O failure: {error}"),
             Self::InvalidArguments(message) => {
                 write!(f, "invalid caushell arguments: {message}")
@@ -193,8 +188,7 @@ impl std::error::Error for CliError {
             Self::UnsupportedPlatform(_)
             | Self::InvalidArguments(_)
             | Self::EmptySocketResponse
-            | Self::UnexpectedRuntimeResponse { .. }
-            | Self::SnapshotWorkerDisconnected => None,
+            | Self::UnexpectedRuntimeResponse { .. } => None,
         }
     }
 }
@@ -253,11 +247,6 @@ impl From<caushell_graph::GraphError> for CliError {
     }
 }
 
-enum SnapshotCommand {
-    Update(SessionEvent),
-    Shutdown,
-}
-
 enum MaterializeCommand {
     Event(SessionEvent),
     Shutdown,
@@ -268,15 +257,9 @@ enum LogCommand {
         event: SessionEvent,
         durable_ack: Sender<Result<(), String>>,
     },
-    Compact {
-        session_id: SessionId,
-        through_event_index: u64,
-    },
     Shutdown,
 }
 
-const CHECKPOINT_EVENT_INTERVAL: u64 = 25;
-const LOG_RETENTION_TAIL_EVENT_COUNT: u64 = 32;
 const DAEMON_RUN_LOCK_FILE_NAME: &str = "daemon.run.lock";
 
 #[derive(Debug, Clone)]
@@ -337,152 +320,10 @@ pub struct SessionRepairResult {
     pub snapshot_last_event_index: Option<u64>,
 }
 
-#[derive(Debug)]
-struct CheckpointSessionState {
-    state: SessionState,
-    applied_event_index: u64,
-    last_checkpoint_event_index: u64,
-}
-
-fn checkpoint_due(checkpoint_state: &CheckpointSessionState) -> bool {
-    checkpoint_state
-        .applied_event_index
-        .saturating_sub(checkpoint_state.last_checkpoint_event_index)
-        >= CHECKPOINT_EVENT_INTERVAL
-}
-
-fn restore_checkpoint_session_state(
-    store: &SessionStore,
-    session_id: &SessionId,
-) -> Result<CheckpointSessionState, CliError> {
-    let last_checkpoint_event_index = store
-        .read_snapshot(session_id)?
-        .map(|snapshot| snapshot.last_event_index)
-        .unwrap_or(0);
-    let (state, applied_event_index) = restore_session_state_from_store(store, session_id)?;
-
-    Ok(CheckpointSessionState {
-        state,
-        applied_event_index,
-        last_checkpoint_event_index,
-    })
-}
-
-fn write_checkpoint_snapshot(
-    writer: &mut SessionStoreMaterializer,
-    session_id: &SessionId,
-    checkpoint_state: &mut CheckpointSessionState,
-) -> Result<(), SessionStoreError> {
-    let mut snapshot = SessionSnapshot::new(
-        session_id.clone(),
-        checkpoint_state.applied_event_index,
-        checkpoint_state.state.summary().clone(),
-        checkpoint_state.state.graph().to_snapshot(),
-    );
-    snapshot.approval_state = checkpoint_state.state.approval_state().clone();
-    writer.write_snapshot(&snapshot)?;
-    checkpoint_state.last_checkpoint_event_index = checkpoint_state.applied_event_index;
-    Ok(())
-}
-
-fn spawn_checkpoint_worker(
-    store: SessionStore,
-    rx: Receiver<SnapshotCommand>,
-    log_tx: Sender<LogCommand>,
-) -> Result<JoinHandle<()>, SessionStoreError> {
-    let mut snapshot_writer = store.open_materializer()?;
-    let handle = thread::spawn(move || {
-        let mut states: BTreeMap<SessionId, CheckpointSessionState> = BTreeMap::new();
-        let mut failed_sessions = std::collections::BTreeSet::new();
-
-        while let Ok(command) = rx.recv() {
-            match command {
-                SnapshotCommand::Update(event) => {
-                    let session_id = event.session_id.clone();
-                    if failed_sessions.contains(&session_id) {
-                        continue;
-                    }
-                    if !states.contains_key(&session_id) {
-                        match restore_checkpoint_session_state(&store, &session_id) {
-                            Ok(state) => {
-                                states.insert(session_id.clone(), state);
-                            }
-                            Err(_) => {
-                                failed_sessions.insert(session_id);
-                                continue;
-                            }
-                        }
-                    }
-
-                    let Some(checkpoint_state) = states.get_mut(&session_id) else {
-                        continue;
-                    };
-                    if event.event_index > checkpoint_state.applied_event_index
-                        && apply_state_effect(&mut checkpoint_state.state, &event).is_err()
-                    {
-                        // Never checkpoint past an event we could not replay.
-                        failed_sessions.insert(session_id.clone());
-                        states.remove(&session_id);
-                        continue;
-                    }
-                    checkpoint_state.applied_event_index =
-                        checkpoint_state.applied_event_index.max(event.event_index);
-
-                    if !checkpoint_due(checkpoint_state) {
-                        continue;
-                    }
-                    if write_checkpoint_snapshot(
-                        &mut snapshot_writer,
-                        &session_id,
-                        checkpoint_state,
-                    )
-                    .is_err()
-                    {
-                        continue;
-                    }
-                    let _ = log_tx.send(LogCommand::Compact {
-                        session_id: session_id.clone(),
-                        through_event_index: checkpoint_state
-                            .applied_event_index
-                            .saturating_sub(LOG_RETENTION_TAIL_EVENT_COUNT),
-                    });
-                }
-                SnapshotCommand::Shutdown => {
-                    for (session_id, checkpoint_state) in states.iter_mut() {
-                        if checkpoint_state.applied_event_index
-                            > checkpoint_state.last_checkpoint_event_index
-                        {
-                            if write_checkpoint_snapshot(
-                                &mut snapshot_writer,
-                                session_id,
-                                checkpoint_state,
-                            )
-                            .is_err()
-                            {
-                                continue;
-                            }
-                            let _ = log_tx.send(LogCommand::Compact {
-                                session_id: session_id.clone(),
-                                through_event_index: checkpoint_state
-                                    .applied_event_index
-                                    .saturating_sub(LOG_RETENTION_TAIL_EVENT_COUNT),
-                            });
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-    });
-
-    Ok(handle)
-}
-
 fn spawn_event_writer(
     store: SessionStore,
     rx: Receiver<LogCommand>,
     materialize_tx: Sender<MaterializeCommand>,
-    snapshot_tx: Sender<SnapshotCommand>,
 ) -> Result<JoinHandle<()>, SessionStoreError> {
     let mut log_writer = store.open_log_writer()?;
     let handle = thread::spawn(move || {
@@ -497,21 +338,8 @@ fn spawn_event_writer(
                         let _ = durable_ack.send(Err(error));
                         break;
                     }
-                    let _ = materialize_tx.send(MaterializeCommand::Event(event.clone()));
-                    let _ = snapshot_tx.send(SnapshotCommand::Update(event));
+                    let _ = materialize_tx.send(MaterializeCommand::Event(event));
                     let _ = durable_ack.send(Ok(()));
-                }
-                LogCommand::Compact {
-                    session_id,
-                    through_event_index,
-                } => {
-                    if log_writer
-                        .compact_up_to(&session_id, through_event_index)
-                        .is_err()
-                    {
-                        let _ = log_writer.sync_all();
-                        break;
-                    }
                 }
                 LogCommand::Shutdown => {
                     let _ = log_writer.sync_all();
@@ -554,8 +382,6 @@ pub struct CliRuntime {
     log_worker: Option<JoinHandle<()>>,
     materialize_tx: Option<Sender<MaterializeCommand>>,
     materialize_worker: Option<JoinHandle<()>>,
-    snapshot_tx: Option<Sender<SnapshotCommand>>,
-    snapshot_worker: Option<JoinHandle<()>>,
     // A failed WAL ACK leaves acceptance ambiguous. Refuse further requests;
     // recovery must read the durable log rather than resend a command.
     persistence_failure: Option<String>,
@@ -589,47 +415,26 @@ impl CliRuntime {
         let config_reload = config_path.map(ConfigReloadState::new);
         let identity = RuntimeIdentity::from_env();
 
-        let (
-            store,
-            next_event_index_by_session,
-            log_tx,
-            log_worker,
-            materialize_tx,
-            materialize_worker,
-            snapshot_tx,
-            snapshot_worker,
-        ) = if let Some(store_root) = store_root {
-            let store = SessionStore::new(store_root);
-            store.initialize_database().map_err(CliError::InitStore)?;
-            let (log_tx, log_rx): (Sender<LogCommand>, Receiver<LogCommand>) = mpsc::channel();
-            let (snapshot_tx, snapshot_rx): (Sender<SnapshotCommand>, Receiver<SnapshotCommand>) =
-                mpsc::channel();
-            let (materialize_tx, materialize_worker) =
-                spawn_materializer_worker(store.clone()).map_err(CliError::InitStore)?;
-            let log_worker = spawn_event_writer(
-                store.clone(),
-                log_rx,
-                materialize_tx.clone(),
-                snapshot_tx.clone(),
-            )
-            .map_err(CliError::InitStore)?;
-            let snapshot_worker =
-                spawn_checkpoint_worker(store.clone(), snapshot_rx, log_tx.clone())
+        let (store, log_tx, log_worker, materialize_tx, materialize_worker) =
+            if let Some(store_root) = store_root {
+                let store = SessionStore::new(store_root);
+                store.initialize_database().map_err(CliError::InitStore)?;
+                let (log_tx, log_rx): (Sender<LogCommand>, Receiver<LogCommand>) = mpsc::channel();
+                let (materialize_tx, materialize_worker) =
+                    spawn_materializer_worker(store.clone()).map_err(CliError::InitStore)?;
+                let log_worker = spawn_event_writer(store.clone(), log_rx, materialize_tx.clone())
                     .map_err(CliError::InitStore)?;
 
-            (
-                Some(store),
-                BTreeMap::new(),
-                Some(log_tx),
-                Some(log_worker),
-                Some(materialize_tx),
-                Some(materialize_worker),
-                Some(snapshot_tx),
-                Some(snapshot_worker),
-            )
-        } else {
-            (None, BTreeMap::new(), None, None, None, None, None, None)
-        };
+                (
+                    Some(store),
+                    Some(log_tx),
+                    Some(log_worker),
+                    Some(materialize_tx),
+                    Some(materialize_worker),
+                )
+            } else {
+                (None, None, None, None, None)
+            };
 
         Ok(Self {
             core,
@@ -637,13 +442,11 @@ impl CliRuntime {
             config_reload,
             identity,
             store,
-            next_event_index_by_session,
+            next_event_index_by_session: BTreeMap::new(),
             log_tx,
             log_worker,
             materialize_tx,
             materialize_worker,
-            snapshot_tx,
-            snapshot_worker,
             persistence_failure: None,
         })
     }
@@ -1001,21 +804,6 @@ impl Drop for CliRuntime {
         if let Some(handle) = self.materialize_worker.take() {
             let _ = handle.join();
         }
-
-        if let Some(tx) = self.snapshot_tx.take() {
-            let _ = tx.send(SnapshotCommand::Shutdown);
-        }
-
-        if let Some(handle) = self.snapshot_worker.take() {
-            let _ = handle.join();
-        }
-
-        if let Some(store) = &self.store {
-            for session_id in self.next_event_index_by_session.keys() {
-                let _ =
-                    store.compact_log_after_snapshot(session_id, LOG_RETENTION_TAIL_EVENT_COUNT);
-            }
-        }
     }
 }
 
@@ -1024,10 +812,8 @@ fn restore_session_state_from_store(
     session_id: &SessionId,
 ) -> Result<(SessionState, u64), CliError> {
     let (mut state, last_event_index) = if let Some(snapshot) = store.read_snapshot(session_id)? {
-        (
-            SessionState::from_snapshot(snapshot.clone())?,
-            snapshot.last_event_index,
-        )
+        let last_event_index = snapshot.last_event_index;
+        (SessionState::from_snapshot(snapshot)?, last_event_index)
     } else {
         (SessionState::new(), 0)
     };
@@ -1052,13 +838,14 @@ fn validate_restore_tail(
     last_event_index: u64,
     tail_events: Vec<SessionEvent>,
 ) -> Result<Vec<SessionEvent>, CliError> {
-    let mut validated = Vec::with_capacity(tail_events.len());
-    let mut seen_event_indices: BTreeMap<u64, SessionEvent> = BTreeMap::new();
-    let mut seen_sequences: BTreeMap<(TailSequenceScope, u64), SessionEvent> = BTreeMap::new();
+    let mut validated: Vec<SessionEvent> = Vec::with_capacity(tail_events.len());
+    let mut seen_event_indices: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut seen_sequences: BTreeMap<(TailSequenceScope, u64), usize> = BTreeMap::new();
     let mut previous_event_index = last_event_index;
 
     for event in tail_events {
-        if let Some(previous) = seen_event_indices.get(&event.event_index) {
+        if let Some(&position) = seen_event_indices.get(&event.event_index) {
+            let previous = &validated[position];
             if previous == &event {
                 continue;
             }
@@ -1086,7 +873,8 @@ fn validate_restore_tail(
 
         if let Some((scope, sequence_no)) = tail_sequence_key(&event) {
             let key = (scope, sequence_no);
-            if let Some(previous) = seen_sequences.get(&key) {
+            if let Some(&position) = seen_sequences.get(&key) {
+                let previous = &validated[position];
                 if previous != &event {
                     return Err(corrupt_session_log(
                         session_id,
@@ -1101,11 +889,11 @@ fn validate_restore_tail(
                 }
                 continue;
             }
-            seen_sequences.insert(key, event.clone());
+            seen_sequences.insert(key, validated.len());
         }
 
         previous_event_index = event.event_index;
-        seen_event_indices.insert(event.event_index, event.clone());
+        seen_event_indices.insert(event.event_index, validated.len());
         validated.push(event);
     }
 
@@ -2881,8 +2669,8 @@ mod tests {
 
         let store = caushell_store::SessionStore::new(&store_root);
         let events = store.read_events(&session_id).unwrap();
-        let snapshot = store.read_snapshot(&session_id).unwrap().unwrap();
-        let persisted = serde_json::to_string(&(events.clone(), snapshot)).unwrap();
+        assert!(store.read_snapshot(&session_id).unwrap().is_none());
+        let persisted = serde_json::to_string(&events).unwrap();
         assert!(!persisted.contains(hook_value));
         assert!(!persisted.contains(export_value));
         for event in &events {
@@ -3112,71 +2900,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_checkpoint_write_or_replay_never_authorizes_log_compaction() {
-        use caushell_types::{
-            ApprovalAuthority, ApprovalRequest, ApprovalResponse, CheckId, CommandSequenceNo,
-        };
-        for failure in ["snapshot_write", "replay"] {
-            let root = temp_store_root(failure);
-            let store = initialized_store(&root);
-            if failure == "snapshot_write" {
-                store.open_connection().unwrap().execute_batch(
-                    "CREATE TRIGGER fail_snapshot BEFORE INSERT ON snapshots BEGIN SELECT RAISE(FAIL, 'injected'); END;"
-                ).unwrap();
-            }
-            let (snapshot_tx, snapshot_rx) = std::sync::mpsc::channel();
-            let (log_tx, log_rx) = std::sync::mpsc::channel();
-            let worker =
-                super::spawn_checkpoint_worker(store.clone(), snapshot_rx, log_tx).unwrap();
-            let session = SessionId::new("sess-1");
-            let mut first = 1;
-            if failure == "replay" {
-                let check_id = CheckId {
-                    session_id: session.clone(),
-                    sequence_no: CommandSequenceNo(1),
-                };
-                snapshot_tx
-                    .send(super::SnapshotCommand::Update(SessionEvent {
-                        session_id: session.clone(),
-                        event_index: 1,
-                        observed_at_ms: 1,
-                        kind: SessionEventKind::Approval {
-                            request: ApprovalRequest {
-                                check_id: check_id.clone(),
-                                state_revision: 0,
-                                approved: true,
-                                authority: ApprovalAuthority::SimulatedUser,
-                            },
-                            response: ApprovalResponse {
-                                check_id,
-                                approved: true,
-                                state_revision: 1,
-                            },
-                        },
-                    }))
-                    .unwrap();
-                first = 2;
-            }
-            for index in first..=60 {
-                snapshot_tx
-                    .send(super::SnapshotCommand::Update(sample_check_event(
-                        &session, index, index, "pwd",
-                    )))
-                    .unwrap();
-            }
-            snapshot_tx.send(super::SnapshotCommand::Shutdown).unwrap();
-            worker.join().unwrap();
-            assert_eq!(
-                log_rx.try_iter().count(),
-                0,
-                "{failure}: no unsafe compact command"
-            );
-            assert!(store.read_snapshot(&session).unwrap().is_none());
-            fs::remove_dir_all(root).unwrap();
-        }
-    }
-
-    #[test]
     fn accepted_check_is_durable_before_ack_and_writer_failure_is_fail_stop() {
         let root = temp_store_root("durable-ack");
         let mut runtime = create_runtime(None, Some(&root)).unwrap();
@@ -3354,7 +3077,7 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_budget_survives_pending_approval_log_replay_and_checkpoint_compaction() {
+    fn exhausted_budget_survives_pending_approval_and_full_log_replay() {
         use caushell_types::{ApprovalAuthority, ApprovalRequest, CheckIntent};
         for judge in [false, true] {
             let root = temp_store_root("budget-recovery");
@@ -3417,19 +3140,13 @@ mod tests {
                     Decision::NeedApproval
                 );
             }
-            assert!(
-                initialized_store(&root)
-                    .read_snapshot(&SessionId::new("sess-1"))
-                    .unwrap()
-                    .unwrap()
-                    .graph
-                    .nodes
-                    .iter()
-                    .any(|n| matches!(
-                        n.kind,
-                        caushell_types::SessionGraphNodeKindSnapshot::AnalysisIncomplete { .. }
-                    ))
-            );
+            let store = initialized_store(&root);
+            let session = SessionId::new("sess-1");
+            let (state, _) = super::restore_session_state_from_store(&store, &session).unwrap();
+            assert!(state.graph().nodes().any(|node| matches!(
+                node.kind,
+                caushell_graph::NodeKind::AnalysisIncomplete { .. }
+            )));
             fs::remove_dir_all(root).unwrap();
             fs::remove_file(path).unwrap();
         }
@@ -3476,22 +3193,10 @@ policy:
         let events = store
             .read_events(session_id)
             .expect("expected event log to be readable");
-        let mut state = caushell_core::SessionState::new();
-
-        for event in events
-            .iter()
-            .filter(|event| event.event_index <= last_event_index)
-        {
-            super::apply_state_effect(&mut state, event)
-                .expect("expected historical event replay to succeed");
-        }
-
-        let snapshot = SessionSnapshot::new(
-            session_id.clone(),
-            last_event_index,
-            state.summary().clone(),
-            state.graph().to_snapshot(),
-        );
+        let end = events.partition_point(|event| event.event_index <= last_event_index);
+        let snapshot = super::build_session_snapshot(session_id, &events[..end])
+            .unwrap()
+            .unwrap();
 
         store
             .write_snapshot(&snapshot)
@@ -3843,7 +3548,7 @@ policy:
     }
 
     #[test]
-    fn serve_stdio_persists_events_and_snapshot_when_store_is_configured() {
+    fn serve_stdio_persists_events_without_writing_a_snapshot() {
         let store_root = temp_store_root("persist");
         let mut runtime = create_runtime(None, Some(&store_root))
             .expect("expected persisted runtime to initialize");
@@ -3871,8 +3576,8 @@ policy:
         assert!(
             store
                 .read_snapshot(&SessionId::new("sess-1"))
-                .expect("expected persisted snapshot to be readable")
-                .is_some()
+                .expect("expected snapshot read to succeed")
+                .is_none()
         );
 
         fs::remove_dir_all(store_root).expect("expected temp store root to be removed");
@@ -4277,18 +3982,13 @@ policy:
 
         let session_id = SessionId::new("sess-1");
         let store = caushell_store::SessionStore::new(&store_root);
-        let snapshot = store
-            .read_snapshot(&session_id)
-            .expect("expected snapshot read to succeed")
-            .expect("expected snapshot to exist");
-        let original_events = store
-            .read_events(&session_id)
-            .expect("expected event log to be readable");
-
-        assert_eq!(snapshot.last_event_index, 2);
+        let original_events = store.read_events(&session_id).unwrap();
         assert_eq!(original_events.len(), 2);
-
         rewrite_snapshot_at_event_index(&store, &session_id, 1);
+        let original_snapshot = store.read_snapshot(&session_id).unwrap().unwrap();
+        store
+            .replace_session_log(&session_id, &original_events[1..])
+            .unwrap();
 
         let mut restarted_runtime = create_runtime(None, Some(&store_root))
             .expect("expected restarted runtime to initialize");
@@ -4306,21 +4006,23 @@ policy:
             .read_events(&session_id)
             .expect("expected event log to stay readable");
 
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[2].event_index, 3);
-        match &events[2].kind {
-            SessionEventKind::Check { request, .. } => {
-                assert_eq!(request.sequence_no.0, 3);
-            }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], original_events[1]);
+        assert_eq!(events[1].event_index, 3);
+        match &events[1].kind {
+            SessionEventKind::Check { request, .. } => assert_eq!(request.sequence_no.0, 3),
             other => panic!("expected check event, got {other:?}"),
         }
-
-        let restored_snapshot = store
-            .read_snapshot(&session_id)
-            .expect("expected restored snapshot read to succeed")
-            .expect("expected restored snapshot to exist");
-
-        assert_eq!(restored_snapshot.last_event_index, 3);
+        assert_eq!(
+            store.read_snapshot(&session_id).unwrap().unwrap(),
+            original_snapshot
+        );
+        let (state, last) = super::restore_session_state_from_store(&store, &session_id).unwrap();
+        assert_eq!(last, 3);
+        assert_eq!(
+            state.summary().variable_binding("SCRIPT").unwrap().value,
+            caushell_types::SessionVariableValue::exact_scalar("build.sh")
+        );
 
         fs::remove_dir_all(store_root).expect("expected temp store root to be removed");
     }
@@ -4383,8 +4085,8 @@ policy:
     }
 
     #[test]
-    fn serve_stdio_compacts_log_after_checkpoint_but_preserves_restore() {
-        let store_root = temp_store_root("checkpoint-compaction");
+    fn serve_stdio_retains_and_restores_the_complete_log() {
+        let store_root = temp_store_root("full-log");
         let session_id = SessionId::new("sess-1");
 
         {
@@ -4402,17 +4104,14 @@ policy:
         }
 
         let store = caushell_store::SessionStore::new(&store_root);
-        let events = store
-            .read_events(&session_id)
-            .expect("expected compacted event log to be readable");
-        assert!(!events.is_empty());
-        assert!(events.len() < 70);
-        assert_eq!(
+        let events = store.read_events(&session_id).unwrap();
+        assert!(store.read_snapshot(&session_id).unwrap().is_none());
+        assert_eq!(events.len(), 70);
+        assert!(
             events
-                .last()
-                .expect("expected retained log tail to be non-empty")
-                .event_index,
-            70
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e.event_index == i as u64 + 1)
         );
 
         let mut restarted_runtime = create_runtime(None, Some(&store_root))
@@ -4426,16 +4125,11 @@ policy:
 
         drop(restarted_runtime);
 
-        let restored_events = store
-            .read_events(&session_id)
-            .expect("expected post-restore event log to stay readable");
-        assert_eq!(
-            restored_events
-                .last()
-                .expect("expected retained log tail to be non-empty")
-                .event_index,
-            71
-        );
+        let restored_events = store.read_events(&session_id).unwrap();
+        assert_eq!(restored_events.len(), 71);
+        assert_eq!(&restored_events[..70], &events);
+        assert_eq!(restored_events[70].event_index, 71);
+        assert!(store.read_snapshot(&session_id).unwrap().is_none());
 
         fs::remove_dir_all(store_root).expect("expected temp store root to be removed");
     }
@@ -4473,13 +4167,6 @@ policy:
 
         let session_id = SessionId::new("sess-1");
         let store = caushell_store::SessionStore::new(&store_root);
-        assert!(
-            store
-                .read_snapshot(&session_id)
-                .expect("expected snapshot read to succeed")
-                .is_some()
-        );
-
         rewrite_snapshot_at_event_index(&store, &session_id, 1);
 
         let mut restarted_runtime = create_runtime(Some(&policy_path), Some(&store_root))
