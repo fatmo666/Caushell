@@ -73,7 +73,7 @@ impl<'a> ExecutionResolveRecordRef<'a> {
         self.0.inherited_scope.static_input_cwd_unproven
     }
 
-    pub(crate) fn parsed_scope(&self) -> &'a caushell_parse::ParsedCommandArtifact {
+    pub(crate) fn parsed_scope(&self) -> &'a std::sync::Arc<caushell_parse::ParsedCommandArtifact> {
         &self.0.parsed_scope
     }
 

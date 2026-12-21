@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use crate::PendingMutation;
 use crate::nested::NestedPayloadRecord;
@@ -69,7 +70,7 @@ impl UnresolvedDispatchRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCommandScope {
     pub scope_node_id: NodeId,
-    pub parsed: ParsedCommandArtifact,
+    pub parsed: Arc<ParsedCommandArtifact>,
     pub command_node_ids: Vec<NodeId>,
 }
 
@@ -81,7 +82,7 @@ pub struct ShellRedirectionScope {
     pub representative_record_node_id: Option<NodeId>,
     pub origin_kind: ExecutionUnitOriginKind,
     pub origin_locator: ExecutionUnitOriginLocator,
-    pub parsed: ParsedCommandArtifact,
+    pub parsed: Arc<ParsedCommandArtifact>,
     pub depth: u8,
     pub root_command_index: usize,
     pub is_request_scope: bool,
@@ -99,7 +100,7 @@ pub struct ShellRedirectionUnit {
 impl ParsedCommandScope {
     pub fn new(
         scope_node_id: NodeId,
-        parsed: ParsedCommandArtifact,
+        parsed: Arc<ParsedCommandArtifact>,
         command_node_ids: Vec<NodeId>,
     ) -> Self {
         Self {
@@ -388,7 +389,7 @@ impl<'a> CwdPathContext<'a> {
 pub struct ExecutionUnitResolveRecord {
     pub source_node_id: NodeId,
     pub command_ref: ParsedCommandRef,
-    pub parsed_scope: ParsedCommandArtifact,
+    pub parsed_scope: Arc<ParsedCommandArtifact>,
     pub rendered_command_text: String,
     pub result: ResolveInvocationArtifactResult,
     pub shell_kind: ShellKind,
@@ -483,7 +484,7 @@ pub struct RunnerContext {
     // observation/final-state fact; Some identifies a shell-state occurrence.
     pending_mutation_sources: Vec<Option<usize>>,
     pending_mutation_index: HashSet<(PendingMutation, Option<usize>)>,
-    parsed_command: Option<ParsedCommandArtifact>,
+    parsed_command: Option<Arc<ParsedCommandArtifact>>,
     parsed_command_scopes: Vec<ParsedCommandScope>,
     shell_redirection_scopes: Vec<ShellRedirectionScope>,
     unresolved_dispatch_records: Vec<UnresolvedDispatchRecord>,
@@ -587,11 +588,15 @@ impl RunnerContext {
     }
 
     pub fn parsed_command(&self) -> Option<&ParsedCommandArtifact> {
-        self.parsed_command.as_ref()
+        self.parsed_command.as_deref()
+    }
+
+    pub fn shared_parsed_command(&self) -> Option<Arc<ParsedCommandArtifact>> {
+        self.parsed_command.clone()
     }
 
     pub fn set_parsed_command(&mut self, parsed_command: ParsedCommandArtifact) {
-        self.parsed_command = Some(parsed_command);
+        self.parsed_command = Some(Arc::new(parsed_command));
         self.parsed_command_scopes.clear();
         self.shell_redirection_scopes.clear();
         self.unresolved_dispatch_records.clear();
@@ -1256,7 +1261,7 @@ mod tests {
             ExecutionUnitResolveRecord {
                 source_node_id: NodeId::new("command:sess-1:1"),
                 command_ref: ParsedCommandRef::new(0, command.span.clone()),
-                parsed_scope: parsed.clone(),
+                parsed_scope: parsed.clone().into(),
                 rendered_command_text: command.text.clone(),
                 result: resolved.clone(),
                 shell_kind: ShellKind::Bash,
@@ -1272,7 +1277,7 @@ mod tests {
             ExecutionUnitResolveRecord {
                 source_node_id: NodeId::new("derived:sess-1:1:0:0"),
                 command_ref: ParsedCommandRef::new(1, command.span.clone()),
-                parsed_scope: parsed.clone(),
+                parsed_scope: parsed.clone().into(),
                 rendered_command_text: command.text.clone(),
                 result: resolved,
                 shell_kind: ShellKind::Bash,
@@ -1406,7 +1411,7 @@ mod tests {
         let records = vec![ExecutionUnitResolveRecord {
             source_node_id: NodeId::new("command:sess-1:1"),
             command_ref: ParsedCommandRef::new(0, command.span.clone()),
-            parsed_scope: parsed.clone(),
+            parsed_scope: parsed.clone().into(),
             rendered_command_text: command.text.clone(),
             result: resolved,
             shell_kind: ShellKind::Bash,
@@ -1452,7 +1457,7 @@ mod tests {
         ctx.set_execution_unit_resolve_records(vec![ExecutionUnitResolveRecord {
             source_node_id: NodeId::new("command:sess-1:1"),
             command_ref: ParsedCommandRef::new(0, command.span.clone()),
-            parsed_scope: parsed.clone(),
+            parsed_scope: parsed.clone().into(),
             rendered_command_text: command.text.clone(),
             result: resolved,
             shell_kind: ShellKind::Bash,

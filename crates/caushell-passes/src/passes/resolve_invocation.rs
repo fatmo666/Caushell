@@ -107,7 +107,7 @@ impl ResolveInvocationPass {
         ctx: &mut RunnerContext,
         observed: &mut super::observed_native_inputs::ObservedInputs,
     ) {
-        let Some(parsed) = ctx.parsed_command().cloned() else {
+        let Some(parsed) = ctx.shared_parsed_command() else {
             return;
         };
         let mut binding_request = ctx.request().clone();
@@ -732,7 +732,7 @@ fn config_defined_task_frontier_entries(
     session: SessionView<'_>,
     request: &CheckRequest,
     ctx: &RunnerContext,
-    parsed: &caushell_parse::ParsedCommandArtifact,
+    parsed: &Arc<caushell_parse::ParsedCommandArtifact>,
     command_index: usize,
     bound: &caushell_profile::BoundInvocation,
     bindings: &SessionBindings,
@@ -1341,7 +1341,7 @@ struct TopLevelFunctionDerivedCommand {
     parent_node_id: caushell_graph::NodeId,
     bindings: SessionBindings,
     scope_base_bindings: SessionBindings,
-    parsed_body: caushell_parse::ParsedCommandArtifact,
+    parsed_body: Arc<caushell_parse::ParsedCommandArtifact>,
     command: caushell_parse::CommandFact,
 }
 
@@ -1355,7 +1355,7 @@ struct TopLevelFunctionScope {
     call_command: caushell_parse::CommandFact,
     call_bindings: SessionBindings,
     bindings: SessionBindings,
-    parsed_body: caushell_parse::ParsedCommandArtifact,
+    parsed_body: Arc<caushell_parse::ParsedCommandArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1606,11 +1606,12 @@ fn project_function_derived_commands(
     bindings: &SessionBindings,
 ) -> (
     Vec<TopLevelFunctionDerivedCommand>,
-    caushell_parse::ParsedCommandArtifact,
+    Arc<caushell_parse::ParsedCommandArtifact>,
 ) {
     let (parsed_body, _) =
         execution_body_scope(&binding.body, request.shell_kind, false, "function body");
 
+    let parsed_body = Arc::new(parsed_body);
     let commands = parsed_body
         .commands
         .iter()
@@ -3030,7 +3031,7 @@ fn collect_derived_command_resolve_records(
 
 #[derive(Debug, Clone)]
 struct StaticPayloadLookupScope {
-    parsed_scope: caushell_parse::ParsedCommandArtifact,
+    parsed_scope: Arc<caushell_parse::ParsedCommandArtifact>,
     command_index: usize,
     bindings: SessionBindings,
     scope_base_bindings: SessionBindings,
@@ -3043,7 +3044,7 @@ struct StaticPayloadLookupScope {
 struct ExpandedFrontierEntry {
     source_node_id: caushell_graph::NodeId,
     command_ref: ParsedCommandRef,
-    parsed_scope: caushell_parse::ParsedCommandArtifact,
+    parsed_scope: Arc<caushell_parse::ParsedCommandArtifact>,
     rendered_command_text: String,
     result: ResolveInvocationArtifactResult,
     shell_kind: caushell_types::ShellKind,
@@ -3863,7 +3864,7 @@ fn expanded_config_program_children(
         record.execution_cwd = Some(payload.scope_entry_cwd.clone());
         if let NestedPayloadResolution::Parsed { shell_kind, parsed } = &mut record.resolution {
             if let Some(args) = payload.positional_args.as_deref() {
-                bind_shell_positional_arguments(parsed, args);
+                bind_shell_positional_arguments(Arc::make_mut(parsed), args);
             }
             let parent_node =
                 nested_payload_node_id(&request.session_id, request.sequence_no, id.0);
@@ -4039,7 +4040,7 @@ fn collect_execution_unit_resolve_records(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
-    parsed_request: &caushell_parse::ParsedCommandArtifact,
+    parsed_request: &Arc<caushell_parse::ParsedCommandArtifact>,
     top_level_records: &[ResolvedCommandSeed],
     function_derived_commands: &[TopLevelFunctionDerivedCommand],
     function_derived_records: &[ResolvedCommandSeed],
@@ -4266,7 +4267,7 @@ fn collect_execution_unit_resolve_records(
             continue;
         }
         let mut call_scope = parsed_request.clone();
-        call_scope.commands[scope.source_command_index] = expanded_call.clone();
+        Arc::make_mut(&mut call_scope).commands[scope.source_command_index] = expanded_call.clone();
         let call_entry = ExpandedFrontierEntry {
             source_node_id: scope.parent_node_id.clone(),
             command_ref: ParsedCommandRef::new(
@@ -4526,7 +4527,8 @@ fn collect_execution_unit_resolve_records(
                 ).map(|domain| (i, domain))
             }).collect::<Vec<_>>();
             for (i, domain) in targets {
-                if let Some(target) = &mut entry.parsed_scope.redirections[i].target {
+                let parsed = Arc::make_mut(&mut entry.parsed_scope);
+                if let Some(target) = &mut parsed.redirections[i].target {
                     target.runtime_argument_domain = Some(domain);
                 }
             }
@@ -4909,7 +4911,6 @@ fn collect_execution_unit_resolve_records(
         let child_shell_kind = entry.shell_kind;
         let child_root_command_index = entry.root_command_index;
         let child_parent_execution_node_id = entry.parent_execution_node_id.clone();
-        let child_parsed_scope = entry.parsed_scope.clone();
         let child_command_ref = entry.command_ref.clone();
         let child_result = entry.result.clone();
         let child_rendered_command_text = entry.rendered_command_text.clone();
@@ -4921,7 +4922,7 @@ fn collect_execution_unit_resolve_records(
         records.push(ExecutionUnitResolveRecord {
             source_node_id: child_source_node_id,
             command_ref: child_command_ref,
-            parsed_scope: child_parsed_scope.clone(),
+            parsed_scope: entry.parsed_scope.clone(),
             rendered_command_text: child_rendered_command_text,
             result: child_result.clone(),
             shell_kind: child_shell_kind,
@@ -5170,7 +5171,7 @@ fn register_shell_redirection_scope(
     registry: &ProfileRegistry,
     request: &CheckRequest,
     scopes: &mut Vec<caushell_runner::ShellRedirectionScope>,
-    parsed: &caushell_parse::ParsedCommandArtifact,
+    parsed: &Arc<caushell_parse::ParsedCommandArtifact>,
     base_bindings: &SessionBindings,
     parent: caushell_graph::NodeId,
     representative: Option<caushell_graph::NodeId>,
@@ -5398,6 +5399,7 @@ fn expanded_function_body_children(
     // Functions keep the caller's variables and shell namespace, unlike an
     // executable shell. Only their positional parameters are replaced.
     let bindings = crate::support::function_call_bindings(&environment, &projection);
+    let body = Arc::new(body);
     if body.commands.is_empty() {
         register_shell_redirection_scope(
             registry,
@@ -5587,6 +5589,7 @@ fn expand_execution_alias_scope(registry: &ProfileRegistry, entry: &mut Expanded
     );
     entry.command_ref.span = command.span.clone();
     entry.rendered_command_text = command.text.clone();
+    let parsed = Arc::new(parsed);
     entry.parsed_scope = parsed.clone();
     entry.static_payload_scope.parsed_scope = parsed;
 }
@@ -5983,6 +5986,7 @@ fn expanded_assignment_command_substitution_body_children_for_scope(
                     "command substitution body",
                 );
 
+                let parsed_substitution = Arc::new(parsed_substitution);
                 if parsed_substitution.commands.is_empty() {
                     register_shell_redirection_scope(
                         registry,
@@ -6266,6 +6270,7 @@ fn expanded_shell_evaluation_children(
                     };
                 }
             }
+            let scope = Arc::new(scope);
             let locator = ExecutionUnitOriginLocator::ShellEvaluation {
                 scope_key: namespace.map(str::to_owned),
                 source_cwd_anchor: anchor.clone(),
@@ -6438,6 +6443,7 @@ fn expanded_dispatch_children(
         let Some((parsed_scope, command)) = parsed_dispatch_scope(command, entry.shell_kind) else {
             continue;
         };
+        let parsed_scope = Arc::new(parsed_scope);
         let stdin_available = child.stdin_from_parent
             || child.stdin_from_tool
             || resolved.projection.stdin_payload_available;
@@ -6597,6 +6603,7 @@ fn expanded_shell_payload_children(
         .collect();
     payload_scope.native_stdin_route_unproven |=
         !payload_inputs.is_empty() && execution_unit_inherits_stdin(entry);
+    let parsed_payload = Arc::new(parsed_payload);
     if parsed_payload.commands.is_empty() {
         register_shell_redirection_scope(
             registry,
@@ -6859,7 +6866,7 @@ fn expanded_recursive_payload_children(
             continue;
         };
         let shell_kind = parsed_payload.shell_kind;
-        let parsed = parsed_payload.artifact;
+        let parsed = Arc::new(parsed_payload.artifact);
         if parsed.commands.is_empty() {
             register_shell_redirection_scope(
                 registry,
@@ -6971,6 +6978,7 @@ fn expanded_command_substitution_body_children(
                 "command substitution body",
             );
 
+            let parsed_substitution = Arc::new(parsed_substitution);
             if parsed_substitution.commands.is_empty() {
                 register_shell_redirection_scope(
                     registry,
@@ -7135,6 +7143,7 @@ fn expanded_process_substitution_body_children(
                     "process substitution body",
                 );
 
+                let parsed_substitution = Arc::new(parsed_substitution);
                 if parsed_substitution.commands.is_empty() {
                     register_shell_redirection_scope(
                         registry,
@@ -7290,6 +7299,7 @@ fn expanded_process_substitution_body_children(
                     "process substitution body",
                 );
 
+                let parsed_substitution = Arc::new(parsed_substitution);
                 if parsed_substitution.commands.is_empty() {
                     register_shell_redirection_scope(
                         registry,
@@ -7441,6 +7451,7 @@ fn expanded_process_substitution_body_children(
                 entry.depth.saturating_add(1) > max_nested_parse_depth,
                 "process substitution body",
             );
+            let parsed_substitution = Arc::new(parsed_substitution);
             if parsed_substitution.commands.is_empty() {
                 register_shell_redirection_scope(
                     registry,
@@ -7755,6 +7766,7 @@ fn native_shell_job_children_with_inputs(
         &entry.command_ref,
     );
     let bindings = parent;
+    let parsed = Arc::new(parsed);
     let parent_id = expanded_virtual_node_id(prefix, &entry.source_node_id, job_index);
     parsed
         .commands
@@ -8595,7 +8607,7 @@ fn expanded_static_xargs_children(
         }
         let child_bindings =
             dispatch_child_session_bindings(&parent_bindings, &child_candidate, &command);
-        let parsed_child = empty_dispatch_scope(command.clone(), entry.shell_kind);
+        let parsed_child = Arc::new(empty_dispatch_scope(command.clone(), entry.shell_kind));
         let runtime = InvocationRuntimeContext::new().with_shell_kind(entry.shell_kind);
         let mut resolved_child = if input_proof.leading_options {
             caushell_profile::resolve_invocation_artifact_with_leading_options(
@@ -11698,7 +11710,7 @@ fn collect_nested_payload_records(
     session: SessionView<'_>,
     summary: &caushell_types::SessionSummary,
     request: &CheckRequest,
-    parsed_request: &caushell_parse::ParsedCommandArtifact,
+    parsed_request: &Arc<caushell_parse::ParsedCommandArtifact>,
     records: &[ResolvedCommandSeed],
     function_derived_commands: &[TopLevelFunctionDerivedCommand],
     function_derived_records: &[ResolvedCommandSeed],
@@ -12033,7 +12045,7 @@ fn collect_nested_payload_records(
 
                 if let NestedPayloadResolution::Parsed { parsed, .. } = &mut record.resolution {
                     if let Some(positional_args) = entry.positional_args.as_deref() {
-                        bind_shell_positional_arguments(parsed, positional_args);
+                        bind_shell_positional_arguments(Arc::make_mut(parsed), positional_args);
                     }
                     let child_entries = collect_child_frontier_entries(
                         registry,
@@ -12197,7 +12209,7 @@ fn nested_payload_is_inline_shell_child(
                         && matches!(
                             &payload.resolution,
                             NestedPayloadResolution::Parsed { parsed, .. }
-                                if parsed == &canonical_parse
+                                if parsed.as_ref() == &canonical_parse
                         )
                 })
         };
@@ -12765,7 +12777,7 @@ struct FrontierEntry {
 
 #[derive(Clone)]
 struct PayloadSourceScope {
-    parsed: std::sync::Arc<caushell_parse::ParsedCommandArtifact>,
+    parsed: Arc<caushell_parse::ParsedCommandArtifact>,
     before_command_index: usize,
     bindings: SessionBindings,
     entry_cwd: caushell_runner::EffectiveCwd,
@@ -12773,14 +12785,14 @@ struct PayloadSourceScope {
 
 fn extended_payload_source_scopes(
     ancestors: &[PayloadSourceScope],
-    parsed: &caushell_parse::ParsedCommandArtifact,
+    parsed: &Arc<caushell_parse::ParsedCommandArtifact>,
     before_command_index: usize,
     bindings: &SessionBindings,
     entry_cwd: &caushell_runner::EffectiveCwd,
 ) -> Vec<PayloadSourceScope> {
     let mut scopes = ancestors.to_vec();
     scopes.push(PayloadSourceScope {
-        parsed: std::sync::Arc::new(parsed.clone()),
+        parsed: Arc::clone(parsed),
         before_command_index,
         bindings: bindings.clone(),
         entry_cwd: entry_cwd.clone(),
@@ -12792,7 +12804,7 @@ fn collect_child_frontier_entries(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
-    parsed: &caushell_parse::ParsedCommandArtifact,
+    parsed: &Arc<caushell_parse::ParsedCommandArtifact>,
     parent_bindings: &SessionBindings,
     scope_entry_cwd: &caushell_runner::EffectiveCwd,
     source_scopes: &[PayloadSourceScope],

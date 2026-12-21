@@ -146,7 +146,7 @@ pub(crate) fn execution_location<'a>(
     ctx.execution_unit_resolve_records()
         .iter()
         .find(|r| &r.source_node_id == node)
-        .map(|record| (&record.parsed_scope, record.command_ref.command_index))
+        .map(|record| (record.parsed_scope.as_ref(), record.command_ref.command_index))
         .or_else(|| {
             ctx.parsed_command().and_then(|parsed| {
                 parsed
@@ -166,7 +166,7 @@ pub(crate) fn execution_location<'a>(
                     .command_node_ids
                     .iter()
                     .position(|id| id == node)
-                    .map(|index| (&scope.parsed, index))
+                    .map(|index| (scope.parsed.as_ref(), index))
             })
         })
 }

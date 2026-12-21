@@ -14,7 +14,7 @@ use super::{ComputeEffectiveCwdPass, ExtractPipelineFlowPass, ObserveStdoutRecor
 use crate::support::{graph_backed_execution_resolve_records, stdin_observed_records};
 
 pub(super) struct ObservedInput {
-    pub scope: caushell_parse::ParsedCommandArtifact,
+    pub scope: std::sync::Arc<caushell_parse::ParsedCommandArtifact>,
     pub bindings: SessionBindings,
     pub records: StdoutRecordsEvidence,
     pub direct_stdin: Option<String>,

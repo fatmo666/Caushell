@@ -1172,7 +1172,7 @@ fn assignment_source_cwd(
             .map(|r| (r.command_ref.command_index, r))
             .collect::<BTreeMap<_, _>>();
         (
-            &scope.parsed_scope,
+            scope.parsed_scope.as_ref(),
             base_cwd_for_record(
                 ctx,
                 scope,

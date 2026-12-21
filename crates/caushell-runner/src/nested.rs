@@ -34,7 +34,7 @@ pub enum NestedPayloadResolution {
     ModeledLanguage,
     Parsed {
         shell_kind: ShellKind,
-        parsed: ParsedCommandArtifact,
+        parsed: std::sync::Arc<ParsedCommandArtifact>,
     },
     TruncatedByDepthBudget {
         max_depth: u8,
@@ -85,7 +85,7 @@ impl NestedPayloadRecord {
         let resolution = match result {
             RecursivePayloadParseResult::Parsed(parsed) => NestedPayloadResolution::Parsed {
                 shell_kind: parsed.shell_kind,
-                parsed: parsed.artifact,
+                parsed: parsed.artifact.into(),
             },
             RecursivePayloadParseResult::RequiresRuntimeInput { source, .. } => {
                 NestedPayloadResolution::RequiresRuntimeInput { source }

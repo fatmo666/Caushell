@@ -375,7 +375,7 @@ fn redirection_content_consumers(
                 .execution_unit_resolve_records()
                 .iter()
                 .find(|r| &r.source_node_id == source_node_id);
-            (representative.map(|r| &r.parsed_scope), representative)
+            (representative.map(|r| r.parsed_scope.as_ref()), representative)
         }
         Anchor::InvocationEntry => return Vec::new(),
     };
@@ -385,7 +385,7 @@ fn redirection_content_consumers(
     let consumers: BTreeSet<_> = ctx
         .execution_unit_resolve_records()
         .iter()
-        .filter(|r| &r.parsed_scope == scope)
+        .filter(|r| r.parsed_scope.as_ref() == scope)
         .filter(|r| match representative {
             Some(parent) => {
                 r.depth == parent.depth

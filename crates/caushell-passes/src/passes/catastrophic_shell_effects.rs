@@ -28,7 +28,7 @@ impl SessionAnalysisPass for CatastrophicShellEffectsPass {
         _staged_session: SessionView<'_>,
         ctx: &mut RunnerContext,
     ) {
-        let Some(parsed) = ctx.parsed_command().cloned() else {
+        let Some(parsed) = ctx.shared_parsed_command() else {
             return;
         };
 
@@ -43,7 +43,7 @@ impl SessionAnalysisPass for CatastrophicShellEffectsPass {
             ctx,
         );
 
-        let nested_units: Vec<(ShellKind, ParsedCommandArtifact)> = ctx
+        let nested_units: Vec<_> = ctx
             .nested_payload_records()
             .iter()
             .filter_map(|record| {
@@ -67,7 +67,7 @@ impl SessionAnalysisPass for CatastrophicShellEffectsPass {
             );
         }
 
-        let derived_shell_units: Vec<(ShellKind, ParsedCommandArtifact)> = ctx
+        let derived_shell_units: Vec<_> = ctx
             .execution_unit_resolve_records()
             .iter()
             .filter(|record| record.origin_kind != ExecutionUnitOriginKind::TopLevel)

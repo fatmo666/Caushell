@@ -902,12 +902,12 @@ pub(super) fn refresh(
             );
             apply_prior_git_effects(&mut obs, scope.before_command_index, records, |record| {
                 record.origin_kind == ExecutionUnitOriginKind::TopLevel
-                    && record.parsed_scope == *scope.parsed
+                    && record.parsed_scope == scope.parsed
             });
             omit_prior_file_neutral_dispatches(
                 registry, request, records, &mut obs, scope.before_command_index, |record| {
                     record.origin_kind == ExecutionUnitOriginKind::TopLevel
-                        && record.parsed_scope == *scope.parsed
+                        && record.parsed_scope == scope.parsed
                 },
             );
             let cwds = super::super::compute_effective_cwd::source_scope_execution_cwds(

@@ -298,7 +298,7 @@ mod tests {
                 },
                 resolution: NestedPayloadResolution::Parsed {
                     shell_kind: ShellKind::Bash,
-                    parsed: ParsedCommandArtifact {
+                    parsed: std::sync::Arc::new(ParsedCommandArtifact {
                         raw_command: "echo ok".to_string(),
                         shell_kind: ShellKind::Bash,
                         status: ParseStatus::Complete,
@@ -311,8 +311,8 @@ mod tests {
                         function_definitions: Vec::new(),
                         redirections: Vec::new(),
                         diagnostics: Vec::new(),
-            status_conditions: Vec::new(),
-                    },
+                        status_conditions: Vec::new(),
+                    }),
                 },
             }]);
         }

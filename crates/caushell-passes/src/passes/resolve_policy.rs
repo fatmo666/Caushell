@@ -581,7 +581,7 @@ mod tests {
         ExecutionUnitResolveRecord {
             source_node_id: NodeId::new(source_node_id),
             command_ref: ParsedCommandRef::new(command_index, empty_span()),
-            parsed_scope: empty_parsed_scope(),
+            parsed_scope: empty_parsed_scope().into(),
             rendered_command_text: String::new(),
             result,
             shell_kind: ShellKind::Bash,
