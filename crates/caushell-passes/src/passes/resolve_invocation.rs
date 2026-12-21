@@ -45,7 +45,7 @@ use crate::support::{
     materialize_static_token_text,
     pipeline_has_upstream, process_substitution_evidence, redirection_parent_command_index,
     redirection_targets_stdin_payload, request_variable_bindings,
-    runtime_source_bindings_before_span, runtime_variable_overlay,
+    TopLevelRuntimeCandidates, runtime_variable_overlay,
     runtime_variable_overlay_with_history, runtime_visible_variable_bindings_before_span,
     collect_top_level_units, source_node_id_with_unit, command_unit_indices, static_io_target_evidence,
     static_stdin_evidence_for_scoped_command, top_level_unit_for_span,
@@ -133,6 +133,7 @@ impl ResolveInvocationPass {
             unit_indices: ctx.command_unit_indices().unwrap_or_else(|| {
                 command_unit_indices(&parsed, &collect_top_level_units(&parsed))
             }),
+            candidates: TopLevelRuntimeCandidates::default(),
             source_bindings: Vec::with_capacity(parsed.commands.len()),
             visible_bindings: BTreeMap::new(),
         };
@@ -1380,6 +1381,7 @@ struct TopLevelAliasDerivedCommand {
 // Indexed by parsed command, including function calls without an ordinary resolve record.
 struct TopLevelInputs {
     unit_indices: Arc<[usize]>,
+    candidates: TopLevelRuntimeCandidates,
     source_bindings: Vec<SessionBindings>,
     visible_bindings: BTreeMap<usize, SessionBindings>,
 }
@@ -1394,9 +1396,13 @@ impl TopLevelInputs {
         index: usize,
     ) -> &SessionBindings {
         self.visible_bindings.entry(index).or_insert_with(|| {
-            runtime_visible_variable_bindings_before_span(
-                registry, summary, request, parsed, parsed.commands[index].span.start_byte,
-                request.sequence_no,
+            self.candidates.bindings_before_span(
+                registry,
+                request,
+                request_variable_bindings(summary, request),
+                parsed,
+                parsed.commands[index].span.start_byte,
+                None,
             )
         })
     }
@@ -1424,12 +1430,13 @@ fn collect_top_level_command_resolve_records(
         let source_node_id = source_node_id_with_unit(request, parsed, command_index, || {
             inputs.unit_indices[command_index]
         });
-        inputs.source_bindings.push(runtime_source_bindings_before_span(
+        inputs.source_bindings.push(inputs.candidates.bindings_before_span(
             registry,
-            caushell_query::QuerySession::new(session.graph(), session.summary()),
             request,
+            request_variable_bindings(session.summary(), request),
             parsed,
             command.span.start_byte,
+            Some(caushell_query::QuerySession::new(session.graph(), session.summary())),
         ));
         let mut variable_overlay = std::borrow::Cow::Borrowed(&inputs.source_bindings[command_index]);
         if command.command_name.as_deref() == Some("sed") && parsed.commands.len() == 3 {

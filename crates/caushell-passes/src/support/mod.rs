@@ -45,7 +45,7 @@ mod state_capture;
 mod structured_variables;
 pub(crate) use runtime_variable_overlay::{
     declaration_uses_nameref, function_variable_escapes, function_variable_escapes_in_frame,
-    has_nameref_declaration, runtime_source_bindings_before_span, runtime_write_visible,
+    TopLevelRuntimeCandidates, has_nameref_declaration, runtime_write_visible,
 };
 pub(crate) mod shell_evaluation;
 mod shell_sink_hard_deny;

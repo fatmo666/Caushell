@@ -170,8 +170,13 @@ pub(crate) fn runtime_variable_overlay(
     span_start_byte: usize,
     observed_at: CommandSequenceNo,
 ) -> RuntimeVariableOverlay {
-    runtime_context(registry, request, &bindings, None, None)
-        .replay(bindings, parsed, span_start_byte, observed_at)
+    runtime_context(registry, request, &bindings, None, None).replay(
+        bindings,
+        parsed,
+        span_start_byte,
+        observed_at,
+        None,
+    )
 }
 
 pub(crate) fn runtime_variable_overlay_with_history(
@@ -183,21 +188,55 @@ pub(crate) fn runtime_variable_overlay_with_history(
     limits: caushell_types::AnalysisBudgetPolicy,
     session: caushell_query::QuerySession<'_>,
 ) -> RuntimeVariableOverlay {
-    runtime_context(registry, request, &bindings, Some(limits), Some(session))
-        .replay(bindings, parsed, usize::MAX, observed_at)
+    runtime_context(registry, request, &bindings, Some(limits), Some(session)).replay(
+        bindings,
+        parsed,
+        usize::MAX,
+        observed_at,
+        None,
+    )
 }
 
-pub(crate) fn runtime_source_bindings_before_span(
-    registry: &ProfileRegistry,
-    session: caushell_query::QuerySession<'_>,
-    request: &CheckRequest,
-    parsed: &ParsedCommandArtifact,
-    end: usize,
-) -> SessionBindings {
-    let bindings = request_variable_bindings(session.summary(), request);
-    runtime_context(registry, request, &bindings, None, Some(session))
-        .replay(bindings, parsed, end, request.sequence_no)
-        .bindings
+/// Shared by the two top-level replays with the same entry aliases and functions.
+#[derive(Default)]
+pub(crate) struct TopLevelRuntimeCandidates {
+    first_end: std::cell::OnceCell<Option<usize>>,
+}
+
+impl TopLevelRuntimeCandidates {
+    fn any_before(
+        &self,
+        commands: &[CommandFact],
+        end: usize,
+        is_candidate: impl Fn(&CommandFact) -> bool,
+    ) -> bool {
+        // Prefix membership depends on the earliest end byte, not command order.
+        let first = self.first_end.get_or_init(|| {
+            let mut earliest = None;
+            for command in commands {
+                let pos = command.span.end_byte;
+                if earliest.is_none_or(|prev| pos < prev) && is_candidate(command) {
+                    earliest = Some(pos);
+                }
+            }
+            earliest
+        });
+        first.is_some_and(|pos| pos <= end)
+    }
+
+    pub(crate) fn bindings_before_span(
+        &self,
+        registry: &ProfileRegistry,
+        request: &CheckRequest,
+        bindings: SessionBindings,
+        parsed: &ParsedCommandArtifact,
+        end: usize,
+        session: Option<caushell_query::QuerySession<'_>>,
+    ) -> SessionBindings {
+        runtime_context(registry, request, &bindings, None, session)
+            .replay(bindings, parsed, end, request.sequence_no, Some(self))
+            .bindings
+    }
 }
 
 pub(super) fn bindings_for_numeric_proof(
@@ -215,6 +254,7 @@ pub(super) fn bindings_for_numeric_proof(
             before,
             request.sequence_no,
             &BTreeMap::new(),
+            None,
         )
         .bindings
 }
@@ -365,7 +405,7 @@ impl RuntimeVariableContext<'_> {
             sourced: true,
             work: self.work.clone(),
         };
-        let mut result = child.replay(local, &body, usize::MAX, self.request.sequence_no);
+        let mut result = child.replay(local, &body, usize::MAX, self.request.sequence_no, None);
         if prefixed_environment {
             result.bindings.mark_shell_state_uncertain(
                 "sourced prefix assignment has unresolved caller-frame lifetime",
@@ -469,12 +509,42 @@ impl RuntimeVariableContext<'_> {
         *bindings = result.bindings;
     }
 
+    fn is_runtime_candidate(
+        &self,
+        command: &CommandFact,
+        parsed: &ParsedCommandArtifact,
+        bindings: &SessionBindings,
+    ) -> bool {
+        command.command_name.as_deref().is_none_or(|name| {
+            name.contains('$')
+                || name.contains('`')
+                || self.registry.may_write_runtime_variable(name)
+                || self.registry.may_terminate_shell(name)
+                || self.registry.lookup(name).profile.is_some_and(|profile| {
+                    profile.forms.iter().flat_map(|f| &f.effects).any(|e| {
+                        matches!(
+                            e.kind,
+                            caushell_profile::EffectKind::SourceScriptIntoCurrentShell
+                                | caushell_profile::EffectKind::ReturnFromShellScope
+                                | caushell_profile::EffectKind::SetCurrentWorkingDirectory
+                        )
+                    })
+                })
+                || self.aliases.contains_key(name)
+                || bindings.function_binding(name).is_some()
+                || !super::alias_assignments(command).is_empty()
+                || (self.capture_limits.is_some() && !super::unalias_names(command).is_empty())
+                || parsed.function_definitions.iter().any(|f| f.name == name)
+        })
+    }
+
     fn replay(
         &mut self,
         bindings: SessionBindings,
         parsed: &ParsedCommandArtifact,
         end: usize,
         observed_at: CommandSequenceNo,
+        candidates: Option<&TopLevelRuntimeCandidates>,
     ) -> RuntimeVariableOverlay {
         let locals = super::shell_evaluation::numeric_loop_locals(
             self.registry,
@@ -483,7 +553,7 @@ impl RuntimeVariableContext<'_> {
             &bindings,
             end,
         );
-        self.replay_events(bindings, parsed, end, observed_at, &locals)
+        self.replay_events(bindings, parsed, end, observed_at, &locals, candidates)
     }
 
     fn replay_events(
@@ -493,6 +563,7 @@ impl RuntimeVariableContext<'_> {
         end: usize,
         observed_at: CommandSequenceNo,
         loop_locals: &BTreeMap<usize, Vec<&str>>,
+        candidates: Option<&TopLevelRuntimeCandidates>,
     ) -> RuntimeVariableOverlay {
         let mut bindings = bindings;
         if self.sourced {
@@ -515,33 +586,16 @@ impl RuntimeVariableContext<'_> {
             }
             self.work.set(self.work.get() - cost);
         }
-        // Fast path: no candidate, alias or function can introduce a writer.
+        let is_candidate =
+            |command: &CommandFact| self.is_runtime_candidate(command, parsed, &bindings);
         let candidate = self.sourced
-            || parsed.commands.iter().any(|command| {
-                command.span.end_byte <= end
-                    && command.command_name.as_deref().is_none_or(|name| {
-                        name.contains('$')
-                            || name.contains('`')
-                            || self.registry.may_write_runtime_variable(name)
-                            || self.registry.may_terminate_shell(name)
-                            || self.registry.lookup(name).profile.is_some_and(|profile| {
-                                profile.forms.iter().flat_map(|f| &f.effects).any(|e| {
-                                    matches!(
-                                        e.kind,
-                                        caushell_profile::EffectKind::SourceScriptIntoCurrentShell
-                                            | caushell_profile::EffectKind::ReturnFromShellScope
-                                            | caushell_profile::EffectKind::SetCurrentWorkingDirectory
-                                    )
-                                })
-                            })
-                            || self.aliases.contains_key(name)
-                            || bindings.function_binding(name).is_some()
-                            || !super::alias_assignments(command).is_empty()
-                            || (self.capture_limits.is_some()
-                                && !super::unalias_names(command).is_empty())
-                            || parsed.function_definitions.iter().any(|f| f.name == name)
-                    })
-            });
+            || match candidates {
+                Some(index) => index.any_before(&parsed.commands, end, is_candidate),
+                None => parsed
+                    .commands
+                    .iter()
+                    .any(|command| command.span.end_byte <= end && is_candidate(command)),
+            };
         let context = OverlayContext {
             registry: self.registry,
             request: self.request,
@@ -784,7 +838,7 @@ impl RuntimeVariableContext<'_> {
                 sourced: self.sourced,
                 work: self.work.clone(),
             };
-            let mut result = child.replay(local, &body, usize::MAX, self.request.sequence_no);
+            let mut result = child.replay(local, &body, usize::MAX, self.request.sequence_no, None);
             if visible && let Some(reason) = result.bindings.shell_state_uncertainty() {
                 if result.bindings.shell_state_join_only() {
                     bindings.mark_shell_state_join(reason);
@@ -1310,6 +1364,85 @@ pub(crate) fn function_variable_escapes_in_frame(
 mod tests {
     use super::*;
     use caushell_types::*;
+
+    #[test]
+    fn candidate_prefix_uses_earliest_end_and_reuses_empty_results() {
+        let mut parsed =
+            caushell_parse::parse_command("echo a; read x; read y", ShellKind::Bash).unwrap();
+        let first = parsed.commands[1].span.end_byte;
+        parsed.commands.reverse();
+        let candidates = TopLevelRuntimeCandidates::default();
+        assert!(!candidates.any_before(&parsed.commands, first - 1, |cmd| {
+            cmd.command_name.as_deref() == Some("read")
+        }));
+        assert!(candidates.any_before(&parsed.commands, first, |_| unreachable!()));
+        assert!(!candidates.any_before(&parsed.commands, 0, |_| unreachable!()));
+
+        let empty = TopLevelRuntimeCandidates::default();
+        assert!(!empty.any_before(&parsed.commands, 0, |_| false));
+        assert!(!empty.any_before(&parsed.commands, usize::MAX, |_| unreachable!()));
+    }
+
+    #[test]
+    fn shared_candidates_preserve_bindings_in_both_replays() {
+        let registry = ProfileRegistry::built_in().unwrap();
+        let graph = caushell_graph::SessionGraph::new();
+        let summary = SessionSummary::new();
+        let session = caushell_query::QuerySession::new(&graph, &summary);
+        let mut request = CheckRequest {
+            session_id: SessionId::new("prefix-bindings"),
+            sequence_no: CommandSequenceNo::new(2),
+            command: String::new(),
+            shell_state_before: ShellStateSnapshot::new("/tmp/project"),
+            shell_kind: ShellKind::Bash,
+            runtime: RuntimeMetadata {
+                runtime_name: "test".into(),
+                tool_name: None,
+                shell_runtime_capabilities: ShellRuntimeCapabilities::persistent_shell(),
+            },
+            home: None,
+            workspace_root: Some("/tmp/project".into()),
+        };
+        for command in [
+            "x=before; echo ok; x=after; echo done",
+            "x=before; read x; echo done",
+            "x=before; capture x; echo done",
+            "x=before; update; echo done",
+            "x=before; exit; x=after; echo done",
+        ] {
+            request.command = command.into();
+            let parsed = caushell_parse::parse_command(command, request.shell_kind).unwrap();
+            let mut base = request_variable_bindings(&summary, &request);
+            base.upsert_alias_binding(SessionAliasBinding::new(
+                "capture",
+                "read",
+                CommandSequenceNo(1),
+            ));
+            base.upsert_function_binding(SessionFunctionBinding::new(
+                "update",
+                "x=after",
+                CommandSequenceNo(1),
+            ));
+            let index = TopLevelRuntimeCandidates::default();
+            for view in [Some(session), None] {
+                for cmd in &parsed.commands {
+                    let end = cmd.span.start_byte;
+                    let expected = runtime_context(&registry, &request, &base, None, view)
+                        .replay(base.clone(), &parsed, end, request.sequence_no, None)
+                        .bindings;
+                    let actual = index.bindings_before_span(
+                        &registry,
+                        &request,
+                        base.clone(),
+                        &parsed,
+                        end,
+                        view,
+                    );
+                    assert_eq!(actual, expected, "{command} at {end}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn generic_termination_effect_fences_state_without_command_name_cases() {
