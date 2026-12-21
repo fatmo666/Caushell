@@ -198,7 +198,8 @@ fn try_restore(
     if root.has_error() {
         return false;
     }
-    let commands = extract_commands(root, &projected);
+    let terminators = &StatementTerminators::collect(root);
+    let commands = extract_commands(root, &projected, terminators);
     // A topology projection must be bijective and preserve every original argv
     // word. Redirect operands, including substitutions, are never new argv.
     if commands.len() != artifact.commands.len() {
@@ -235,7 +236,7 @@ fn try_restore(
     // Other shell-state producers must see the same corrected execution scope.
     macro_rules! scopes {
         ($field:ident, $extract:ident) => {{
-            let projected = $extract(root, &projected);
+            let projected = $extract(root, &projected, terminators);
             if projected.len() != repaired.$field.len() {
                 return false;
             }
@@ -267,7 +268,7 @@ fn try_restore(
                 if matches!(node.kind(), "subshell" | "compound_statement")
                     && span_for(node) == span
                 {
-                    fact = Some(opening_statement_for_owner(node, source));
+                    fact = Some(opening_statement_for_owner(node, source, terminators));
                 }
             });
             fact
@@ -275,7 +276,7 @@ fn try_restore(
         let Some(fact) = fact else { return false };
         owner_facts.push((index, fact, simple));
     }
-    let evaluations = extract_shell_evaluations(root, &projected, artifact.shell_kind);
+    let evaluations = extract_shell_evaluations(root, &projected, artifact.shell_kind, terminators);
     for site in &mut repaired.shell_evaluations {
         if let Some(other) = evaluations
             .iter()

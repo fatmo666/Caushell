@@ -1062,18 +1062,19 @@ fn artifact_from_tree(
         ParseStatus::Complete
     };
 
+    let terminators = &StatementTerminators::collect(root);
     let mut artifact = ParsedCommandArtifact {
         raw_command: raw_command.to_string(),
         shell_kind,
         status,
-        commands: extract_commands(root, source),
-        declaration_commands: extract_declaration_commands(root, source),
-        assignment_commands: extract_assignment_commands(root, source),
-        for_loops: extract_for_loops(root, source),
-        unset_commands: extract_unset_commands(root, source),
-        shell_evaluations: extract_shell_evaluations(root, source, shell_kind),
-        function_definitions: extract_function_definitions(root, source),
-        redirections: extract_redirections(root, source),
+        commands: extract_commands(root, source, terminators),
+        declaration_commands: extract_declaration_commands(root, source, terminators),
+        assignment_commands: extract_assignment_commands(root, source, terminators),
+        for_loops: extract_for_loops(root, source, terminators),
+        unset_commands: extract_unset_commands(root, source, terminators),
+        shell_evaluations: extract_shell_evaluations(root, source, shell_kind, terminators),
+        function_definitions: extract_function_definitions(root, source, terminators),
+        redirections: extract_redirections(root, source, terminators),
         diagnostics,
         status_conditions: crate::status_conditions::collect(root, source),
     };
@@ -2032,7 +2033,11 @@ fn arithmetic_word_shape(
     Some((substitutions, errors))
 }
 
-fn extract_for_loops(root: Node<'_>, source: &[u8]) -> Vec<crate::ForLoopFact> {
+fn extract_for_loops(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<crate::ForLoopFact> {
     let mut loops = Vec::new();
     walk(root, &mut |node| {
         if node.kind() != "for_statement" || is_nested_shell_substructure(node) {
@@ -2078,14 +2083,18 @@ fn extract_for_loops(root: Node<'_>, source: &[u8]) -> Vec<crate::ForLoopFact> {
             span: span_for(node),
             body_span: span_for(body),
             top_level_span: top_level_command_span(node),
-            shell_scope_span: enclosing_shell_scope(node),
-            conditional_execution: conditionally_executed_in_shell(node),
+            shell_scope_span: enclosing_shell_scope(node, terminators),
+            conditional_execution: conditionally_executed_in_shell(node, terminators),
         });
     });
     loops
 }
 
-fn extract_commands(root: Node<'_>, source: &[u8]) -> Vec<CommandFact> {
+fn extract_commands(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<CommandFact> {
     let mut commands = Vec::new();
 
     walk(root, &mut |node| match node.kind() {
@@ -2101,7 +2110,7 @@ fn extract_commands(root: Node<'_>, source: &[u8]) -> Vec<CommandFact> {
                 return;
             }
 
-            if let Some(command) = extract_single_command(node, source) {
+            if let Some(command) = extract_single_command(node, source, terminators) {
                 commands.push(command);
             }
         }
@@ -2110,7 +2119,7 @@ fn extract_commands(root: Node<'_>, source: &[u8]) -> Vec<CommandFact> {
                 return;
             }
 
-            if let Some(command) = extract_test_command(node, source) {
+            if let Some(command) = extract_test_command(node, source, terminators) {
                 commands.push(command);
             }
         }
@@ -2125,7 +2134,7 @@ fn extract_commands(root: Node<'_>, source: &[u8]) -> Vec<CommandFact> {
                 };
 
                 if child.kind() == "command" {
-                    if let Some(command) = extract_single_command(child, source) {
+                    if let Some(command) = extract_single_command(child, source, terminators) {
                         commands.push(command);
                     }
                     break;
@@ -2138,7 +2147,11 @@ fn extract_commands(root: Node<'_>, source: &[u8]) -> Vec<CommandFact> {
     commands
 }
 
-fn extract_test_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
+fn extract_test_command(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Option<CommandFact> {
     let opener = child_at(node, 0)?;
     let command_name = source_text(opener, source);
     if command_name != "[" && command_name != "[[" {
@@ -2183,13 +2196,14 @@ fn extract_test_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
         prefix_assignments: Vec::new(),
         tokens,
         in_pipeline: pipeline.is_some(),
-        foreground_pipeline: pipeline.is_some_and(|p| enclosing_shell_scope(p).is_none()),
+        foreground_pipeline: pipeline
+            .is_some_and(|p| enclosing_shell_scope(p, terminators).is_none()),
         pipeline_position,
         pipeline_span: pipeline.map(span_for),
-        terminator: statement_terminator_for(node),
+        terminator: terminators.get(node),
         guarded: is_guarded_command(node),
-        conditional_execution: conditionally_executed_in_shell(node),
-        shell_scope_span: enclosing_shell_scope(node),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
         subshell_span: nearest_ancestor_span(node, &["subshell"]),
         control_flow_span,
         outer_loop_end,
@@ -2244,7 +2258,11 @@ fn append_test_expression_tokens(node: Node<'_>, source: &[u8], tokens: &mut Vec
     }
 }
 
-fn extract_declaration_commands(root: Node<'_>, source: &[u8]) -> Vec<DeclarationCommandFact> {
+fn extract_declaration_commands(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<DeclarationCommandFact> {
     let mut declarations = Vec::new();
 
     walk(root, &mut |node| {
@@ -2253,14 +2271,18 @@ fn extract_declaration_commands(root: Node<'_>, source: &[u8]) -> Vec<Declaratio
                 return;
             }
 
-            declarations.push(parse_declaration_command(node, source));
+            declarations.push(parse_declaration_command(node, source, terminators));
         }
     });
 
     declarations
 }
 
-fn extract_assignment_commands(root: Node<'_>, source: &[u8]) -> Vec<AssignmentCommandFact> {
+fn extract_assignment_commands(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<AssignmentCommandFact> {
     let mut assignments = Vec::new();
 
     walk(root, &mut |node| match node.kind() {
@@ -2269,7 +2291,7 @@ fn extract_assignment_commands(root: Node<'_>, source: &[u8]) -> Vec<AssignmentC
                 return;
             }
 
-            assignments.push(parse_assignment_command(node, source));
+            assignments.push(parse_assignment_command(node, source, terminators));
         }
         "variable_assignment" => {
             if is_nested_shell_substructure(node)
@@ -2280,7 +2302,7 @@ fn extract_assignment_commands(root: Node<'_>, source: &[u8]) -> Vec<AssignmentC
                 return;
             }
 
-            assignments.push(parse_assignment_command(node, source));
+            assignments.push(parse_assignment_command(node, source, terminators));
         }
         _ => {}
     });
@@ -2288,7 +2310,11 @@ fn extract_assignment_commands(root: Node<'_>, source: &[u8]) -> Vec<AssignmentC
     assignments
 }
 
-fn parse_declaration_command(node: Node<'_>, source: &[u8]) -> DeclarationCommandFact {
+fn parse_declaration_command(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> DeclarationCommandFact {
     let mut kind = None;
     let mut options = Vec::new();
     let mut names = Vec::new();
@@ -2345,9 +2371,9 @@ fn parse_declaration_command(node: Node<'_>, source: &[u8]) -> DeclarationComman
     }
 
     DeclarationCommandFact {
-        unconditional_current_shell: unconditional_current_shell(node),
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
+        unconditional_current_shell: unconditional_current_shell(node, terminators),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
         kind: kind.expect("declaration_command should have a declaration keyword"),
         options,
         names,
@@ -2358,7 +2384,11 @@ fn parse_declaration_command(node: Node<'_>, source: &[u8]) -> DeclarationComman
     }
 }
 
-fn parse_assignment_command(node: Node<'_>, source: &[u8]) -> AssignmentCommandFact {
+fn parse_assignment_command(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> AssignmentCommandFact {
     let mut assignments = Vec::new();
 
     for i in 0..node.child_count() {
@@ -2383,9 +2413,9 @@ fn parse_assignment_command(node: Node<'_>, source: &[u8]) -> AssignmentCommandF
     }
 
     AssignmentCommandFact {
-        unconditional_current_shell: unconditional_current_shell(node),
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
+        unconditional_current_shell: unconditional_current_shell(node, terminators),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
         assignments,
         text: source_text(node, source),
         top_level_span: top_level_command_span(node),
@@ -2393,7 +2423,11 @@ fn parse_assignment_command(node: Node<'_>, source: &[u8]) -> AssignmentCommandF
     }
 }
 
-fn extract_unset_commands(root: Node<'_>, source: &[u8]) -> Vec<UnsetCommandFact> {
+fn extract_unset_commands(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<UnsetCommandFact> {
     let mut unsets = Vec::new();
 
     walk(root, &mut |node| {
@@ -2402,7 +2436,7 @@ fn extract_unset_commands(root: Node<'_>, source: &[u8]) -> Vec<UnsetCommandFact
                 return;
             }
 
-            unsets.push(parse_unset_command(node, source));
+            unsets.push(parse_unset_command(node, source, terminators));
         }
     });
 
@@ -2413,13 +2447,14 @@ fn extract_shell_evaluations(
     root: Node<'_>,
     source: &[u8],
     shell: ShellKind,
+    terminators: &StatementTerminators,
 ) -> Vec<crate::ShellEvaluationSite> {
     use crate::{ShellEvaluationKind as K, ShellEvaluationSite};
     if !matches!(shell, ShellKind::Bash) {
         return Vec::new();
     }
     let mut sites = Vec::new();
-    let declarations = extract_declaration_commands(root, source);
+    let declarations = extract_declaration_commands(root, source, terminators);
     walk(root, &mut |node| {
         if is_nested_shell_substructure(node) {
             return;
@@ -2469,10 +2504,10 @@ fn extract_shell_evaluations(
                 kind,
                 input,
                 top_level_span: top_level_command_span(owner),
-                shell_scope_span: enclosing_shell_scope(node),
+                shell_scope_span: enclosing_shell_scope(node, terminators),
                 numeric_locals,
                 numeric_scope_span,
-                conditional_execution: conditionally_executed_in_shell(node),
+                conditional_execution: conditionally_executed_in_shell(node, terminators),
             });
         };
         match node.kind() {
@@ -2584,10 +2619,10 @@ fn extract_shell_evaluations(
                         kind: K::UnsetOperand { functions_only },
                         input: value,
                         top_level_span: top_level_command_span(node),
-                        shell_scope_span: enclosing_shell_scope(node),
+                        shell_scope_span: enclosing_shell_scope(node, terminators),
                         numeric_locals: Vec::new(),
                         numeric_scope_span: None,
-                        conditional_execution: conditionally_executed_in_shell(node),
+                        conditional_execution: conditionally_executed_in_shell(node, terminators),
                     });
                 }
             }
@@ -2604,7 +2639,7 @@ fn extract_shell_evaluations(
                 }
             }
             "declaration_command" => {
-                let declaration = parse_declaration_command(node, source);
+                let declaration = parse_declaration_command(node, source, terminators);
                 if declaration
                     .options
                     .iter()
@@ -3161,12 +3196,13 @@ pub fn exhaustive_case_assignment_values(
     }
     let bytes = source.as_bytes();
     let mut result = None;
+    let terminators = &StatementTerminators::collect(tree.tree.root_node());
     walk(tree.tree.root_node(), &mut |node| {
         if node.kind() != "case_statement"
             || node.end_byte() > before
             || is_nested_shell_substructure(node)
-            || conditionally_executed_in_shell(node)
-            || enclosing_shell_scope(node).is_some_and(|s| before >= s.end_byte)
+            || conditionally_executed_in_shell(node, terminators)
+            || enclosing_shell_scope(node, terminators).is_some_and(|s| before >= s.end_byte)
         {
             return;
         }
@@ -3380,7 +3416,11 @@ pub fn assignment_dominates_use(source: &str, definition: usize, use_start: usiz
     false
 }
 
-fn extract_function_definitions(root: Node<'_>, source: &[u8]) -> Vec<FunctionDefinitionFact> {
+fn extract_function_definitions(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<FunctionDefinitionFact> {
     let mut definitions = Vec::new();
 
     walk(root, &mut |node| {
@@ -3396,8 +3436,8 @@ fn extract_function_definitions(root: Node<'_>, source: &[u8]) -> Vec<FunctionDe
         };
 
         definitions.push(FunctionDefinitionFact {
-            shell_scope_span: enclosing_shell_scope(node),
-            conditional_execution: conditionally_executed_in_shell(node),
+            shell_scope_span: enclosing_shell_scope(node, terminators),
+            conditional_execution: conditionally_executed_in_shell(node, terminators),
             name: source_text(name_node, source),
             body_text: function_body_text(body_node, source),
             text: source_text(node, source),
@@ -3450,7 +3490,11 @@ fn state_builtin_words(node: Node<'_>, source: &[u8]) -> Vec<AssignmentValueFact
     words
 }
 
-fn parse_unset_command(node: Node<'_>, source: &[u8]) -> UnsetCommandFact {
+fn parse_unset_command(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> UnsetCommandFact {
     let mut options = Vec::new();
     let mut names = Vec::new();
     let mut options_open = true;
@@ -3460,9 +3504,9 @@ fn parse_unset_command(node: Node<'_>, source: &[u8]) -> UnsetCommandFact {
     }
 
     UnsetCommandFact {
-        unconditional_current_shell: unconditional_current_shell(node),
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
+        unconditional_current_shell: unconditional_current_shell(node, terminators),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
         options,
         names,
         text: source_text(node, source),
@@ -3495,7 +3539,11 @@ fn collect_state_builtin_argument(
     }
 }
 
-fn extract_single_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
+fn extract_single_command(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Option<CommandFact> {
     let words = simple_command_words(node, source);
     let span = simple_command_span(node, &words);
     let mut command_name = None;
@@ -3621,13 +3669,14 @@ fn extract_single_command(node: Node<'_>, source: &[u8]) -> Option<CommandFact> 
         prefix_assignments,
         tokens,
         in_pipeline: pipeline.is_some(),
-        foreground_pipeline: pipeline.is_some_and(|p| enclosing_shell_scope(p).is_none()),
+        foreground_pipeline: pipeline
+            .is_some_and(|p| enclosing_shell_scope(p, terminators).is_none()),
         pipeline_position,
         pipeline_span: pipeline.map(span_for),
-        terminator: statement_terminator_for(node),
+        terminator: terminators.get(node),
         guarded: is_guarded_command(node),
-        conditional_execution: conditionally_executed_in_shell(node),
-        shell_scope_span: enclosing_shell_scope(node),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
         subshell_span: nearest_ancestor_span(node, &["subshell"]),
         control_flow_span,
         outer_loop_end,
@@ -3768,33 +3817,42 @@ fn direct_pipeline_statement(mut node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn statement_terminator_for(node: Node<'_>) -> Option<StatementTerminator> {
-    let statement = top_level_statement_node(node)?;
-    let parent = statement.parent()?;
-    let children = all_children(parent);
-    let index = children
-        .iter()
-        .position(|child| child.id() == statement.id())?;
+struct StatementTerminators(std::collections::HashMap<usize, StatementTerminator>);
 
-    let mut current = index + 1;
-    while current < children.len() {
-        let child = children[current];
-        if child.is_named() {
-            break;
+impl StatementTerminators {
+    fn collect(root: Node<'_>) -> Self {
+        let mut endings = std::collections::HashMap::new();
+        let mut parents = vec![root];
+        let mut cursor = root.walk();
+        let mut siblings = Vec::new();
+        while let Some(parent) = parents.pop() {
+            siblings.extend(parent.children(&mut cursor));
+            // Looking backwards keeps the first separator before the next named sibling.
+            let mut next = None;
+            for child in siblings.drain(..).rev() {
+                if child.child_count() > 0 {
+                    parents.push(child);
+                }
+                if let Some(ending) = next {
+                    endings.insert(child.id(), ending);
+                }
+                if child.is_named() {
+                    next = None;
+                } else {
+                    next = match child.kind() {
+                        "&" => Some(StatementTerminator::Background),
+                        ";" | ";;" => Some(StatementTerminator::Sequence),
+                        _ => next,
+                    };
+                }
+            }
         }
-
-        let kind = child.kind();
-        if kind == "&" {
-            return Some(StatementTerminator::Background);
-        }
-        if kind == ";" || kind == ";;" {
-            return Some(StatementTerminator::Sequence);
-        }
-
-        current += 1;
+        Self(endings)
     }
 
-    None
+    fn get(&self, node: Node<'_>) -> Option<StatementTerminator> {
+        self.0.get(&top_level_statement_node(node)?.id()).copied()
+    }
 }
 
 fn top_level_statement_node(mut node: Node<'_>) -> Option<Node<'_>> {
@@ -3816,15 +3874,18 @@ fn is_statement_wrapper(kind: &str) -> bool {
     )
 }
 
-fn unconditional_current_shell(node: Node<'_>) -> bool {
+fn unconditional_current_shell(node: Node<'_>, terminators: &StatementTerminators) -> bool {
     !is_guarded_command(node)
         && find_ancestor_kind(node, "pipeline").is_none()
-        && statement_terminator_for(node) != Some(StatementTerminator::Background)
+        && terminators.get(node) != Some(StatementTerminator::Background)
 }
 
-fn enclosing_shell_scope(mut node: Node<'_>) -> Option<SourceSpan> {
+fn enclosing_shell_scope(
+    mut node: Node<'_>,
+    terminators: &StatementTerminators,
+) -> Option<SourceSpan> {
     loop {
-        if statement_terminator_for(node) == Some(StatementTerminator::Background) {
+        if terminators.get(node) == Some(StatementTerminator::Background) {
             return Some(span_for(top_level_statement_node(node)?));
         }
         let parent = node.parent()?;
@@ -3838,10 +3899,10 @@ fn enclosing_shell_scope(mut node: Node<'_>) -> Option<SourceSpan> {
     }
 }
 
-fn conditionally_executed_in_shell(mut node: Node<'_>) -> bool {
+fn conditionally_executed_in_shell(mut node: Node<'_>, terminators: &StatementTerminators) -> bool {
     while let Some(parent) = node.parent() {
         if matches!(parent.kind(), "subshell" | "pipeline")
-            || statement_terminator_for(node) == Some(StatementTerminator::Background)
+            || terminators.get(node) == Some(StatementTerminator::Background)
         {
             break;
         }
@@ -3997,23 +4058,27 @@ fn assignment_value_fact_from_node(node: Node<'_>, source: &[u8]) -> AssignmentV
     }
 }
 
-fn extract_redirections(root: Node<'_>, source: &[u8]) -> Vec<RedirectionFact> {
+fn extract_redirections(
+    root: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Vec<RedirectionFact> {
     let mut redirections = Vec::new();
 
     walk(root, &mut |node| match node.kind() {
         "file_redirect" => {
             if !is_nested_shell_substructure(node) {
-                redirections.push(parse_file_redirect(node, source));
+                redirections.push(parse_file_redirect(node, source, terminators));
             }
         }
         "herestring_redirect" => {
             if !is_nested_shell_substructure(node) {
-                redirections.push(parse_herestring(node, source));
+                redirections.push(parse_herestring(node, source, terminators));
             }
         }
         "heredoc_redirect" => {
             if !is_nested_shell_substructure(node) {
-                redirections.push(parse_heredoc(node, source));
+                redirections.push(parse_heredoc(node, source, terminators));
             }
         }
         _ => {}
@@ -4039,7 +4104,11 @@ fn is_nested_shell_substructure(node: Node<'_>) -> bool {
     false
 }
 
-fn parse_file_redirect(node: Node<'_>, source: &[u8]) -> RedirectionFact {
+fn parse_file_redirect(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> RedirectionFact {
     let mut file_descriptor = None;
     let mut operator = None;
     let mut target = None;
@@ -4165,15 +4234,19 @@ fn parse_file_redirect(node: Node<'_>, source: &[u8]) -> RedirectionFact {
         content: None,
         parent_command_name,
         parent_command_span,
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
-        opening_statement: redirection_opening_statement(node, source),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
+        opening_statement: redirection_opening_statement(node, source, terminators),
         top_level_span: top_level_command_span(node),
         span,
     }
 }
 
-fn parse_herestring(node: Node<'_>, source: &[u8]) -> RedirectionFact {
+fn parse_herestring(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> RedirectionFact {
     let mut file_descriptor = None;
     let mut operator = None;
     let mut content = None;
@@ -4213,15 +4286,19 @@ fn parse_herestring(node: Node<'_>, source: &[u8]) -> RedirectionFact {
         content,
         parent_command_name,
         parent_command_span,
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
-        opening_statement: redirection_opening_statement(node, source),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
+        opening_statement: redirection_opening_statement(node, source, terminators),
         top_level_span: top_level_command_span(node),
         span: span_for(node),
     }
 }
 
-fn parse_heredoc(node: Node<'_>, source: &[u8]) -> RedirectionFact {
+fn parse_heredoc(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> RedirectionFact {
     let mut file_descriptor = None;
     let mut operator = None;
     let mut heredoc_start = None;
@@ -4290,9 +4367,9 @@ fn parse_heredoc(node: Node<'_>, source: &[u8]) -> RedirectionFact {
         content,
         parent_command_name,
         parent_command_span,
-        shell_scope_span: enclosing_shell_scope(node),
-        conditional_execution: conditionally_executed_in_shell(node),
-        opening_statement: redirection_opening_statement(node, source),
+        shell_scope_span: enclosing_shell_scope(node, terminators),
+        conditional_execution: conditionally_executed_in_shell(node, terminators),
+        opening_statement: redirection_opening_statement(node, source, terminators),
         top_level_span: top_level_command_span(node),
         span: span_for(node),
     }
@@ -4562,7 +4639,11 @@ fn parent_command_info(node: Node<'_>, source: &[u8]) -> (Option<String>, Option
     )
 }
 
-fn redirection_opening_statement(node: Node<'_>, source: &[u8]) -> Option<CommandFact> {
+fn redirection_opening_statement(
+    node: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> Option<CommandFact> {
     if parent_command_info(node, source).1.is_some() {
         return None;
     }
@@ -4570,10 +4651,14 @@ fn redirection_opening_statement(node: Node<'_>, source: &[u8]) -> Option<Comman
         .parent()
         .filter(|p| p.kind() == "redirected_statement")
         .unwrap_or(node);
-    Some(opening_statement_for_owner(owner, source))
+    Some(opening_statement_for_owner(owner, source, terminators))
 }
 
-fn opening_statement_for_owner(owner: Node<'_>, source: &[u8]) -> CommandFact {
+fn opening_statement_for_owner(
+    owner: Node<'_>,
+    source: &[u8],
+    terminators: &StatementTerminators,
+) -> CommandFact {
     let pipeline = find_ancestor_kind(owner, "pipeline");
     let (control_flow_span, outer_loop_end) = control_flow_context(owner);
     CommandFact {
@@ -4583,13 +4668,14 @@ fn opening_statement_for_owner(owner: Node<'_>, source: &[u8]) -> CommandFact {
         prefix_assignments: Vec::new(),
         tokens: Vec::new(),
         in_pipeline: pipeline.is_some(),
-        foreground_pipeline: pipeline.is_some_and(|p| enclosing_shell_scope(p).is_none()),
+        foreground_pipeline: pipeline
+            .is_some_and(|p| enclosing_shell_scope(p, terminators).is_none()),
         pipeline_position: pipeline.and_then(|p| pipeline_position_for_command(owner, p)),
         pipeline_span: pipeline.map(span_for),
-        terminator: statement_terminator_for(owner),
+        terminator: terminators.get(owner),
         guarded: is_guarded_command(owner),
-        conditional_execution: conditionally_executed_in_shell(owner),
-        shell_scope_span: enclosing_shell_scope(owner),
+        conditional_execution: conditionally_executed_in_shell(owner, terminators),
+        shell_scope_span: enclosing_shell_scope(owner, terminators),
         subshell_span: nearest_ancestor_span(owner, &["subshell"]),
         control_flow_span,
         outer_loop_end,
@@ -5445,6 +5531,45 @@ mod tests {
             body.commands[2].terminator,
             Some(StatementTerminator::Background)
         );
+    }
+
+    #[test]
+    fn statement_endings_stay_with_their_own_siblings() {
+        use StatementTerminator::{Background, Sequence};
+
+        let body = parse_command("a; b | c & d # &\ne\nf; g", ShellKind::Bash).unwrap();
+        let endings: Vec<_> = body.commands.iter().map(|c| c.terminator).collect();
+        assert_eq!(
+            endings,
+            [
+                Some(Sequence),
+                Some(Background),
+                Some(Background),
+                None,
+                None,
+                Some(Sequence),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn background_scope_follows_the_redirected_statement() {
+        let body = parse_command("a > out & b > log; c", ShellKind::Bash).unwrap();
+        assert_eq!(body.commands.len(), 3);
+        assert_eq!(body.redirections.len(), 2);
+        let scope = body.commands[0].shell_scope_span.as_ref().unwrap();
+        assert_eq!(
+            body.commands[0].terminator,
+            Some(StatementTerminator::Background)
+        );
+        assert_eq!(body.redirections[0].shell_scope_span.as_ref(), Some(scope));
+        assert_eq!(
+            body.commands[1].terminator,
+            Some(StatementTerminator::Sequence)
+        );
+        assert!(body.redirections[1].shell_scope_span.is_none());
+        assert!(body.commands[2].terminator.is_none());
     }
 
     #[test]

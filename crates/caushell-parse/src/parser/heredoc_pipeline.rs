@@ -20,7 +20,8 @@ pub(super) fn project(root: Node<'_>, source: &[u8]) -> Option<(Vec<u8>, Vec<Pro
     {
         return None;
     }
-    let evaluations = extract_shell_evaluations(root, source, ShellKind::Bash);
+    let terminators = &StatementTerminators::collect(root);
+    let evaluations = extract_shell_evaluations(root, source, ShellKind::Bash, terminators);
     let bodies: std::collections::BTreeMap<_, _> =
         crate::word_boundary::heredoc_bodies(root, source)
             .into_iter()
@@ -67,7 +68,7 @@ pub(super) fn project(root: Node<'_>, source: &[u8]) -> Option<(Vec<u8>, Vec<Pro
         {
             return;
         }
-        let mut fact = parse_heredoc(node, source);
+        let mut fact = parse_heredoc(node, source, terminators);
         if let Some(canonical) = bodies.get(&node.start_byte())
             && !restore_heredoc_content_fact(&mut fact, canonical, source)
         {
