@@ -103,7 +103,7 @@ pub(crate) use implicit_startup::{
     implicit_startup_source_node_ids,
 };
 pub(crate) use node_ids::{
-    execution_semantics_node_id, nested_payload_node_id, pipeline_segment_node_id,
+    source_node_id_with_unit, execution_semantics_node_id, nested_payload_node_id, pipeline_segment_node_id,
     pipeline_stream_artifact_node_id, redirection_parent_command_index, source_node_id_for_command,
     source_node_id_for_redirection, transform_output_artifact_node_id,
     variable_binding_intent_node_id,
@@ -135,7 +135,7 @@ pub(crate) use static_payload::{
     static_io_target_evidence, static_stdin_evidence_for_scoped_command,
 };
 pub(crate) use top_level_units::{
-    collect_top_level_units, top_level_node_id_for_command, top_level_node_id_for_span,
+    collect_top_level_units, command_unit_indices, top_level_node_id_for_command, top_level_node_id_for_span,
     top_level_unit_for_bare_redirection, top_level_unit_for_command, top_level_unit_for_span,
 };
 pub(crate) use variable_overlay::{

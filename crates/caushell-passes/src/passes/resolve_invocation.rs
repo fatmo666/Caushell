@@ -47,8 +47,8 @@ use crate::support::{
     redirection_targets_stdin_payload, request_variable_bindings,
     runtime_source_bindings_before_span, runtime_variable_overlay,
     runtime_variable_overlay_with_history, runtime_visible_variable_bindings_before_span,
-    source_node_id_for_command, static_io_target_evidence,
-    static_stdin_evidence_for_scoped_command, top_level_unit_for_command, top_level_unit_for_span,
+    collect_top_level_units, source_node_id_with_unit, command_unit_indices, static_io_target_evidence,
+    static_stdin_evidence_for_scoped_command, top_level_unit_for_span,
 };
 
 const MAX_ALIAS_EXPANSION_HOPS: usize = 8;
@@ -129,12 +129,20 @@ impl ResolveInvocationPass {
         binding_request.shell_state_before.observability.aliases =
             caushell_types::ShellStateKnowledge::Complete;
 
+        let mut inputs = TopLevelInputs {
+            unit_indices: ctx.command_unit_indices().unwrap_or_else(|| {
+                command_unit_indices(&parsed, &collect_top_level_units(&parsed))
+            }),
+            source_bindings: Vec::with_capacity(parsed.commands.len()),
+            visible_bindings: BTreeMap::new(),
+        };
         let (records, alias_derived_commands, function_derived_commands, function_scopes) =
             collect_top_level_command_resolve_records(
                 &self.registry,
                 staged_view,
                 &binding_request,
                 &parsed,
+                &mut inputs,
                 ctx.policy().semantic_expansion.max_nested_parse_depth,
             );
         let function_derived_records = collect_top_level_function_command_resolve_records(
@@ -149,6 +157,7 @@ impl ResolveInvocationPass {
                 &binding_request,
                 &parsed,
                 &records,
+                &mut inputs,
             );
         let dispatch_derived_records = collect_top_level_dispatch_command_resolve_records(
             &self.registry,
@@ -159,10 +168,10 @@ impl ResolveInvocationPass {
         let (mut nested_payload_records, payload_source_contexts) = collect_nested_payload_records(
             &self.registry,
             staged_view,
-            staged_view.summary(),
             &binding_request,
             &parsed,
             &records,
+            &mut inputs,
             &function_derived_commands,
             &function_derived_records,
             &dispatch_derived_commands,
@@ -192,6 +201,7 @@ impl ResolveInvocationPass {
             &binding_request,
             &parsed,
             &records,
+            inputs,
             &function_derived_commands,
             &function_derived_records,
             &function_scopes,
@@ -1367,11 +1377,37 @@ struct TopLevelAliasDerivedCommand {
     command: caushell_parse::CommandFact,
 }
 
+// Indexed by parsed command, including function calls without an ordinary resolve record.
+struct TopLevelInputs {
+    unit_indices: Arc<[usize]>,
+    source_bindings: Vec<SessionBindings>,
+    visible_bindings: BTreeMap<usize, SessionBindings>,
+}
+
+impl TopLevelInputs {
+    fn visible(
+        &mut self,
+        registry: &ProfileRegistry,
+        summary: &caushell_types::SessionSummary,
+        request: &CheckRequest,
+        parsed: &caushell_parse::ParsedCommandArtifact,
+        index: usize,
+    ) -> &SessionBindings {
+        self.visible_bindings.entry(index).or_insert_with(|| {
+            runtime_visible_variable_bindings_before_span(
+                registry, summary, request, parsed, parsed.commands[index].span.start_byte,
+                request.sequence_no,
+            )
+        })
+    }
+}
+
 fn collect_top_level_command_resolve_records(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
     request: &CheckRequest,
     parsed: &caushell_parse::ParsedCommandArtifact,
+    inputs: &mut TopLevelInputs,
     max_nested_parse_depth: u8,
 ) -> (
     Vec<ResolvedCommandSeed>,
@@ -1385,26 +1421,20 @@ fn collect_top_level_command_resolve_records(
     let mut function_scopes = Vec::new();
 
     for (command_index, command) in parsed.commands.iter().enumerate() {
-        let source_node_id = source_node_id_for_command(request, parsed, command_index, command);
-        let mut variable_overlay = runtime_source_bindings_before_span(
+        let source_node_id = source_node_id_with_unit(request, parsed, command_index, || {
+            inputs.unit_indices[command_index]
+        });
+        inputs.source_bindings.push(runtime_source_bindings_before_span(
             registry,
             caushell_query::QuerySession::new(session.graph(), session.summary()),
             request,
             parsed,
             command.span.start_byte,
-        );
-        if command.command_name.as_deref() == Some("sed")
-            && let [producer, _, _] = parsed.commands.as_slice()
-        {
-            let entry_bindings = runtime_source_bindings_before_span(
-                registry,
-                caushell_query::QuerySession::new(session.graph(), session.summary()),
-                request,
-                parsed,
-                producer.span.start_byte,
-            );
+        ));
+        let mut variable_overlay = std::borrow::Cow::Borrowed(&inputs.source_bindings[command_index]);
+        if command.command_name.as_deref() == Some("sed") && parsed.commands.len() == 3 {
             pipeline_operand_proofs::read_loop_operands(
-                registry, parsed, command, &entry_bindings, &mut variable_overlay,
+                registry, parsed, command, &inputs.source_bindings[0], variable_overlay.to_mut(),
             );
         }
         let mut alias_overlay = variable_overlay
@@ -1487,7 +1517,7 @@ fn collect_top_level_command_resolve_records(
                 function_name: binding.name.clone(),
                 parent_node_id: source_node_id,
                 call_command: resolved_command,
-                call_bindings: variable_overlay.clone(),
+                call_bindings: variable_overlay.into_owned(),
                 bindings: function_bindings,
                 parsed_body,
             });
@@ -1837,6 +1867,7 @@ fn collect_top_level_dispatch_derived_commands(
     request: &CheckRequest,
     parsed: &caushell_parse::ParsedCommandArtifact,
     records: &[ResolvedCommandSeed],
+    inputs: &mut TopLevelInputs,
 ) -> Vec<TopLevelDispatchDerivedCommand> {
     let mut commands = Vec::new();
 
@@ -1854,22 +1885,17 @@ fn collect_top_level_dispatch_derived_commands(
             request.shell_state_before.cwd(),
             request.home.as_deref(),
         );
-        let parent_bindings = runtime_visible_variable_bindings_before_span(
-            registry,
-            summary,
-            request,
-            parsed,
-            record.command_ref.span.start_byte,
-            request.sequence_no,
+        if projection.resolved.is_empty() {
+            continue;
+        }
+        let parent_bindings = inputs.visible(
+            registry, summary, request, parsed, record.command_ref.command_index,
         );
-
+        let parent_bindings = crate::support::command_environment_bindings(
+            parent_bindings, parsed, &record.command_ref,
+        );
         for candidate in projection.resolved {
             let command = materialized_dispatch_child_command_fact(resolved, &candidate);
-            let parent_bindings = crate::support::command_environment_bindings(
-                &parent_bindings,
-                parsed,
-                &record.command_ref,
-            );
             let child_bindings =
                 dispatch_child_session_bindings(&parent_bindings, &candidate, &command);
             commands.push(TopLevelDispatchDerivedCommand {
@@ -4042,6 +4068,7 @@ fn collect_execution_unit_resolve_records(
     request: &CheckRequest,
     parsed_request: &Arc<caushell_parse::ParsedCommandArtifact>,
     top_level_records: &[ResolvedCommandSeed],
+    mut inputs: TopLevelInputs,
     function_derived_commands: &[TopLevelFunctionDerivedCommand],
     function_derived_records: &[ResolvedCommandSeed],
     function_scopes: &[TopLevelFunctionScope],
@@ -4124,13 +4151,8 @@ fn collect_execution_unit_resolve_records(
         else {
             continue;
         };
-        let command_bindings = runtime_source_bindings_before_span(
-            registry,
-            caushell_query::QuerySession::new(session.graph(), session.summary()),
-            request,
-            parsed_request,
-            command.span.start_byte,
-        );
+        let index = record.command_ref.command_index;
+        let command_bindings = std::mem::take(&mut inputs.source_bindings[index]);
         program_contexts.insert(
             record.source_node_id.clone(),
             ProgramSourceContext {
@@ -4145,12 +4167,7 @@ fn collect_execution_unit_resolve_records(
             rendered_command_text: command.text.clone(),
             result: record.result.clone(),
             shell_kind: request.shell_kind,
-            root_command_index: top_level_unit_for_command(
-                parsed_request,
-                record.command_ref.command_index,
-            )
-            .map(|unit| unit.unit_index)
-            .unwrap_or(record.command_ref.command_index),
+            root_command_index: inputs.unit_indices[index],
             depth: 0,
             parent_execution_node_id: record.source_node_id.clone(),
             bindings: command_bindings.clone(),
@@ -4168,6 +4185,7 @@ fn collect_execution_unit_resolve_records(
             inherited_scope: ExecutionUnitInheritedScope::default(),
         });
     }
+    drop(inputs.source_bindings);
 
     for (command, record) in function_derived_commands
         .iter()
@@ -4322,7 +4340,7 @@ fn collect_execution_unit_resolve_records(
     for record in nested_payload_records {
         if nested_payload_is_inline_shell_child(
             registry,
-            session,
+            &inputs.visible_bindings,
             request,
             record,
             parsed_request,
@@ -4393,7 +4411,7 @@ fn collect_execution_unit_resolve_records(
                 record.record_id.0,
             );
             let history_anchor_node_id =
-                nested_payload_history_anchor_node_id(request, parsed_request, record);
+                nested_payload_history_anchor_node_id(request, parsed_request, &inputs.unit_indices, record);
             frontier.push(ExpandedFrontierEntry {
                 source_node_id,
                 command_ref: ParsedCommandRef::new(derived_command_index, command.span.clone()),
@@ -5686,21 +5704,17 @@ fn refresh_substitution_shape_proofs(
 fn nested_payload_history_anchor_node_id(
     request: &CheckRequest,
     parsed_request: &caushell_parse::ParsedCommandArtifact,
+    unit_indices: &[usize],
     record: &NestedPayloadRecord,
 ) -> caushell_graph::NodeId {
     if let NestedPayloadParentRef::RootCommand { command_index } = record.parent_ref
-        && let Some(command) = parsed_request.commands.get(command_index)
+        && let Some(&unit) = unit_indices.get(command_index)
     {
-        return source_node_id_for_command(request, parsed_request, command_index, command);
+        return source_node_id_with_unit(request, parsed_request, command_index, || unit);
     }
 
-    if let Some(command) = parsed_request.commands.get(record.root_command_index) {
-        return source_node_id_for_command(
-            request,
-            parsed_request,
-            record.root_command_index,
-            command,
-        );
+    if let Some(&unit) = unit_indices.get(record.root_command_index) {
+        return source_node_id_with_unit(request, parsed_request, record.root_command_index, || unit);
     }
 
     match &record.parent_ref {
@@ -11708,10 +11722,10 @@ fn classify_implicit_input_payload(
 fn collect_nested_payload_records(
     registry: &ProfileRegistry,
     session: SessionView<'_>,
-    summary: &caushell_types::SessionSummary,
     request: &CheckRequest,
     parsed_request: &Arc<caushell_parse::ParsedCommandArtifact>,
     records: &[ResolvedCommandSeed],
+    inputs: &mut TopLevelInputs,
     function_derived_commands: &[TopLevelFunctionDerivedCommand],
     function_derived_records: &[ResolvedCommandSeed],
     dispatch_derived_commands: &[TopLevelDispatchDerivedCommand],
@@ -11736,13 +11750,11 @@ fn collect_nested_payload_records(
             continue;
         };
 
-        let top_level_bindings = runtime_visible_variable_bindings_before_span(
-            registry,
-            summary,
-            request,
-            parsed_request,
-            record.command_ref.span.start_byte,
-            request.sequence_no,
+        let index = record.command_ref.command_index;
+        let root_command_index = inputs.unit_indices[index];
+        let frontier_start = frontier.len();
+        let top_level_bindings = inputs.visible(
+            registry, session.summary(), request, parsed_request, index,
         );
         let positional_args = parsed_request
             .commands
@@ -11755,15 +11767,10 @@ fn collect_nested_payload_records(
             parsed_request,
             record.command_ref.command_index,
             &resolved.bound,
-            &top_level_bindings,
+            top_level_bindings,
             bindings,
             max_nested_parse_depth,
         ) {
-            let root_command_index =
-                top_level_unit_for_command(parsed_request, record.command_ref.command_index)
-                    .map(|unit| unit.unit_index)
-                    .unwrap_or(record.command_ref.command_index);
-
             frontier.push(FrontierEntry {
                 parent_ref: NestedPayloadParentRef::RootCommand {
                     command_index: record.command_ref.command_index,
@@ -11791,14 +11798,6 @@ fn collect_nested_payload_records(
             });
         }
 
-        let top_level_bindings = runtime_visible_variable_bindings_before_span(
-            registry,
-            summary,
-            request,
-            parsed_request,
-            record.command_ref.span.start_byte,
-            request.sequence_no,
-        );
         for candidate in script_file_payload_candidates_from_prior_literal_writes(
             registry,
             session,
@@ -11806,15 +11805,10 @@ fn collect_nested_payload_records(
             parsed_request,
             record,
             resolved,
-            &top_level_bindings,
+            top_level_bindings,
             bindings,
             max_nested_parse_depth,
         ) {
-            let root_command_index =
-                top_level_unit_for_command(parsed_request, record.command_ref.command_index)
-                    .map(|unit| unit.unit_index)
-                    .unwrap_or(record.command_ref.command_index);
-
             frontier.push(FrontierEntry {
                 parent_ref: NestedPayloadParentRef::RootCommand {
                     command_index: record.command_ref.command_index,
@@ -11840,6 +11834,9 @@ fn collect_nested_payload_records(
                     &request_cwd,
                 ),
             });
+        }
+        if frontier.len() == frontier_start {
+            inputs.visible_bindings.remove(&index);
         }
     }
 
@@ -11878,10 +11875,7 @@ fn collect_nested_payload_records(
             &command.bindings,
             max_nested_parse_depth,
         ) {
-            let root_command_index =
-                top_level_unit_for_command(parsed_request, command.source_command_index)
-                    .map(|unit| unit.unit_index)
-                    .unwrap_or(command.source_command_index);
+            let root_command_index = inputs.unit_indices[command.source_command_index];
 
             frontier.push(FrontierEntry {
                 parent_ref: NestedPayloadParentRef::DerivedInvocation {
@@ -11945,10 +11939,7 @@ fn collect_nested_payload_records(
         ));
 
         for candidate in candidates {
-            let root_command_index =
-                top_level_unit_for_command(parsed_request, command.source_command_index)
-                    .map(|unit| unit.unit_index)
-                    .unwrap_or(command.source_command_index);
+            let root_command_index = inputs.unit_indices[command.source_command_index];
 
             frontier.push(FrontierEntry {
                 parent_ref: NestedPayloadParentRef::DerivedInvocation {
@@ -12136,7 +12127,7 @@ fn collect_nested_payload_records(
 
 fn nested_payload_is_inline_shell_child(
     registry: &ProfileRegistry,
-    session: SessionView<'_>,
+    visible_bindings: &BTreeMap<usize, SessionBindings>,
     request: &CheckRequest,
     payload: &NestedPayloadRecord,
     parsed_request: &caushell_parse::ParsedCommandArtifact,
@@ -12228,15 +12219,7 @@ fn nested_payload_is_inline_shell_child(
             let Some(command) = parsed_request.commands.get(*command_index) else {
                 return false;
             };
-            let bindings = runtime_visible_variable_bindings_before_span(
-                registry,
-                session.summary(),
-                request,
-                parsed_request,
-                command.span.start_byte,
-                request.sequence_no,
-            );
-            matches_canonical_shell(resolved, &bindings, command)
+            matches_canonical_shell(resolved, &visible_bindings[command_index], command)
         }
         NestedPayloadParentRef::DerivedInvocation { node_id } => {
             if let Some((command, seed)) = dispatch_commands
@@ -13767,6 +13750,22 @@ modifiers:
                 );
             }
             other => panic!("expected resolved invocation result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn repeated_commands_keep_their_own_bindings_across_a_function_call() {
+        let ctx = run_pass(
+            &SessionSummary::new(),
+            ShellKind::Bash,
+            r#"f() { printf x; }; v=first; echo "$v"; f; v=second; echo "$v""#,
+        );
+        for (index, value) in [(0, "first"), (2, "second")] {
+            let record = top_level_record(&ctx, index);
+            assert_eq!(
+                record.bindings.get("v").unwrap().value,
+                &caushell_profile::SessionValue::exact_scalar(value),
+            );
         }
     }
 

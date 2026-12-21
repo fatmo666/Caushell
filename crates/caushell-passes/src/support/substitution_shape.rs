@@ -1317,7 +1317,9 @@ mod tests {
                 arithmetic_field(
                     token,
                     substitution,
-                    &SessionBindings::new().with_exact_scalar("IFS", "")
+                    &SessionBindings::new().with_exact_scalar("IFS", ""),
+                    ARITHMETIC_STDOUT_CHARS,
+                    false,
                 ),
                 Some(SubstitutionOutputProof::ArithmeticField {
                     prefix: "filename_".into(),
@@ -1330,7 +1332,10 @@ mod tests {
                 SessionBindings::new(),
                 SessionBindings::new().with_exact_scalar("IFS", "0"),
             ] {
-                assert_eq!(arithmetic_field(token, substitution, &bindings), None);
+                assert_eq!(
+                    arithmetic_field(token, substitution, &bindings, ARITHMETIC_STDOUT_CHARS, false),
+                    None,
+                );
             }
         }
     }

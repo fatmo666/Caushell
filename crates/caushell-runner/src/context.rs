@@ -485,6 +485,7 @@ pub struct RunnerContext {
     pending_mutation_sources: Vec<Option<usize>>,
     pending_mutation_index: HashSet<(PendingMutation, Option<usize>)>,
     parsed_command: Option<Arc<ParsedCommandArtifact>>,
+    command_unit_indices: Option<Arc<[usize]>>,
     parsed_command_scopes: Vec<ParsedCommandScope>,
     shell_redirection_scopes: Vec<ShellRedirectionScope>,
     unresolved_dispatch_records: Vec<UnresolvedDispatchRecord>,
@@ -523,6 +524,7 @@ impl RunnerContext {
             pending_mutation_sources: Vec::new(),
             pending_mutation_index: HashSet::new(),
             parsed_command: None,
+            command_unit_indices: None,
             parsed_command_scopes: Vec::new(),
             shell_redirection_scopes: Vec::new(),
             unresolved_dispatch_records: Vec::new(),
@@ -595,8 +597,17 @@ impl RunnerContext {
         self.parsed_command.clone()
     }
 
+    pub fn command_unit_indices(&self) -> Option<Arc<[usize]>> {
+        self.command_unit_indices.clone()
+    }
+
+    pub fn set_command_unit_indices(&mut self, indices: Arc<[usize]>) {
+        self.command_unit_indices = Some(indices);
+    }
+
     pub fn set_parsed_command(&mut self, parsed_command: ParsedCommandArtifact) {
         self.parsed_command = Some(Arc::new(parsed_command));
+        self.command_unit_indices = None;
         self.parsed_command_scopes.clear();
         self.shell_redirection_scopes.clear();
         self.unresolved_dispatch_records.clear();

@@ -2,7 +2,7 @@ use caushell_runner::{
     PendingMutation, RunnerContext, SessionTransformPass, SessionView, request_anchor_node_id,
 };
 
-use crate::support::collect_top_level_units;
+use crate::support::{collect_top_level_units, command_unit_indices};
 
 pub struct ProjectTopLevelCommandsPass;
 
@@ -29,7 +29,9 @@ impl SessionTransformPass for ProjectTopLevelCommandsPass {
 
         let mut mutations = Vec::new();
 
-        for unit in collect_top_level_units(parsed) {
+        let units = collect_top_level_units(parsed);
+        let indices = command_unit_indices(parsed, &units);
+        for unit in units {
             mutations.push(PendingMutation::AddTopLevelCommandInvocation {
                 node_id: unit.node_id(&request),
                 session_id: request.session_id.clone(),
@@ -41,6 +43,7 @@ impl SessionTransformPass for ProjectTopLevelCommandsPass {
             });
         }
 
+        ctx.set_command_unit_indices(indices);
         for mutation in mutations {
             ctx.stage_mutation(mutation);
         }
@@ -86,6 +89,28 @@ mod tests {
 
         runner.run(SessionView::new(&graph, &summary), &mut ctx);
         ctx
+    }
+
+    #[test]
+    fn projected_indices_follow_the_first_matching_unit_and_reset_on_reparse() {
+        for command in [
+            "v=1; echo a | cat | wc -l; echo b",
+            "unset v; > log; printf x; f() { echo y; }; f",
+            "for i in a b; do echo x; echo y; done; echo z",
+        ] {
+            let mut ctx = run_pass(command);
+            let parsed = ctx.parsed_command().unwrap();
+            let indices = ctx.command_unit_indices().unwrap();
+            assert_eq!(indices.len(), parsed.commands.len());
+            for (index, &unit) in indices.iter().enumerate() {
+                let expected = crate::support::top_level_unit_for_command(parsed, index)
+                    .map(|unit| unit.unit_index)
+                    .unwrap_or(index);
+                assert_eq!(unit, expected, "{command} at command {index}");
+            }
+            ctx.set_parsed_command(caushell_parse::parse_command("pwd", ShellKind::Bash).unwrap());
+            assert!(ctx.command_unit_indices().is_none());
+        }
     }
 
     #[test]

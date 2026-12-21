@@ -12,7 +12,7 @@ pub enum DiagnosticKind {
     MissingNode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceSpan {
     pub start_byte: usize,
     pub end_byte: usize,

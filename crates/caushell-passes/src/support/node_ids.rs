@@ -76,13 +76,23 @@ pub(crate) fn source_node_id_for_command(
     command_index: usize,
     _command: &CommandFact,
 ) -> NodeId {
+    source_node_id_with_unit(request, parsed, command_index, || {
+        top_level_unit_for_command(parsed, command_index)
+            .map(|unit| unit.unit_index)
+            .unwrap_or(command_index)
+    })
+}
+
+pub(crate) fn source_node_id_with_unit(
+    request: &CheckRequest,
+    parsed: &ParsedCommandArtifact,
+    command_index: usize,
+    unit_index: impl FnOnce() -> usize,
+) -> NodeId {
     if command_has_pipeline_execution_unit(parsed, command_index) {
         return pipeline_segment_node_id(&request.session_id, request.sequence_no, command_index);
     }
-
-    top_level_unit_for_command(parsed, command_index)
-        .map(|unit| unit.node_id(request))
-        .unwrap_or_else(|| top_level_command_node_id(request, command_index))
+    top_level_command_node_id(request, unit_index())
 }
 
 pub(crate) fn source_node_id_for_redirection(

@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use caushell_graph::NodeId;
 use caushell_parse::{
@@ -202,6 +203,22 @@ pub(crate) fn collect_top_level_units(parsed: &ParsedCommandArtifact) -> Vec<Top
             unit_index,
             kind: unit.kind,
         })
+        .collect()
+}
+
+pub(crate) fn command_unit_indices(
+    parsed: &ParsedCommandArtifact,
+    units: &[TopLevelUnit<'_>],
+) -> Arc<[usize]> {
+    let mut first_units = HashMap::with_capacity(parsed.commands.len());
+    for unit in units {
+        if matches!(unit.kind, TopLevelUnitKind::Command(_) | TopLevelUnitKind::PipelineRoot(_)) {
+            first_units.entry(unit.top_level_span()).or_insert(unit.unit_index);
+        }
+    }
+    // A shared span belongs to the first matching command, as in command_index().
+    parsed.commands.iter().enumerate()
+        .map(|(index, command)| first_units.remove(&command.top_level_span).unwrap_or(index))
         .collect()
 }
 
