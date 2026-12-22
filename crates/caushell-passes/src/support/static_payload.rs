@@ -91,14 +91,21 @@ pub(crate) enum StaticFileContent {
     Unknown,
 }
 
+pub(crate) fn matches_execution_filesystem(
+    request: &CheckRequest,
+    filesystem: &dyn FilesystemView,
+) -> bool {
+    request.shell_state_before.filesystem_identity.as_ref().is_some_and(|expected| {
+        filesystem.execution_filesystem_identity().as_ref() == Some(expected)
+    })
+}
+
 pub(crate) fn current_file_content_at_entry(
     request: &CheckRequest,
     filesystem: &dyn FilesystemView,
 ) -> Option<StaticFileContent> {
-    let execution_filesystem = request.shell_state_before.filesystem_identity.as_ref()?;
     // Start with the live view before applying earlier operations in this request.
-    (filesystem.execution_filesystem_identity().as_ref() == Some(execution_filesystem))
-        .then_some(StaticFileContent::Unobserved)
+    matches_execution_filesystem(request, filesystem).then_some(StaticFileContent::Unobserved)
 }
 
 pub(crate) fn static_file_content_for_resolved_path(

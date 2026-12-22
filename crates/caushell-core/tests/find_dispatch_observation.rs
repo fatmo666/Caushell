@@ -1,4 +1,4 @@
-//! Exercise dispatch reasoning with a synthetic filesystem; no shell is run.
+//! Exercise dispatch reasoning without running a shell.
 use caushell_core::ShellQueryCore;
 use caushell_runner::{DirectoryRead, FilesystemView};
 use caushell_types::*;
@@ -129,7 +129,7 @@ fn decoded_text_paths_can_resolve_a_read_only_invocation() {
 }
 
 #[test]
-fn current_text_records_do_not_authorize_metadata_dispatch() {
+fn unverified_text_records_do_not_authorize_metadata_dispatch() {
     for command in [
         "find . -type f | xargs chmod 644",
         "find . -type f | tee | xargs -I{} chmod -v 644 {}",
@@ -144,6 +144,36 @@ fn current_text_records_do_not_authorize_metadata_dispatch() {
             matches!(&e.kind, EvidenceKind::NativeInputDecode(d) if !d.complete)
         ));
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn text_dispatch_uses_the_execution_filesystem_and_checks_the_bound_targets() {
+    let dir = std::env::temp_dir().join(format!("caushell-dispatch-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("item"), b"").unwrap();
+    let cwd = dir.canonicalize().unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let identity = ExecutionFilesystemIdentity::current_process().unwrap();
+    let check = |command, filesystem| {
+        let mut request = dispatch_request(command);
+        request.workspace_root = Some(cwd.to_owned());
+        request.shell_state_before = ShellStateSnapshot::new(cwd);
+        request.shell_state_before.filesystem_identity = filesystem;
+        ShellQueryCore::new().check(request)
+    };
+    let command = "find . -type f | xargs chmod 640";
+    assert_eq!(check(command, None).decision, Decision::NeedApproval);
+    for (command, expected) in [
+        (command, Decision::Allow),
+        ("find . -type f -print | xargs -n 1 chmod 640", Decision::Allow),
+        ("find . -type f | xargs cp -t /outside", Decision::NeedApproval),
+    ] {
+        let result = check(command, Some(identity.clone()));
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+    }
+    std::fs::remove_file(dir.join("item")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

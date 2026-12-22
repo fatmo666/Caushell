@@ -11,7 +11,9 @@ use caushell_types::{
 };
 
 use super::{ComputeEffectiveCwdPass, ExtractPipelineFlowPass, ObserveStdoutRecordsPass};
-use crate::support::{graph_backed_execution_resolve_records, stdin_observed_records};
+use crate::support::{
+    graph_backed_execution_resolve_records, matches_execution_filesystem, stdin_observed_records,
+};
 
 pub(super) struct ObservedInput {
     pub scope: std::sync::Arc<caushell_parse::ParsedCommandArtifact>,
@@ -231,8 +233,6 @@ pub(super) fn prepare(
             }
             continue;
         }
-        // Nonempty text records go through native argv decoding and the
-        // read-only dispatch check in accept().
         let limited_dispatch_gap = limited_observation_gap.or_else(|| {
             (output.records.is_empty()
                 && !limits.output_unreachable.contains(&output.producer_node_id))
@@ -291,8 +291,15 @@ pub(super) fn prepare(
 fn candidate_refinement_keeps_the_consumer_frame() {
     use caushell_runner::{DirectoryRead, FilesystemView, PassRunner};
     use caushell_types::*;
+    fn fixture_identity(inode: u64) -> ExecutionFilesystemIdentity {
+        serde_json::from_value(serde_json::json!({ "root": [1, inode] })).unwrap()
+    }
     struct Files;
     impl FilesystemView for Files {
+        fn execution_filesystem_identity(&self) -> Option<ExecutionFilesystemIdentity> {
+            Some(fixture_identity(1))
+        }
+
         fn entry(&self, path: &str) -> FilesystemEntry {
             if ["/", "/work", "/work/input"].contains(&path) {
                 FilesystemEntry::Directory
@@ -346,16 +353,19 @@ fn candidate_refinement_keeps_the_consumer_frame() {
         );
     }
     let registry = caushell_profile::ProfileRegistry::from_profiles(profiles).unwrap();
-    for command in [
-        "find input -name a | xargs -n1 cp source",
-        "fixture_walk input -name a | xargs -n1 fixture_copy source",
+    for (command, identity, expected_complete) in [
+        ("find input -name a | xargs -n1 cp source", fixture_identity(1), true),
+        ("fixture_walk input -name a | xargs -n1 fixture_copy source", fixture_identity(1), true),
+        ("find input -name a | xargs -n1 cp source", fixture_identity(2), false),
     ] {
+        let mut shell_state_before = ShellStateSnapshot::new("/work");
+        shell_state_before.filesystem_identity = Some(identity);
         let mut ctx = RunnerContext::new(CheckRequest {
             session_id: SessionId::new("s"),
             sequence_no: CommandSequenceNo(1),
             command: command.into(),
             shell_kind: ShellKind::Bash,
-            shell_state_before: ShellStateSnapshot::new("/work"),
+            shell_state_before,
             home: None,
             workspace_root: Some("/work".into()),
             runtime: RuntimeMetadata {
@@ -375,12 +385,11 @@ fn candidate_refinement_keeps_the_consumer_frame() {
         runner.run(session, &mut ctx);
         let inputs = prepare(session, &ctx, &registry);
         assert!(!inputs.inputs.is_empty(), "no candidate: {ctx:#?}");
-        assert!(
-            ctx.evidence
-                .iter()
-                .any(|e| matches!(&e.kind, EvidenceKind::NativeInputDecode(d) if d.complete)),
-            "candidate exists but no complete decoding: {ctx:#?}"
-        );
+        let decoded = ctx.evidence.iter().find_map(|e| match &e.kind {
+            EvidenceKind::NativeInputDecode(d) => Some(d),
+            _ => None,
+        }).expect("missing consumer decoding");
+        assert_eq!(decoded.complete, expected_complete, "{command}: {decoded:?}");
     }
 }
 
@@ -428,10 +437,9 @@ pub(super) fn accept(
                 && input.records.encoding == Some(caushell_types::StreamRecordEncoding::Lines)
                 && !input.records.records.is_empty()
         }) && !has_closed_read_only_dispatch(ctx, registry, node, DispatchReadProof::RevalidatedArgv)
+            && !matches_execution_filesystem(ctx.request(), ctx.filesystem_view().as_ref())
         {
-            // Unambiguous spellings in an observed set can refine read-only
-            // dispatch, but cannot close the effects of a mutating dispatch.
-            Some("line-delimited path observations do not close mutating dispatch effects".into())
+            Some("line-delimited path observations lack a matching execution filesystem".into())
         } else {
             None
         };
