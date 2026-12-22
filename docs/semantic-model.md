@@ -3108,8 +3108,9 @@ configuration effects. Content parsing is a separate stage.
 
 The curl declaration covers the POSIX search in [curl 7.88.1](https://github.com/curl/curl/blob/curl-7_88_1/src/tool_findfile.c), including its
 first-argument disable rule and `.config` fallbacks, and the XDG `curlrc` spelling
-in the [current manual](https://curl.se/docs/manpage.html). Metadata-only discovery
-retains compatibility candidates; it does not assert which file was selected.
+in the [current manual](https://curl.se/docs/manpage.html). The configuration
+resolver parses the default file before processing command-line options and
+explicit `-K` files.
 Search declarations have
 unique identifiers, at most 16 searches and 32 sources per search; suffixes are
 nonempty relative paths without parent traversal.

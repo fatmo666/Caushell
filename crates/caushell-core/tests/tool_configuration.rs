@@ -557,7 +557,7 @@ fn configuration_cannot_clear_other_incompleteness_or_mutation_policy() {
 }
 
 #[test]
-fn both_xdg_spellings_and_home_defaults_require_approval_without_content_reads() {
+fn default_configuration_uses_the_same_options_as_explicit_configuration() {
     for (variable, filename) in [
         ("XDG_CONFIG_HOME", ".curlrc"),
         ("XDG_CONFIG_HOME", "curlrc"),
@@ -565,32 +565,47 @@ fn both_xdg_spellings_and_home_defaults_require_approval_without_content_reads()
         ("HOME", ".curlrc"),
     ] {
         let path = format!("/workspace/settings/{filename}");
-        let files = Files {
-            forbid_file_reads: true,
-            ..Files::default().file(&path, "")
-        };
-        let response = check(
-            &format!("{variable}=/workspace/settings curl https://example.test"),
-            files,
-        );
-        assert_eq!(response.decision, Decision::NeedApproval, "{response:#?}");
-        assert!(
-            response
-                .decision_trace
-                .evidence
-                .iter()
-                .any(|e| matches!(&e.kind,
-            EvidenceKind::ToolConfigInput(input) if input.status == ToolConfigInputStatus::Opaque
-                && input.resolved_path.as_deref() == Some(&path)))
-        );
-        assert!(
-            !response
-                .decision_trace
-                .evidence
-                .iter()
-                .any(|e| matches!(&e.kind, EvidenceKind::ToolConfigParse(_)))
-        );
+        for (content, decision, tls) in [
+            ("cacert = /certs/ca.pem\n", Decision::Allow, false),
+            ("insecure\n", Decision::NeedApproval, true),
+            ("output = /outside/result\n", Decision::NeedApproval, false),
+        ] {
+            let response = check(
+                &format!("{variable}=/workspace/settings curl https://example.test"),
+                Files::default().file(&path, content),
+            );
+            assert_eq!(response.decision, decision, "{path} {content}: {:?}", response.reasons);
+            assert_eq!(tls_control(&response), tls);
+            let evidence = parse(&response);
+            assert!(evidence.complete, "{:?}", evidence.errors);
+            assert_eq!(evidence.files[0].path, path);
+        }
     }
+}
+
+#[test]
+fn default_configuration_respects_search_order_and_disable() {
+    let files = || Files::default()
+        .file("/workspace/settings/.curlrc", "cacert /certs/ca.pem\n")
+        .file("/workspace/home/.curlrc", "insecure\n");
+    let response = check(
+        "HOME=/workspace/home CURL_HOME=/workspace/settings curl https://example.test",
+        files(),
+    );
+    assert_eq!(response.decision, Decision::Allow, "{:?}", response.reasons);
+    assert_eq!(parse(&response).files.len(), 1);
+    assert_eq!(parse(&response).files[0].path, "/workspace/settings/.curlrc");
+    let disabled = check(
+        "HOME=/workspace/home curl -q https://example.test",
+        Files { forbid_file_reads: true, ..files() },
+    );
+    assert_eq!(disabled.decision, Decision::Allow, "{:?}", disabled.reasons);
+    let unavailable = check(
+        "HOME=/workspace/home curl https://example.test",
+        Files { unavailable: true, ..files() },
+    );
+    assert_eq!(unavailable.decision, Decision::NeedApproval);
+    assert!(!parse(&unavailable).complete);
 }
 
 #[test]
@@ -653,24 +668,19 @@ fn runtime_argv_is_not_reparsed_before_native_operand_projection() {
 }
 
 #[test]
-fn explicit_parsing_preserves_a_pending_default_configuration() {
+fn default_options_precede_explicit_configuration() {
     let response = check(
         "CURL_HOME=/workspace/settings curl -K explicit.rc https://example.test",
         Files::default()
             .file("/workspace/explicit.rc", "no-insecure\n")
-            .file("/workspace/settings/.curlrc", ""),
+            .file("/workspace/settings/.curlrc", "insecure\n"),
     );
-    assert_eq!(response.decision, Decision::NeedApproval, "{response:#?}");
+    assert_eq!(response.decision, Decision::Allow, "{response:#?}");
+    assert!(!tls_control(&response));
     assert!(parse(&response).complete, "{response:#?}");
-    assert_eq!(parse(&response).files.len(), 1);
-    assert_eq!(parse(&response).files[0].path, "/workspace/explicit.rc");
-    assert!(
-        response
-            .decision_trace
-            .execution_semantics
-            .iter()
-            .any(|s| s.loads_tool_config && s.operation_semantics_unresolved)
-    );
+    assert_eq!(parse(&response).files.len(), 2);
+    assert_eq!(parse(&response).files[0].path, "/workspace/settings/.curlrc");
+    assert_eq!(parse(&response).files[1].path, "/workspace/explicit.rc");
 }
 
 fn check_rspec(command: &str, files: Files) -> CheckResponse {

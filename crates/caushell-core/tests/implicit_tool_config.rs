@@ -345,13 +345,20 @@ fn redirects_and_previous_iterations_can_change_the_config() {
 }
 
 #[test]
-fn config_creation_in_the_same_action_invalidates_snapshot_absence() {
+fn config_creation_in_the_same_action_supplies_the_effective_options() {
     let response = check(
         "printf insecure > /workspace/settings/.curlrc; CURL_HOME=/workspace/settings curl https://example.test/",
         Filesystem::default(),
         true,
     );
-    assert_opaque_config(&response, Some("/workspace/settings/.curlrc"));
+    assert_eq!(response.decision, Decision::NeedApproval);
+    assert!(response.decision_trace.execution_semantics.iter().any(|s| {
+        s.loads_tool_config && !s.operation_semantics_unresolved
+            && s.state_operations.iter().any(|op| {
+                op.domain == StateOperationDomain::ConnectionVerification
+                    && op.operation == StateOperationKind::Control
+            })
+    }));
     assert!(
         response
             .decision_trace
@@ -362,11 +369,12 @@ fn config_creation_in_the_same_action_invalidates_snapshot_absence() {
             && input.path.as_deref() == Some("/workspace/settings/.curlrc")))
     );
     assert!(
-        !response
+        response
             .decision_trace
             .evidence
             .iter()
-            .any(|e| matches!(&e.kind, EvidenceKind::ToolConfigParse(_)))
+            .any(|e| matches!(&e.kind, EvidenceKind::ToolConfigParse(config)
+                if config.complete && config.options.iter().any(|o| o.option == "--insecure")))
     );
 }
 

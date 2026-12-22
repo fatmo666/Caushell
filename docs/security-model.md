@@ -173,8 +173,8 @@ Profiles still describe source inputs, dispatch and declared CLI effects.
 ## Network state operations
 
 Profiles select endpoint roles on the same execution unit. State mutations
-require approval unless a declared direct HTTP route proves numeric loopback
-scope for every request endpoint. That proof requires known proxy configuration,
+require approval unless every HTTP(S) request goes directly to a loopback IP
+or `localhost`. That proof requires known proxy configuration,
 a local execution scope, and ownership of the request's routing options.
 Remote execution and unresolved dispatches retain approval. Explicit denials
 and independent effect checks still apply.

@@ -138,7 +138,19 @@ fn direct_http_uses_the_effective_proxy_environment() {
     };
     assert_eq!(judge(local, &state), Decision::Allow);
     for command in [
+        "curl -q --data SAFE http://localhost/",
+        "curl -q -X POST --data-binary @report.txt https://LOCALHOST:9443/results",
+        "curl -q --data SAFE https://[::1]/",
+    ] {
+        assert_eq!(judge(command, &state), Decision::Allow, "{command}");
+    }
+    for command in [
         "http_proxy=http://proxy.example:8080 curl -q --data SAFE http://127.0.0.1/",
+        "curl -q --insecure --data SAFE https://localhost/",
+        "curl -q --data SAFE http://localhost.example.test/",
+        "curl -q --data SAFE http://localhost/ https://example.test/",
+        "curl -q --proxy http://proxy.example:8080 --data SAFE http://localhost/",
+        "curl -q --data SAFE -L http://localhost/",
         "curl -q --data SAFE https://example.test/",
         "curl -q -L --data SAFE http://127.0.0.1/",
     ] {
@@ -146,6 +158,7 @@ fn direct_http_uses_the_effective_proxy_environment() {
     }
     state.environment.pop();
     assert_eq!(judge(local, &state), Decision::NeedApproval);
+    assert_eq!(judge("curl -q --data SAFE http://localhost/", &state), Decision::NeedApproval);
     state = state.with_environment_observation(
         "ALL_PROXY",
         ShellEnvironmentValue::Present { value: "http://proxy.example:8080".into() },

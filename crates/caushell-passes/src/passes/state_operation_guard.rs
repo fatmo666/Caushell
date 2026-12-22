@@ -84,7 +84,7 @@ impl SessionAnalysisPass for StateOperationGuardPass {
                     .filter(|endpoint| StateResourceSelector::RequestEndpoints.includes(endpoint.usage))
                     .collect();
                     if !endpoints.is_empty()
-                        && endpoints.iter().all(|endpoint| endpoint.has_numeric_http_loopback_scope())
+                        && endpoints.iter().all(|endpoint| endpoint.has_http_loopback_scope())
                     {
                         ctx.add_evidence(Evidence {
                             rule_id: rule,
