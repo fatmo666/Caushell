@@ -1,6 +1,117 @@
 //! Static policy checks: no submitted program or compiler command is executed.
 
 #[test]
+fn coqc_derives_outputs_from_the_destination_or_the_source() {
+    for command in [
+        "coqc -q -o build/Lemma.vo Lemma.v",
+        "coqc Lemma.v -o build/Lemma",
+        "coqc build/Lemma.v",
+    ] {
+        let r = with_namespace().check(request(command, 1));
+        assert_eq!(r.decision, Decision::Allow, "{command}: {:?}", r.reasons);
+        assert_eq!(
+            write_paths(&r),
+            ["/workspace/build/Lemma.glob", "/workspace/build/Lemma.vo"]
+        );
+    }
+    for command in ["coqc Lemma.v -o /outside/Lemma.vo", "coqc /outside/Lemma.v"] {
+        assert_outside_write(command);
+    }
+}
+
+fn write_paths(response: &CheckResponse) -> Vec<&str> {
+    let mut paths: Vec<_> = response
+        .decision_trace
+        .path_targets
+        .iter()
+        .filter(|p| p.operation == PathTargetOperation::Write)
+        .map(|p| match &p.resolution {
+            SemanticResolution::Resolved { value } => value.concrete_path().unwrap(),
+            other => panic!("unresolved write: {other:?}"),
+        })
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
+fn assert_outside_write(command: &str) {
+    let r = with_namespace().check(request(command, 1));
+    assert_eq!(
+        r.decision,
+        Decision::NeedApproval,
+        "{command}: {:?}",
+        r.reasons
+    );
+    assert!(
+        r.decision_trace
+            .findings
+            .iter()
+            .any(|f| f.rule_id == RuleId::OutsideWorkspaceMutation)
+    );
+}
+
+#[test]
+fn fasttext_checks_generated_files_instead_of_writing_the_prefix() {
+    let r = with_namespace().check(request(
+        "fasttext supervised -dim 16 -output build/news -input corpus.txt",
+        1,
+    ));
+    assert_eq!(r.decision, Decision::Allow, "{:?}", r.reasons);
+    assert_eq!(
+        write_paths(&r),
+        ["/workspace/build/news.bin", "/workspace/build/news.vec"]
+    );
+    let r = with_namespace().check(request(
+        "fasttext skipgram -input text -saveOutput -output vectors",
+        1,
+    ));
+    assert_eq!(r.decision, Decision::Allow, "{:?}", r.reasons);
+    assert_eq!(
+        write_paths(&r),
+        [
+            "/workspace/vectors.bin",
+            "/workspace/vectors.output",
+            "/workspace/vectors.vec"
+        ]
+    );
+    assert_outside_write("fasttext supervised -output ../outside/news -input corpus.txt");
+    assert_outside_write("fasttext cbow -input text -output /outside/vectors");
+}
+
+#[test]
+fn coqc_and_fasttext_follow_generated_output_links() {
+    for (cmd, link) in [
+        (
+            "coqc -o build/Proof.vo Proof.v",
+            "/workspace/build/Proof.vo",
+        ),
+        ("coqc Proof.v", "/workspace/Proof.glob"),
+        (
+            "fasttext supervised -input text -output build/model",
+            "/workspace/build/model.vec",
+        ),
+    ] {
+        let ns = Arc::new(Namespace::default());
+        ns.0.lock().unwrap().insert(
+            link.into(),
+            FilesystemEntry::Symlink {
+                target: "/outside/file".into(),
+            },
+        );
+        let response = ShellQueryCore::new()
+            .with_filesystem_view(ns)
+            .check(request(cmd, 1));
+        assert_eq!(
+            response.decision,
+            Decision::NeedApproval,
+            "{cmd}: {:?}",
+            response.reasons
+        );
+        assert!(write_paths(&response).contains(&"/outside/file"));
+    }
+}
+
+#[test]
 fn native_compile_operands_reuse_path_authority_without_option_gaps() {
     let mut loop_request = request("for lang in c++17 c++20; do g++ -std=$lang demo.cpp -o build/demo && ./build/demo; done", 1);
     loop_request.shell_state_before = loop_request.shell_state_before

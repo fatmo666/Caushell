@@ -253,6 +253,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/cucumber.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "coqc",
+        content: include_str!("../profiles/coqc.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "rustc",
         content: include_str!("../profiles/rustc.yaml"),
     },
@@ -295,6 +299,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "ldd",
         content: include_str!("../profiles/ldd.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "fasttext",
+        content: include_str!("../profiles/fasttext.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "tesseract",
@@ -1679,6 +1687,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
     BuiltInProfileSource {
         profile_id: "pypi-server",
         content: include_str!("../profiles/pypi-server.yaml"),
+    },
+    BuiltInProfileSource {
+        profile_id: "flask",
+        content: include_str!("../profiles/flask.yaml"),
     },
     BuiltInProfileSource {
         profile_id: "uvicorn",

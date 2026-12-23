@@ -1,0 +1,63 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: coqc}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: &info {kind: has_modifier, modifier: information}
+  - id: compile_to_file
+    selector:
+      kind: all
+      items:
+        - &compile {kind: not, item: *info}
+        - &explicit {kind: has_modifier, modifier: output}
+    parameters: &sources
+      - {name: source, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: required_one}
+    remaining_selector: &end {kind: no_positional_args}
+    effects:
+      - &read {kind: read_path, path_access: content_open, target: {kind: slot, name: source}}
+      - kind: write_path
+        path_access: content_open
+        target:
+          kind: derived_path
+          source: &output {kind: slot, name: output_file}
+          rule: {kind: rewrite_suffix, replacements: [['.vo', '.vo']], otherwise_append: '.vo'}
+          purpose: generic_operand
+      - kind: write_path
+        path_access: content_open
+        target:
+          kind: derived_path
+          source: *output
+          rule: {kind: rewrite_suffix, replacements: [['.vo', '.glob']], otherwise_append: '.glob'}
+          purpose: generic_operand
+  - id: compile
+    selector: {kind: all, items: [*compile, {kind: not, item: *explicit}]}
+    parameters: *sources
+    remaining_selector: *end
+    effects:
+      - *read
+      - kind: write_path
+        path_access: content_open
+        target:
+          kind: derived_path
+          source: &input {kind: slot, name: source}
+          rule: {kind: rewrite_suffix, replacements: [['.v', '.vo']], otherwise_append: '.vo'}
+          purpose: generic_operand
+      - kind: write_path
+        path_access: content_open
+        target:
+          kind: derived_path
+          source: *input
+          rule: {kind: rewrite_suffix, replacements: [['.v', '.glob']], otherwise_append: '.glob'}
+          purpose: generic_operand
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: ['-v', '-version', '--version', '-help', '--help', '-where', '-config']}}
+  - id: output
+    matcher: {kind: any_flag, flags: ['-o']}
+    parameters: [{name: output_file, semantic: {kind: path, role: target, purpose: generic_operand}, binding: {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}]
+  - {id: switches, matcher: {kind: any_flag, flags: ['-q', '-quiet', '-silent', '-time', '-verbose']}}

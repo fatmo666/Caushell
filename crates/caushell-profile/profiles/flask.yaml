@@ -1,0 +1,46 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: flask, module_entrypoints: [{runtime: python, name: flask}]}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: {kind: has_modifier, modifier: information}
+    parameters: [{name: topic, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: optional_one}]
+  - id: run
+    selector:
+      kind: all
+      items:
+        - {kind: not, item: {kind: has_modifier, modifier: information}}
+        - {kind: has_positional_at_matching, index: 0, matcher: {kind: literal, value: run}}
+    parameters:
+      - {name: operation, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+    remaining_selector: {kind: no_positional_args}
+    effects:
+      - {kind: load_in_process_code, target: {kind: slot, name: app}}
+      - kind: listen_network
+        target:
+          kind: network_listener
+          host: {slot: host, environment: {name: FLASK_RUN_HOST, empty_is_unset: true}, default_value: '127.0.0.1'}
+          port: {slot: port, environment: {name: FLASK_RUN_PORT, empty_is_unset: true}, default_value: '5000'}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [--help, --version]}}
+  - id: app
+    matcher: {kind: any_flag, flags: ['-A', --app]}
+    parameters:
+      - name: app
+        semantic: {kind: in_process_code_load, load_kind: module_name}
+        binding: &value {kind: following_matched_flag, operand_mode: equals_or_next_arg}
+        cardinality: optional_many
+  - id: host
+    matcher: {kind: any_flag, flags: ['-h', --host]}
+    parameters: [{name: host, semantic: &plain {kind: plain_value}, binding: *value, cardinality: optional_many}]
+  - id: port
+    matcher: {kind: any_flag, flags: ['-p', --port]}
+    parameters: [{name: port, semantic: *plain, binding: *value, cardinality: optional_many}]
+  - id: switches
+    matcher: {kind: any_flag, flags: [--debug, --no-debug, --reload, --no-reload, --debugger, --no-debugger, --with-threads, --without-threads]}

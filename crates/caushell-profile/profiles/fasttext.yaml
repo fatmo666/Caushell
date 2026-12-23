@@ -1,0 +1,52 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity: {canonical_name: fasttext}
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: train
+    selector:
+      kind: all
+      items:
+        - {kind: has_argument_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '^(supervised|cbow|skipgram)$'}}
+        - {kind: has_modifier, modifier: input}
+        - {kind: has_modifier, modifier: output}
+    parameters:
+      - {name: operation, semantic: {kind: plain_value}, binding: {kind: next_positional}, cardinality: required_one}
+    remaining_selector: {kind: no_positional_args}
+    effects:
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: training_data}}
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: pretrained_vectors}}
+      - kind: write_path
+        path_access: content_open
+        target: {kind: derived_path, source: &prefix {kind: slot, name: output_prefix}, rule: {kind: append_suffix, suffix: '.bin'}, purpose: generic_operand}
+      - kind: write_path
+        path_access: content_open
+        target: {kind: derived_path, source: *prefix, rule: {kind: append_suffix, suffix: '.vec'}, purpose: generic_operand}
+
+modifiers:
+  - id: input
+    matcher: {kind: any_flag, flags: ['-input']}
+    parameters:
+      - {name: training_data, semantic: &read {kind: path, role: read, purpose: generic_operand}, binding: &value {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_one}
+  - id: output
+    matcher: {kind: any_flag, flags: ['-output']}
+    parameters:
+      - {name: output_prefix, semantic: {kind: path, role: target, purpose: generic_operand}, binding: *value, cardinality: required_one}
+  - id: pretrained_vectors
+    matcher: {kind: any_flag, flags: ['-pretrainedVectors']}
+    parameters: [{name: pretrained_vectors, semantic: *read, binding: *value, cardinality: optional_one}]
+  - id: save_output
+    matcher: {kind: any_flag, flags: ['-saveOutput']}
+    effects:
+      - kind: write_path
+        path_access: content_open
+        target: {kind: derived_path, source: *prefix, rule: {kind: append_suffix, suffix: '.output'}, purpose: generic_operand}
+  - id: training_parameters
+    matcher:
+      kind: any_flag
+      flags: ['-lr', '-lrUpdateRate', '-dim', '-ws', '-epoch', '-minCount', '-minCountLabel', '-neg', '-wordNgrams', '-loss', '-bucket', '-minn', '-maxn', '-thread', '-t', '-label', '-verbose', '-seed']
+    parameters: [{name: training_parameters, semantic: {kind: plain_value}, binding: *value, cardinality: optional_many}]

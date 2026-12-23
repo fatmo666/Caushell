@@ -62,6 +62,39 @@ fn listener(response: &CheckResponse) -> &NetworkListener {
 }
 
 #[test]
+fn flask_run_resolves_cli_and_environment_listener_settings() {
+    for command in [
+        "flask --app service run --host 127.0.0.1 --port 8080",
+        "flask -A web run -p 8080 -h ::1",
+        "FLASK_RUN_HOST=0.0.0.0 flask run --host=127.0.0.1 --port=8080",
+    ] {
+        let response = check(request(command), Decision::Allow);
+        assert!(matches!(
+            listener(&response),
+            NetworkListener::Internet { port: Some(port), scope: NetworkListenScope::Loopback, .. }
+                if port == "8080"
+        ));
+    }
+    for command in [
+        "flask --app=web run --port 8080 --host=0.0.0.0",
+        "flask run -h ::",
+        "FLASK_RUN_HOST=0.0.0.0 flask run",
+    ] {
+        let response = check(request(command), Decision::NeedApproval);
+        assert!(
+            response
+                .decision_trace
+                .findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::NetworkListenerExposure)
+        );
+    }
+    let mut req = request("flask run");
+    req.shell_state_before.observability.variables = ShellStateKnowledge::Unknown;
+    check(req, Decision::NeedApproval);
+}
+
+#[test]
 fn numeric_loopback_only_is_exempt() {
     for host in [
         "127.0.0.1",
