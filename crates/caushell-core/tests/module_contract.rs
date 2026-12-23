@@ -11,8 +11,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "module-contract-{}-{}",
+            "module-contract-{}-{:?}-{}",
             std::process::id(),
+            std::thread::current().id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -102,17 +103,73 @@ fn known_modules_follow_normal_file_policy() {
 }
 
 #[test]
-fn directory_families_reject_links_and_keep_deletion_approval() {
+fn directory_writes_follow_file_links_and_keep_deletion_approval() {
     let f = Fixture::new();
     let command = "python3 -m py_compile a.py b.py";
     assert_eq!(f.check(command).decision, Decision::Allow);
     fs::create_dir(f.work.join("__pycache__")).unwrap();
     symlink(f.work.join("a.py"), f.work.join("__pycache__/other.pyc")).unwrap();
-    assert_eq!(f.check(command).decision, Decision::NeedApproval);
+    assert_eq!(f.check(command).decision, Decision::Allow);
     assert_eq!(
         f.check("python3 -m py_compile a.py; rm a.py").decision,
         Decision::NeedApproval
     );
+}
+
+#[test]
+fn directory_writes_check_the_resolved_file_alongside_the_output_directory() {
+    let f = Fixture::new();
+    let dist = f.work.join("dist");
+    fs::create_dir_all(dist.join("docs")).unwrap();
+    symlink("a.py", f.work.join("ref")).unwrap();
+    symlink("../../ref", dist.join("docs/guide")).unwrap();
+    for command in [
+        "python3 -m build --wheel",
+        "python -m build -o dist",
+        "python3 -m build --outdir=dist",
+    ] {
+        let r = f.check(command);
+        assert_eq!(r.decision, Decision::Allow, "{command}: {:?}", r.reasons);
+        assert!(r.decision_trace.path_targets.iter().any(|fact| {
+            fact.operation == PathTargetOperation::Write
+                && matches!(&fact.resolution, SemanticResolution::Resolved {
+                    value: PathResolution::BoundedPathSet { roots, may_escape: false },
+                } if roots.contains(&dist.display().to_string())
+                    && roots.contains(&f.work.join("a.py").display().to_string()))
+        }));
+    }
+
+    let outside = f.root.join("outside");
+    fs::write(&outside, "outside").unwrap();
+    symlink(&outside, dist.join("second")).unwrap();
+    let mut policy = PolicyConfig::default();
+    policy.mutation_path_exemptions.clear();
+    let r = ShellQueryCore::with_policy(policy).check(f.request("python3 -m build --wheel", 1));
+    assert_eq!(r.decision, Decision::NeedApproval, "{:?}", r.reasons);
+    assert!(r.decision_trace.path_targets.iter().any(|fact| {
+        matches!(&fact.resolution, SemanticResolution::Resolved {
+            value: PathResolution::BoundedPathSet { roots, may_escape: false },
+        } if roots.contains(&outside.display().to_string()))
+    }));
+}
+
+#[test]
+fn unresolved_and_directory_links_do_not_prove_a_regular_file_write() {
+    let f = Fixture::new();
+    let dist = f.work.join("dist");
+    fs::create_dir(&dist).unwrap();
+    let link = dist.join("ref");
+    for target in ["missing", "ref", ".."] {
+        symlink(target, &link).unwrap();
+        let r = f.check("python3 -m build --wheel");
+        assert_eq!(
+            r.decision,
+            Decision::NeedApproval,
+            "{target}: {:?}",
+            r.reasons
+        );
+        fs::remove_file(&link).unwrap();
+    }
 }
 
 #[test]

@@ -112,4 +112,4 @@ extensions:
   caushell.profile/scope:
     - Pure queries are data reads. Explicit edits, positional assignments and removal/comment modes declare configuration-directory write families through ordinary filesystem authorization, without granting service control.
     - An explicit -c directory precedes the observed MAIL_CONFIG environment. The compiled default is unknown. Query-only -o overrides cannot redirect the edit target; configuration values are data, not shell payloads.
-    - Atomic replacement requires a bounded, stable, link-free directory family and closed sibling semantics. Unknown paths, incomplete grammar and unsupported helper/plugin modes remain unresolved; independent Deny findings are preserved.
+    - Atomic replacement requires a bounded, stable directory family and closed sibling semantics. Unknown paths, incomplete grammar and unsupported helper/plugin modes remain unresolved; independent Deny findings are preserved.

@@ -206,7 +206,7 @@ declare writes, including main/master configuration modes. The last two remove
 or comment settings by rewriting a file, rather than deleting filesystem paths.
 The write covers the configuration directory's temporary files and atomic
 replacement. A local path is therefore insufficient: bounded directory writes
-require a stable link-free namespace and closed sibling semantics, including
+require a stable, resolved namespace and closed sibling semantics, including
 future children absent from the entry snapshot. An opaque sibling invalidates
 that proof. Ordinary single-file compiler output contracts remain separate.
 
@@ -1388,7 +1388,7 @@ input naming the workspace root itself can require approval.
 A configured target with an input-parent fallback is an output directory family,
 even if a primary slot, environment value or default can select a concrete path.
 It cannot declare `regular_file_write`: that contract describes exact file
-targets. A link-free directory-family transformer may explicitly declare
+targets. A directory-family transformer that does not create links may declare
 `directory_tree_write` under its existing proof requirements, or leave namespace
 preservation unspecified. Loading an incompatible contract fails; it is not
 silently promoted to a directory-tree contract.
@@ -3131,9 +3131,10 @@ A declared `directory_tree_write` transforms only regular files/directories unde
 its roots and cannot introduce links or rename directories. Its configured
 input-parent families may add a fixed relative suffix; an explicit `sibling_files`
 derived target can declare a bounded output family. Namespace resolution
-requires complete, bounded, stable link-free directory snapshots, records actual
+requires complete, bounded, stable directory snapshots, records actual
 observations separately from hypothetical producer certificates, and recomputes
-physical roots on every request. Namespace mutations inside a family's root
+physical roots on every request. A link to a regular file includes its resolved
+target in the write scope. Namespace mutations inside a family's root
 participate in the dependency closure even when those entries were absent from
 the snapshot. Opaque executable siblings cannot certify a closed directory-tree transformer
 merely because their executable path is known. Resolving a family grants no authority.

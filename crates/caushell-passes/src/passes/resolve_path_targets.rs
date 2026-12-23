@@ -346,7 +346,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     }
                 )
             {
-                // A current link-free snapshot is not a proof about an action
+                // A current snapshot is not a proof about an action
                 // containing an opaque sibling, even if it declares no writes.
                 resolution = unresolved(
                     SemanticGapKind::UnresolvedOperation,
@@ -393,7 +393,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
             ctx.add_evidence(caushell_types::Evidence {
                 rule_id: caushell_types::RuleId::OutsideWorkspaceMutation,
                 summary: proof.gap.clone().unwrap_or_else(|| {
-                    "link-free directory output family resolved without granting authority".into()
+                    "directory output paths resolved".into()
                 }),
                 kind: caushell_types::EvidenceKind::DirectoryTree(proof),
             });

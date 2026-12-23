@@ -40,6 +40,8 @@ pub(super) fn resolve(
         Some(PathNamespaceEffect::DirectoryCreate | PathNamespaceEffect::DirectoryTreeWrite)
     );
     let accepts_file = namespace_effect == Some(PathNamespaceEffect::FileOrDirectoryTreeWrite);
+    let tree_write =
+        accepts_file || namespace_effect == Some(PathNamespaceEffect::DirectoryTreeWrite);
     let mut file_only = accepts_file;
     let mut observations = Vec::new();
     let result = (|| {
@@ -48,6 +50,7 @@ pub(super) fn resolve(
         }
         let mut queue = Vec::new();
         let mut seen = BTreeSet::new();
+        let mut linked_files = BTreeSet::new();
         let mut entries = 0;
         let mut execution_directory_observed = None;
         let mut observed_entry = None;
@@ -206,6 +209,7 @@ pub(super) fn resolve(
                                 observations.extend(chain);
                                 continue;
                             }
+                            return Err("generated output subtree is unresolved".into());
                         }
                         _ => {}
                     }
@@ -216,6 +220,30 @@ pub(super) fn resolve(
                 }
                 let child_path =
                     format!("{}/{name}", path.trim_end_matches('/'), name = child.name);
+                if tree_write && child.kind == DirectoryEntryKind::Symlink {
+                    let (resolved, chain) = resolver.resolve(&child_path, PathTargetAccess::Follow);
+                    observations.extend(chain);
+                    let SemanticResolution::Resolved {
+                        value: PathResolution::Concrete { path: target },
+                    } = resolved
+                    else {
+                        return Err("directory write link target is unresolved".into());
+                    };
+                    if !view.is_regular_file(&target) {
+                        return Err(
+                            "directory write link target is not a known regular file".into()
+                        );
+                    }
+                    // Retain the entry's tree and any additional file reached through it.
+                    if !evidence
+                        .roots
+                        .iter()
+                        .any(|root| caushell_query::path_is_within_root(&target, root))
+                    {
+                        linked_files.insert(target);
+                    }
+                    continue;
+                }
                 let actual = view.entry(&child_path);
                 let expected = match child.kind {
                     DirectoryEntryKind::Directory => FilesystemEntry::Directory,
@@ -239,6 +267,7 @@ pub(super) fn resolve(
                 }
             }
         }
+        evidence.roots.extend(linked_files);
         // Recheck the complete snapshots, including directories which appeared
         // empty. A mixed snapshot cannot be used as a closed namespace proof.
         for o in &evidence.directories {
