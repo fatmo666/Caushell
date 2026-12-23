@@ -65,11 +65,8 @@ fn clone_options_retain_endpoint_and_destination_effects() {
         "git clone --depth 2 --branch release https://example.org/a.git /work/repo",
         "git clone -bdev --single-branch https://example.org/a.git /work/repo",
     ] {
-        let b = bound(c).unwrap_or_else(|| panic!("{c}"));
-        assert!(
-            b.operation_semantics_unresolved,
-            "native clone configuration remains unbounded"
-        );
+        let b = resolve(c).unwrap_or_else(|| panic!("{c}"));
+        assert!(b.residuals.is_empty(), "{c}: {:?}", b.residuals);
         assert!(b.effects.iter().any(|e| e.kind == EffectKind::WritePath));
         assert!(
             b.effects
@@ -78,6 +75,7 @@ fn clone_options_retain_endpoint_and_destination_effects() {
         );
     }
     let implicit = bound("git clone --depth 2 https://example.org/a.git").unwrap();
+    assert!(implicit.operation_semantics_unresolved);
     assert!(
         implicit
             .effects

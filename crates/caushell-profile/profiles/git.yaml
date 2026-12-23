@@ -218,7 +218,6 @@ subcommands:
                 root: destination
                 path_set: registered_submodule_worktrees
         - id: clone_repository
-          operation_semantics_unresolved: true
           selector:
             kind: all
             items:

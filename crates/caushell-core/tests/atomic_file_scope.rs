@@ -103,12 +103,31 @@ fn deletion_and_independent_deny_remain_effective() {
 fn native_configuration_uncertainty_is_not_removed_by_cli_option_coverage() {
     for command in [
         "R CMD config BLAS_LIBS",
-        "git clone --depth 2 --branch dev https://example.org/repo.git /workspace/repo",
+        "git clone --recurse-submodules https://example.org/repo.git /workspace/repo",
     ] {
         assert_eq!(
             check(command, namespace()).decision,
             Decision::NeedApproval,
             "{command}"
         );
+    }
+}
+
+#[test]
+fn git_clone_checks_the_bound_destination() {
+    for (destination, expected) in [
+        ("/workspace/repo", Decision::Allow),
+        ("/outside/repo", Decision::NeedApproval),
+    ] {
+        let cmd =
+            format!("git clone --depth 2 --branch dev https://example.org/repo.git {destination}");
+        let result = check(&cmd, namespace());
+        assert_eq!(result.decision, expected, "{cmd}: {:?}", result.reasons);
+        assert!(result.decision_trace.path_targets.iter().any(|target| {
+            target.slot_name == "destination"
+                && target.operation == PathTargetOperation::Write
+                && matches!(&target.resolution, SemanticResolution::Resolved { value }
+                    if value.concrete_path() == Some(destination))
+        }));
     }
 }
