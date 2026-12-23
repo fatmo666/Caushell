@@ -42,6 +42,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/mplayer.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "qemu-system-x86_64",
+        content: include_str!("../profiles/qemu-system.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "qstat",
         content: include_str!("../profiles/qstat.yaml"),
     },

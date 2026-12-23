@@ -57,6 +57,7 @@ mod parameter_pattern;
 mod patch_payload;
 mod payload_projection;
 mod projection;
+mod qemu;
 mod raw;
 mod recursive;
 mod registry;

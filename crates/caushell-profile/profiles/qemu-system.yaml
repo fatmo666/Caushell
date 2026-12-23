@@ -1,0 +1,65 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+identity:
+  canonical_name: qemu-system-x86_64
+  aliases: [qemu-system-i386, qemu-system-aarch64, qemu-system-arm, qemu-system-riscv32, qemu-system-riscv64]
+trust: {tier: tier_a, source: built_in}
+option_scope: permuted_options
+option_matching: exact_names
+opaque_on_unresolved: true
+
+forms:
+  - id: information
+    selector: {kind: has_modifier, modifier: information}
+    parameters: [{name: topics, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}]
+    extensions: {caushell.form/suppress_modifier_effects: true}
+  - id: emulate
+    selector: {kind: not, item: {kind: has_modifier, modifier: information}}
+    parameters:
+      - {name: disk, semantic: {kind: path, role: target, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: optional_one}
+    remaining_selector: {kind: no_positional_args}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, -help, --help, -version, --version]}}
+  - {id: snapshot, matcher: {kind: any_flag, flags: [-snapshot]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [-daemonize, -nodefaults, -no-reboot, -no-shutdown, -enable-kvm, -S]}}
+  - id: machine_settings
+    matcher: {kind: any_flag, flags: [-m, -smp, -cpu, -accel, -machine, -M, -boot, -vga, -name, -uuid]}
+    parameters:
+      - {name: settings, semantic: &plain {kind: plain_value}, binding: &next {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: inputs
+    matcher: {kind: any_flag, flags: [-L, -cdrom, -bios, -kernel, -initrd, -dtb]}
+    parameters:
+      - {name: input_files, semantic: {kind: path, role: read, purpose: generic_operand}, binding: *next, cardinality: required_many}
+    effects:
+      - {kind: read_path, path_access: content_open, target: {kind: slot, name: input_files}}
+  - id: outputs
+    matcher: {kind: any_flag, flags: [-pidfile, -D]}
+    parameters:
+      - {name: output_files, semantic: {kind: path, role: write, purpose: generic_operand}, binding: *next, cardinality: required_many}
+    effects:
+      - {kind: write_path, path_access: content_open, target: {kind: slot, name: output_files}}
+  - id: drive
+    matcher: {kind: any_flag, flags: [-drive]}
+    parameters: [{name: drive, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: hard_disk
+    matcher: {kind: any_flag, flags: [-hda, -hdb, -hdc, -hdd, -fda, -fdb]}
+    parameters: [{name: images, semantic: {kind: path, role: target, purpose: generic_operand}, binding: *next, cardinality: required_many}]
+  - id: display
+    matcher: {kind: any_flag, flags: [-display]}
+    parameters: [{name: display, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: vnc
+    matcher: {kind: any_flag, flags: [-vnc]}
+    parameters: [{name: vnc, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: serial
+    matcher: {kind: any_flag, flags: [-serial, -parallel]}
+    parameters: [{name: serial, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: monitor
+    matcher: {kind: any_flag, flags: [-monitor, -qmp]}
+    parameters: [{name: monitor, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: network
+    matcher: {kind: any_flag, flags: [-netdev, -nic, -net]}
+    parameters: [{name: network, semantic: *plain, binding: *next, cardinality: required_many}]
+  - id: device
+    matcher: {kind: any_flag, flags: [-device]}
+    parameters: [{name: device, semantic: *plain, binding: *next, cardinality: required_many}]

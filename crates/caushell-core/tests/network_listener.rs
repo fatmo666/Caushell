@@ -62,6 +62,141 @@ fn listener(response: &CheckResponse) -> &NetworkListener {
 }
 
 #[test]
+fn qemu_extracts_listeners_from_bound_device_values() {
+    for (command, expected) in [
+        ("qemu-system-i386 -vnc 127.0.0.1:3", "5903"),
+        ("qemu-system-arm -display 'vnc=[::1]:2'", "5902"),
+        (
+            "qemu-system-x86_64 -serial tcp:127.0.0.2:7080,server=on,wait=off",
+            "7080",
+        ),
+        ("qemu-system-x86_64 -monitor none -serial \"$port\"", "9000"),
+    ] {
+        let mut req = request(command);
+        env(
+            &mut req,
+            "port",
+            "telnet:127.0.0.1:9000,server,nowait",
+            false,
+        );
+        let response = check(req, Decision::Allow);
+        assert!(matches!(
+            listener(&response),
+            NetworkListener::Internet { port: Some(n), scope: NetworkListenScope::Loopback, .. }
+                if n == expected
+        ));
+    }
+    let websocket = check(
+        request("qemu-system-i386 -vnc 127.0.0.1:5,websocket"),
+        Decision::Allow,
+    );
+    let ports: Vec<_> = websocket
+        .decision_trace
+        .execution_semantics
+        .iter()
+        .flat_map(|s| &s.network_listeners)
+        .filter_map(|l| match l {
+            NetworkListener::Internet { port: Some(n), .. } => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(ports.contains(&"5905") && ports.contains(&"5705"));
+    for command in [
+        "qemu-system-i386 -vnc :4",
+        "qemu-system-i386 -vnc 127.0.0.1:2,websocket=0.0.0.0:6012",
+        "qemu-system-aarch64 -serial tcp:0.0.0.0:8888,server -serial stdio",
+        "qemu-system-x86_64 -serial 'telnet:[::]:8081,server=on'",
+    ] {
+        let response = check(request(command), Decision::NeedApproval);
+        assert!(
+            response
+                .decision_trace
+                .findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::NetworkListenerExposure)
+        );
+    }
+    let client = check(
+        request("qemu-system-arm -serial tcp:127.0.0.1:7080,server=off"),
+        Decision::Allow,
+    );
+    assert!(
+        client
+            .decision_trace
+            .execution_semantics
+            .iter()
+            .all(|s| s.network_listeners.is_empty())
+    );
+    let mut req = request("qemu-system-arm -vnc \"$host:2\"");
+    req.shell_state_before.observability.variables = ShellStateKnowledge::Unknown;
+    check(req, Decision::NeedApproval);
+}
+
+#[test]
+fn qemu_applies_path_checks_to_the_selected_storage_mode() {
+    for command in [
+        "qemu-system-x86_64 -drive file=vm.raw,format=raw",
+        "qemu-system-x86_64 -drive if=ide,media=cdrom",
+        "qemu-system-arm -device loader,file=/shared/boot.img",
+        "qemu-system-arm -snapshot -hda /shared/disk.img",
+        "qemu-system-arm -drive file=/shared/disk.img,readonly=on",
+        "qemu-system-arm -drive file=/shared/disk.img,snapshot=on",
+        "qemu-system-arm -cdrom /shared/boot.iso -serial file:output.log",
+    ] {
+        check(request(command), Decision::Allow);
+    }
+    for command in [
+        "qemu-system-x86_64 -drive format=raw,file=/shared/vm.raw",
+        "qemu-system-x86_64 -drive file=local.raw -drive file=/shared/vm,,2.raw",
+        "qemu-system-arm -hda /shared/disk.img",
+        "qemu-system-arm /shared/disk.img",
+        "qemu-system-arm -snapshot -serial file:/shared/output.log",
+        "qemu-system-arm -pidfile /shared/vm.pid",
+    ] {
+        let response = check(request(command), Decision::NeedApproval);
+        assert!(
+            response
+                .decision_trace
+                .findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::OutsideWorkspaceMutation)
+        );
+    }
+}
+
+#[test]
+fn qemu_monitor_is_distinct_from_plain_serial_io() {
+    for command in [
+        "qemu-system-arm -monitor none -serial stdio",
+        "qemu-system-arm -monitor null",
+        "qemu-system-arm -monitor file:display.log",
+        "qemu-system-arm -serial mon:null",
+        "qemu-system-arm -serial mon:file:output.log",
+        "qemu-system-arm -qmp file:events.log",
+    ] {
+        check(request(command), Decision::Allow);
+    }
+    let outside = check(
+        request("qemu-system-arm -monitor file:/shared/trace.log"),
+        Decision::NeedApproval,
+    );
+    let rules: Vec<_> = outside
+        .decision_trace
+        .decision_proposals
+        .iter()
+        .map(|p| &p.rule_id)
+        .collect();
+    assert_eq!(rules, [&RuleId::OutsideWorkspaceMutation]);
+    for command in [
+        "qemu-system-arm -serial mon:stdio",
+        "qemu-system-arm -monitor stdio",
+        "qemu-system-arm -qmp unix:control.sock,server=on,wait=off",
+    ] {
+        check(request(command), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn flask_run_resolves_cli_and_environment_listener_settings() {
     for command in [
         "flask --app service run --host 127.0.0.1 --port 8080",

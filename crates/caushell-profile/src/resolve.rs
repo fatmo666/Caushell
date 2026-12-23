@@ -1118,6 +1118,12 @@ fn resolve_invocation_with_proofs<'a>(
                 bound.stdout_scalar = None;
                 bound.stdout_scalar_complete = false;
             }
+            if profile.primary_name() == "qemu-system-x86_64"
+                && profile.trust.source == crate::ProfileSourceKind::BuiltIn
+                && bound.form_id.as_str() == "emulate"
+            {
+                crate::qemu::project_devices(&mut bound);
+            }
             bound.ordinary_native_lookup = ordinary_native_lookup;
             ResolveInvocationResult::Resolved(ResolvedInvocation {
                 normalized_command_name,
