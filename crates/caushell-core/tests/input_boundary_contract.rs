@@ -105,6 +105,124 @@ fn runtime(command: &str) -> RuntimeCheckRequest {
 }
 
 #[test]
+fn persistent_exports_keep_absence_across_commands_and_restore() {
+    for knowledge in [
+        ShellStateKnowledge::ExportedOnly,
+        ShellStateKnowledge::Complete,
+    ] {
+        let mut core = ShellQueryCore::new();
+        let mut first = runtime("true");
+        first.shell_state_before = first
+            .shell_state_before
+            .with_variable_knowledge(knowledge)
+            .with_environment_observation("TAR_OPTIONS", ShellEnvironmentValue::Absent)
+            .with_environment_observation("OTHER", ShellEnvironmentValue::Unknown);
+        core.check_runtime(first);
+        let id = SessionId::new("input-boundaries");
+        let snapshot = core.session_snapshot(&id, 0).unwrap();
+        let mut restored = ShellQueryCore::new();
+        restored.insert_session_state(
+            id,
+            caushell_core::SessionState::from_snapshot(snapshot).unwrap(),
+        );
+        let archive = "tar -cf output.tar -- input";
+        assert_eq!(
+            restored.check_runtime(runtime(archive)).decision,
+            Decision::Allow
+        );
+        restored.check_runtime(runtime("export TAR_OPTIONS=--verbose"));
+        assert_eq!(
+            restored
+                .check_runtime(runtime("unset TAR_OPTIONS"))
+                .decision,
+            Decision::Allow
+        );
+        assert_eq!(
+            restored.check_runtime(runtime(archive)).decision,
+            Decision::Allow
+        );
+    }
+}
+
+#[test]
+fn child_environment_follows_exports_without_repeated_snapshots() {
+    let mut core = ShellQueryCore::new();
+    let mut first = runtime("destination=http://localhost:4321");
+    first.shell_state_before.observability.variables = ShellStateKnowledge::ExportedOnly;
+    assert_eq!(core.check_runtime(first).decision, Decision::Allow);
+
+    let local = r#"curl -q --data hello "$destination""#;
+    for (command, expected) in [
+        (local, Decision::Allow),
+        (
+            "export http_proxy=http://proxy.example:8080",
+            Decision::Allow,
+        ),
+        (local, Decision::NeedApproval),
+        ("unset http_proxy", Decision::Allow),
+        (local, Decision::Allow),
+        (
+            "curl -q --data hello https://example.test",
+            Decision::NeedApproval,
+        ),
+    ] {
+        assert_eq!(
+            core.check_runtime(runtime(command)).decision,
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn partial_and_nonpersistent_environments_do_not_prove_absence() {
+    for (knowledge, capabilities) in [
+        (
+            ShellStateKnowledge::Unknown,
+            ShellRuntimeCapabilities::persistent_shell(),
+        ),
+        (
+            ShellStateKnowledge::ExportedOnly,
+            ShellRuntimeCapabilities::cwd_persistent(),
+        ),
+        (
+            ShellStateKnowledge::Complete,
+            ShellRuntimeCapabilities::request_only(),
+        ),
+    ] {
+        let mut core = ShellQueryCore::new();
+        let mut first = runtime("true");
+        first.runtime.shell_runtime_capabilities = capabilities;
+        first.shell_state_before.observability.variables = knowledge;
+        core.check_runtime(first);
+        let mut next = runtime("tar -cf output.tar -- input");
+        next.runtime.shell_runtime_capabilities = capabilities;
+        assert_eq!(core.check_runtime(next).decision, Decision::NeedApproval);
+    }
+}
+
+#[test]
+fn explicit_unknown_is_not_absence_in_a_complete_export_list() {
+    for step in [0, 1] {
+        let mut core = ShellQueryCore::new();
+        for i in 0..=step {
+            let mut r = runtime("true");
+            if i == 0 {
+                r.shell_state_before.observability.variables = ShellStateKnowledge::ExportedOnly;
+            }
+            if i == step {
+                r.shell_state_before = r
+                    .shell_state_before
+                    .with_environment_observation("TAR_OPTIONS", ShellEnvironmentValue::Unknown);
+            }
+            core.check_runtime(r);
+        }
+        let r = core.check_runtime(runtime("tar -cf output.tar -- input"));
+        assert_eq!(r.decision, Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn later_missing_observation_cannot_resurrect_a_conflicting_environment_value() {
     for value in [
         ShellEnvironmentValue::Absent,

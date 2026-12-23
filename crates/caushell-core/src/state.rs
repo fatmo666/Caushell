@@ -460,6 +460,20 @@ fn seed_summary_from_shell_state_before(
         ShellStateKnowledge::Unknown => {}
     }
 
+    if capabilities.persists_exported_environment
+        && shell_state_before.exported_environment_complete()
+    {
+        summary.mark_exported_environment_complete();
+        // Explicit unknowns remain unknown even when all export names were observed.
+        for (name, value) in caushell_profile::environment_observations(shell_state_before) {
+            if let Some(value @ SessionVariableValue::OpaqueDynamic { .. }) = value {
+                summary.upsert_variable_binding(SessionVariableBinding::new(
+                    name, value, true, observed_at,
+                ));
+            }
+        }
+    }
+
     if capabilities.persists_aliases
         && shell_state_before.observability.aliases == ShellStateKnowledge::Complete
     {
@@ -585,8 +599,10 @@ fn reconcile_environment_observations(
             .rev()
             .find(|v| v.name == name)
             .or_else(|| summary.variable_binding(&name));
-        let Some(existing) = existing else { continue };
-        let expected = existing.exported.then_some(&existing.value);
+        if existing.is_none() && !summary.exported_environment_complete() {
+            continue;
+        }
+        let expected = existing.filter(|v| v.exported).map(|v| &v.value);
         if value.as_ref() == expected {
             continue;
         }
@@ -595,7 +611,7 @@ fn reconcile_environment_observations(
         let unknown = SessionVariableValue::opaque_dynamic(
             "retained shell value conflicts with environment observation",
         );
-        if existing.exported && existing.value == unknown {
+        if expected == Some(&unknown) {
             continue;
         }
         delta.upsert_variables.retain(|v| v.name != name);

@@ -236,6 +236,8 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shell_state_uncertainty_observed_at: Option<CommandSequenceNo>,
     last_sequence_no: Option<CommandSequenceNo>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    exported_environment_complete: bool,
     variable_bindings: Arc<BTreeMap<String, SessionVariableBinding>>,
     alias_bindings: BTreeMap<String, SessionAliasBinding>,
     function_bindings: BTreeMap<String, SessionFunctionBinding>,
@@ -247,6 +249,14 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
+    pub fn exported_environment_complete(&self) -> bool {
+        self.exported_environment_complete
+    }
+
+    pub fn mark_exported_environment_complete(&mut self) {
+        self.exported_environment_complete = true;
+    }
+
     pub fn shell_state_uncertainty(&self) -> Option<&str> {
         self.shell_state_uncertainty.as_deref()
     }
@@ -257,6 +267,7 @@ impl SessionSummary {
         }
         self.shell_state_uncertainty_observed_at = Some(observed_at);
         self.shell_state_uncertainty = Some(reason.to_owned());
+        self.exported_environment_complete = false;
         self.observe_sequence(observed_at);
     }
 

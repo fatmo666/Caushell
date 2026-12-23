@@ -273,6 +273,10 @@ impl ShellStateObservability {
 }
 
 impl ShellStateSnapshot {
+    pub fn exported_environment_complete(&self) -> bool {
+        !self.observability.variables.is_unknown()
+    }
+
     pub fn new(cwd: impl Into<String>) -> Self {
         Self {
             cwd: cwd.into(),

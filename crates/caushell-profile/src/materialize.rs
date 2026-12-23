@@ -627,6 +627,7 @@ impl SessionBindings {
         let mut bindings = Self {
             entry_variables: Some(summary.clone()),
             entry_environment: Some(summary.clone()),
+            child_environment_complete: summary.exported_environment_complete(),
             ..Self::default()
         };
         bindings.replace_function_bindings(summary.function_bindings().cloned());
@@ -708,7 +709,7 @@ impl SessionBindings {
             ));
         }
 
-        if shell_state.observability.variables != ShellStateKnowledge::Unknown {
+        if shell_state.exported_environment_complete() {
             bindings.child_environment.clear();
             bindings.entry_environment = None;
             bindings.child_environment_complete = true;
