@@ -83,6 +83,25 @@ fn execution_and_unavailable_programs_are_opaque() {
     }
 }
 #[test]
+fn text_commands_keep_same_line_text_separate_from_later_effects() {
+    for cmd in [
+        r"sed -i '/start/a\  new line' input",
+        r"sed -i '2i\before' input",
+        r"sed -i -e '1c\replacement; w /opt/literal' input",
+    ] {
+        expect(cmd, Decision::Allow);
+    }
+    for cmd in [
+        r"sed -i '1a\ added' /opt/shared/out",
+        "sed 'i\\note\nw /opt/shared/out' input",
+        "sed -e 'c\\new' -e 'e echo data' input",
+        "sed 'a\\\\\nw /opt/shared/out' input",
+    ] {
+        expect(cmd, Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn normal_data_and_literal_effect_letters_are_not_execution() {
     for cmd in [
         "sed 's/e/w/g' input",

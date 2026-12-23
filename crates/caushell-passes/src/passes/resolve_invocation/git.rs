@@ -632,6 +632,27 @@ fn diff_index_use(
     }
 }
 
+fn diff_file_operands(bound: &BoundInvocation) -> Option<caushell_profile::BoundParameter> {
+    let mut slots = bound.bound_parameters.iter().filter(|p| {
+        matches!(p.name.as_str(), "revision_args" | "pathspecs") && !p.values.is_empty()
+    });
+    let mut paths = slots.next()?.clone();
+    for slot in slots {
+        paths.values.extend_from_slice(&slot.values);
+    }
+    // A no-index comparison needs two paths. An unexpanded word may still supply both.
+    if let [value] = paths.values.as_slice()
+        && matches!(
+            caushell_profile::project_value(&caushell_profile::ValueProjection::Identity, value),
+            Some(caushell_profile::SemanticValueResolution::Known(_))
+        )
+    {
+        return None;
+    }
+    paths.structured_source = Some(paths.name.clone());
+    Some(paths)
+}
+
 fn is_stdin_operand(value: &caushell_profile::BoundValue) -> bool {
     matches!(
         caushell_profile::project_value(&caushell_profile::ValueProjection::Identity, value),
@@ -1656,17 +1677,7 @@ pub(super) fn refresh(
         {
             // Keep operand reads when a token may be either a revision or
             // a path. Only no-index mode reads stdin or walks on-disk trees.
-            let file_operands = bound
-                .bound_parameters
-                .iter()
-                .filter(|p| matches!(p.name.as_str(), "revision_args" | "pathspecs"))
-                .collect::<Vec<_>>();
-            if let Some(original) = file_operands.iter().copied().find(|p| !p.values.is_empty()) {
-                let mut paths = original.clone();
-                paths.values = file_operands
-                    .iter()
-                    .flat_map(|parameter| parameter.values.iter().cloned())
-                    .collect();
+            if let Some(mut paths) = diff_file_operands(&bound) {
                 let recursive_or_unknown = no_index_possible && paths.values.iter().any(|v| {
                     match caushell_profile::project_value(
                         &caushell_profile::ValueProjection::Identity,
@@ -1709,7 +1720,6 @@ pub(super) fn refresh(
                     role: PathRole::Read,
                     purpose: Some(PathPurpose::GenericOperand),
                 });
-                paths.structured_source = Some(original.name.clone());
                 let mut read = caushell_profile::Effect::new(EffectKind::ReadPath);
                 read.target = EffectTarget::Slot(paths.name.clone());
                 resolved.bound.bound_parameters.push(paths);

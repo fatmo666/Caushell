@@ -801,6 +801,31 @@ fn no_index_file_and_stdin_data_reach_the_existing_sensitive_flow_policy() {
 }
 
 #[test]
+fn diff_needs_two_operands_to_walk_directories_outside_a_repository() {
+    for command in [
+        "git diff -- .",
+        "git diff --stat -- /workspace",
+        "git diff --no-index -- /workspace",
+        "git diff --name-only /workspace",
+    ] {
+        check(command, Files::default(), Decision::Allow);
+    }
+    for command in [
+        "git diff -- /workspace /home",
+        "git diff --no-index /workspace /home",
+        "git diff /workspace -- /home",
+    ] {
+        let response = check(command, Files::default(), Decision::NeedApproval);
+        assert!(response.reasons.iter().any(|s| s.contains("native no-index")));
+    }
+    check(
+        "git diff --output /outside/report -- /workspace",
+        Files::default(),
+        Decision::NeedApproval,
+    );
+}
+
+#[test]
 fn recursive_or_unknown_no_index_data_extent_is_not_treated_as_a_closed_file_read() {
     check(
         "git diff --no-index /workspace /unknown-tree",

@@ -256,12 +256,9 @@ impl Parser<'_> {
         self.blanks();
         if self.peek() == Some(b'\\') {
             self.pos += 1;
-            if self.peek() == Some(b'\n') {
+            // The byte after the introducer is a newline or the first literal text byte.
+            if self.peek().is_some() {
                 self.pos += 1;
-            } else if self.peek().is_none() {
-                return Ok(());
-            } else {
-                return invalid();
             }
         }
         while let Some(c) = self.peek() {
