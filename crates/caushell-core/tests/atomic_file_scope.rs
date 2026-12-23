@@ -131,3 +131,93 @@ fn git_clone_checks_the_bound_destination() {
         }));
     }
 }
+
+#[test]
+fn git_clone_derives_the_directory_from_the_bound_repository() {
+    for (cmd, path) in [
+        (
+            "git clone https://example.org/org/project",
+            "/workspace/project",
+        ),
+        (
+            "git clone -b main https://example.org/org/project.git/",
+            "/workspace/project",
+        ),
+        (
+            "git clone 'https://example.org/org/project/.git/'",
+            "/workspace/project",
+        ),
+        (
+            "git clone https://example.org:8443",
+            "/workspace/example.org",
+        ),
+        (
+            "git clone https://example.org/org/pkg:lib.git",
+            "/workspace/lib",
+        ),
+        (
+            "git clone --bare https://example.org/org/project.git",
+            "/workspace/project.git",
+        ),
+        (
+            "git clone https://example.org/org/project --mirror",
+            "/workspace/project.git",
+        ),
+        (
+            "git clone --branch=--bare https://example.org/org/project.git",
+            "/workspace/project",
+        ),
+        (
+            "git -C src clone https://example.org/org/project.git",
+            "/workspace/src/project",
+        ),
+        (
+            r#"url=https://example.org/org/project.git; git clone "$url""#,
+            "/workspace/project",
+        ),
+    ] {
+        let result = check(cmd, namespace());
+        assert_eq!(
+            result.decision,
+            Decision::Allow,
+            "{cmd}: {:?}",
+            result.reasons
+        );
+        assert!(
+            result.decision_trace.path_targets.iter().any(|target| {
+                target.operation == PathTargetOperation::Write
+                    && matches!(&target.resolution, SemanticResolution::Resolved { value }
+                    if value.concrete_path() == Some(path))
+            }),
+            "{cmd}: {:?}",
+            result.decision_trace.path_targets
+        );
+    }
+}
+
+#[test]
+fn git_clone_implicit_directory_uses_the_existing_path_and_connection_checks() {
+    for cmd in [
+        "git clone https://example.org/org/link.git",
+        "git -C /outside clone https://example.org/org/project.git",
+        "git clone --recurse-submodules https://example.org/org/project.git",
+        "GIT_SSL_NO_VERIFY=1 git clone 'https://example.org/org/project.git'",
+        "git clone https://example.org/org/..",
+        r#"git clone "$unknown""#,
+    ] {
+        let mut fs = namespace();
+        fs.insert(
+            "/workspace/link".into(),
+            FilesystemEntry::Symlink {
+                target: "/outside/project".into(),
+            },
+        );
+        let result = check(cmd, fs);
+        assert_eq!(
+            result.decision,
+            Decision::NeedApproval,
+            "{cmd}: {:?}",
+            result.reasons
+        );
+    }
+}

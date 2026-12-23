@@ -74,13 +74,19 @@ fn clone_options_retain_endpoint_and_destination_effects() {
                 .any(|e| e.kind == EffectKind::NetworkEndpoint)
         );
     }
-    let implicit = bound("git clone --depth 2 https://example.org/a.git").unwrap();
-    assert!(implicit.operation_semantics_unresolved);
+    let implicit = resolve("git clone --depth 2 https://example.org/a.git").unwrap();
     assert!(
         implicit
             .effects
             .iter()
-            .any(|e| e.kind == EffectKind::WritePath && matches!(e.target, EffectTarget::None))
+            .any(|e| e.kind == EffectKind::WritePath
+                && matches!(&e.target, EffectTarget::ToolConventionPath(path) if path.path == "a"))
+    );
+    assert!(
+        implicit
+            .effects
+            .iter()
+            .any(|e| e.kind == EffectKind::NetworkEndpoint)
     );
     assert!(resolve("git clone --depth 2 'ext::sh -c bad' /work/repo").is_none());
     assert!(resolve("git clone --depth https://example.org/a.git").is_none());

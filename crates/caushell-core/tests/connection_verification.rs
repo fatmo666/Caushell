@@ -44,6 +44,107 @@ fn check(command: &str, expected: Decision, verification: bool) -> CheckResponse
 }
 
 #[test]
+fn git_https_uses_the_exported_environment_of_each_invocation() {
+    let mut core = ShellQueryCore::new();
+    let clone = "git clone https://example.test/project.git ./copy";
+    for (i, (command, decision)) in [
+        (clone, Decision::Allow),
+        ("GIT_SSL_NO_VERIFY=1", Decision::Allow),
+        (clone, Decision::Allow),
+        ("export GIT_SSL_NO_VERIFY", Decision::Allow),
+        (clone, Decision::NeedApproval),
+        ("unset GIT_SSL_NO_VERIFY", Decision::Allow),
+        (clone, Decision::Allow),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut req = request(command, i as u64 + 1);
+        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        if i == 0 {
+            req.shell_state_before.observability.variables = ShellStateKnowledge::ExportedOnly;
+        }
+        let response = core.check(req);
+        assert_eq!(response.decision, decision, "step {i}: {command}");
+    }
+}
+
+#[test]
+fn git_verification_tracks_only_https_transports() {
+    for (args, expected) in [
+        ("clone --depth 2 https://example.test/p ./dst", true),
+        ("clone https://example.test/p", true),
+        ("ls-remote https://example.test/p", true),
+        ("fetch --depth 2 https://example.test/p main", true),
+        ("pull --ff-only https://example.test/p main", true),
+        ("push --dry-run https://example.test/p main", true),
+        ("push --repo https://example.test/p", true),
+        ("push --repo=https://example.test/p", true),
+        ("clone http://example.test/p ./dst", false),
+        ("ls-remote --get-url https://example.test/p", false),
+        ("remote set-url origin https://example.test/p", false),
+        ("fetch ssh://example.test/p main", false),
+        ("fetch ./local.bundle main", false),
+        (
+            "push --push-option https://example.test/p origin main",
+            false,
+        ),
+        (
+            "clone --branch https://example.test/p http://example.test/q ./dst",
+            false,
+        ),
+    ] {
+        let command = format!("GIT_SSL_NO_VERIFY=1 git {args}");
+        let response = ShellQueryCore::new().check(request(&command, 1));
+        let control = response.decision_trace.execution_semantics.iter().any(|s| {
+            s.state_operations.iter().any(|op| {
+                op.domain == StateOperationDomain::ConnectionVerification
+                    && op.operation == StateOperationKind::Control
+            })
+        });
+        assert_eq!(control, expected, "{command}");
+        if expected {
+            assert_eq!(response.decision, Decision::NeedApproval, "{command}");
+        }
+    }
+}
+
+#[test]
+fn git_https_verification_depends_on_presence_not_a_boolean_value() {
+    for value in ["0", "''"] {
+        check(
+            &format!("GIT_SSL_NO_VERIFY={value} git clone https://example.test/p ./dst"),
+            Decision::NeedApproval,
+            true,
+        );
+    }
+    check(
+        "git clone https://example.test/p ./dst",
+        Decision::Allow,
+        false,
+    );
+}
+
+#[test]
+fn git_https_uses_the_effective_repository_and_command_environment() {
+    check(
+        r#"url=https://example.test/p; export GIT_SSL_NO_VERIFY=1; git clone "$url" ./dst"#,
+        Decision::NeedApproval,
+        true,
+    );
+    check(
+        "env GIT_SSL_NO_VERIFY=1 git clone https://example.test/p ./dst",
+        Decision::NeedApproval,
+        true,
+    );
+    check(
+        "git clone https://example.test/p /outside/dst",
+        Decision::NeedApproval,
+        false,
+    );
+}
+
+#[test]
 fn disabled_verification_is_a_typed_state_control_not_a_file_write() {
     for command in [
         "curl -k https://ipinfo.io/",

@@ -2,6 +2,109 @@
 //! Includes are ordered events for the caller's execution-namespace reader.
 use std::collections::BTreeMap;
 
+use crate::{
+    ArgumentBindingSource, BoundInvocation, BoundValue, Effect, EffectKind, EffectTarget,
+    ExecutionEnvironment, PathPurpose, SemanticValueResolution, ToolConventionPathTarget,
+    ValueProjection, project_value,
+};
+use caushell_types::{StateOperation, StateOperationDomain, StateOperationKind};
+
+pub(crate) fn bind_repository_effects(
+    bound: &mut BoundInvocation,
+    environment: &ExecutionEnvironment<'_>,
+) {
+    if !bound
+        .effects
+        .iter()
+        .any(|e| e.kind == EffectKind::NetworkEndpoint)
+    {
+        return;
+    }
+    let repository = bound
+        .bound_parameters
+        .iter()
+        .find(|p| matches!(p.name.as_str(), "fetch_args" | "pull_args" | "push_args"))
+        .and_then(|p| p.values.first())
+        .or_else(|| {
+            bound
+                .bound_parameters
+                .iter()
+                .find(|p| p.name.as_str() == "repository")
+                .and_then(|p| p.values.first())
+        });
+    let Some(value @ BoundValue::Argument { text, .. }) = repository else {
+        return;
+    };
+    let url = project_value(&ValueProjection::Identity, value);
+    let https = match &url {
+        Some(SemanticValueResolution::Known(url)) => url.starts_with("https://"),
+        _ => text.starts_with("https://"),
+    };
+    if bound.form_id.as_str() == "clone_implicit_destination"
+        && let Some(SemanticValueResolution::Known(url)) = url
+    {
+        let bare = bound.owned_option_flags.iter().any(|flag| {
+            matches!(flag, ArgumentBindingSource::FollowingFlag { flag_name, .. }
+                if matches!(flag_name.as_str(), "--bare" | "--mirror"))
+        });
+        if bound
+            .applied_modifiers
+            .iter()
+            .any(|id| id.as_str() == "recursive_submodules")
+        {
+            bound.operation_semantics_unresolved = true;
+        } else if let Some(path) = clone_directory(&url, bare)
+            && let Some(write) = bound
+                .effects
+                .iter_mut()
+                .find(|e| e.kind == EffectKind::WritePath)
+        {
+            write.target = EffectTarget::ToolConventionPath(ToolConventionPathTarget {
+                path,
+                convention: "git_clone_directory".into(),
+                purpose: Some(PathPurpose::GenericOperand),
+            });
+        }
+    }
+    if https && matches!(environment.scalar("GIT_SSL_NO_VERIFY"), Ok(Some(_))) {
+        let mut effect = Effect::new(EffectKind::StateOperation);
+        effect.state_operation = Some(StateOperation {
+            domain: StateOperationDomain::ConnectionVerification,
+            operation: StateOperationKind::Control,
+            resource: None,
+        });
+        bound.effects.push(effect);
+    }
+}
+
+fn clone_directory(url: &str, bare: bool) -> Option<String> {
+    let (_, repository) = url.split_once("://")?;
+    let repository = repository.trim_end_matches('/');
+    let repository = repository
+        .strip_suffix("/.git")
+        .unwrap_or(repository)
+        .trim_end_matches('/');
+    let mut name = repository.rsplit('/').next()?;
+    if !repository.contains('/') {
+        name = name.rsplit('@').next()?;
+        if let Some((host, port)) = name.rsplit_once(':')
+            && port.bytes().all(|c| c.is_ascii_digit())
+        {
+            name = host;
+        }
+    }
+    let name = name.rsplit(':').next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    if name.is_empty() {
+        return None;
+    }
+    Some(if bare {
+        format!("{name}.git")
+    } else {
+        name.to_owned()
+    })
+}
+
 /// Native configuration/search and executable-source dependencies. These are
 /// child exports, not shell locals and never the guard process's environment.
 pub const GIT_CONFIGURATION_ENVIRONMENT: &[&str] = &[

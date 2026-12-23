@@ -968,6 +968,9 @@ fn resolve_invocation_with_proofs<'a>(
                 attach_bound_argument_materialization(bound, &materialized_projection, bindings);
             let bound = crate::environment_inputs::attach(profile, bound, command, &environment);
             let mut bound = attach_argument_file_effects(profile, &materialized_projection, bound);
+            if profile.native_configuration == Some(crate::NativeConfigurationSyntax::Git) {
+                crate::git_configuration::bind_repository_effects(&mut bound, &environment);
+            }
             if profile.primary_name() == "tar" && !materialized_projection.shell_expansion_unresolved {
                 crate::archive::bind_archive_output_from_tape(profile, &environment, &mut bound);
             }

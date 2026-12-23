@@ -232,7 +232,8 @@ subcommands:
                     - kind: has_flag
                       flag: "--recurse-submodules"
           parameters:
-            - name: repository
+            - &clone_source
+              name: repository
               semantic:
                 kind: endpoint
                 endpoint_kind: url
@@ -260,10 +261,9 @@ subcommands:
                 kind: slot
                 name: destination
         - id: clone_implicit_destination
-          operation_semantics_unresolved: true
           selector: {kind: all, items: [{kind: has_positional_at, index: 0}, {kind: not, item: {kind: has_positional_at, index: 1}}]}
           parameters:
-            - {name: repository, semantic: {kind: endpoint, endpoint_kind: url, usage: fetch_source}, binding: {kind: next_positional}, cardinality: required_one}
+            - *clone_source
           effects:
             - {kind: load_config, target: {kind: none}}
             - {kind: network_endpoint, target: {kind: slot, name: repository}}
