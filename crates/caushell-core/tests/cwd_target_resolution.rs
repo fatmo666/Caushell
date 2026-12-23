@@ -62,6 +62,23 @@ fn context_targets(response: &CheckResponse) -> Vec<&PathTargetFact> {
 }
 
 #[test]
+fn temporary_cwd_uses_resolved_directory_boundaries() {
+    let view = Arc::new(View::default());
+    view.link("/tmp/alias", "/elsewhere");
+    for (cwd, expected) in [
+        ("/tmp/job", Decision::Allow),
+        ("/private/tmp/job", Decision::Allow),
+        ("/tmp-other", Decision::NeedApproval),
+        ("/tmp/alias/job", Decision::NeedApproval),
+    ] {
+        let response = ShellQueryCore::new()
+            .with_filesystem_view(view.clone())
+            .check(request(cwd, Some("/workspace"), 1, "pwd"));
+        assert_eq!(response.decision, expected, "{cwd}: {:?}", response.reasons);
+    }
+}
+
+#[test]
 fn cwd_links_are_compared_by_physical_target() {
     for (target, expected) in [
         ("/workspace/local", Decision::Allow),
@@ -256,8 +273,8 @@ fn absent_workspace_keeps_the_existing_boundary_policy() {
 }
 
 #[test]
-fn context_has_no_temporary_or_code_loading_grants() {
-    for cwd in ["/workspace-other", "/outside", "/tmp"] {
+fn cwd_outside_the_workspace_and_temporary_roots_requires_approval() {
+    for cwd in ["/workspace-other", "/outside", "/private/tmp-other"] {
         let response = ShellQueryCore::new()
             .with_filesystem_view(Arc::new(View::default()))
             .check(request(cwd, Some("/workspace"), 1, "pwd"));

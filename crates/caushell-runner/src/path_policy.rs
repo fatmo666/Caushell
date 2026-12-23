@@ -6,6 +6,7 @@ use caushell_types::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathOperation {
+    WorkingDirectory,
     Write,
     OrdinaryMetadata,
     PermissionMetadata,
@@ -80,7 +81,11 @@ impl PathExemptionPolicy {
         for root in caushell_types::DEFAULT_TEMPORARY_PATH_ROOTS {
             add(
                 root,
-                vec![PathOperation::ExecuteFile, PathOperation::LoadCodeFile],
+                vec![
+                    PathOperation::WorkingDirectory,
+                    PathOperation::ExecuteFile,
+                    PathOperation::LoadCodeFile,
+                ],
                 None,
                 PathExemptionBasis::Temporary,
             );

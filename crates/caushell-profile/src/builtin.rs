@@ -1613,6 +1613,10 @@ const BUILT_IN_PROFILE_SOURCES: &[BuiltInProfileSource] = &[
         content: include_str!("../profiles/wait.yaml"),
     },
     BuiltInProfileSource {
+        profile_id: "build",
+        content: include_str!("../profiles/build.yaml"),
+    },
+    BuiltInProfileSource {
         profile_id: "py_compile",
         content: include_str!("../profiles/py_compile.yaml"),
     },

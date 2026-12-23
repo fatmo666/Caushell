@@ -1,0 +1,97 @@
+dsl_version: caushell.profile/v1alpha1
+kind: command_profile
+option_scope: permuted_options
+opaque_on_unresolved: true
+identity:
+  canonical_name: build
+  module_only: true
+  module_entrypoints: [{runtime: python, name: build}]
+trust: {tier: tier_a, source: built_in}
+
+forms:
+  - id: information
+    selector: &information {kind: has_modifier, modifier: information}
+    parameters: [{name: ignored, semantic: {kind: plain_value}, binding: {kind: remaining_positionals}, cardinality: optional_many}]
+  - id: metadata
+    selector: {kind: all, items: [&running {kind: not, item: *information}, &metadata {kind: has_modifier, modifier: metadata}]}
+    parameters: &project
+      - {name: source, semantic: {kind: path, role: read, purpose: generic_operand}, binding: {kind: next_positional}, cardinality: optional_one}
+    effects:
+      - &read {kind: read_path, target: {kind: slot, name: source}}
+      - &task {kind: execute_config_defined_task, target: {kind: none}}
+  - id: source_archive
+    selector:
+      kind: all
+      items:
+        - *running
+        - &building {kind: not, item: *metadata}
+        - &archive {kind: has_positional_at_matching, index: 0, matcher: {kind: regex_pattern, pattern: '(?s)^.*\.tar\.gz$'}}
+    parameters: *project
+    effects:
+      - *read
+      - *task
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: &destination [{slot: outdir, projection: {kind: identity}}], fallback_parent_slots: [source], missing: unknown}
+      - &extract_output
+        kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: [{slot: extract_dir, projection: {kind: identity}}], missing: skip}
+  - id: explicit_output
+    selector:
+      kind: all
+      items:
+        - *running
+        - *building
+        - &directory {kind: not, item: *archive}
+        - &output {kind: has_modifier, modifier: output}
+    parameters: *project
+    effects:
+      - *read
+      - *task
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: *destination, missing: unknown}
+  - id: source_directory
+    selector: {kind: all, items: [*running, *building, *directory, {kind: not, item: *output}]}
+    parameters: *project
+    effects:
+      - *read
+      - *task
+      - kind: write_path
+        namespace_effect: directory_tree_write
+        target: {kind: configured_path, sources: [], relative_to: {slot: source, default_value: '.'}, default_value: dist}
+
+modifiers:
+  - {id: information, matcher: {kind: any_flag, flags: [-h, --help, -V, --version]}, ends_option_scope: true}
+  - {id: metadata, matcher: {kind: any_flag, flags: [--metadata]}}
+  - {id: direct, matcher: {kind: any_flag, flags: [-s, --sdist, -w, --wheel]}}
+  - {id: switches, matcher: {kind: any_flag, flags: [-n, --no-isolation, -x, --skip-dependency-check, -q, --quiet, -v, --verbose]}}
+  - id: output
+    matcher: {kind: any_flag, flags: [-o, --outdir]}
+    parameters:
+      - {name: outdir, semantic: &plain {kind: plain_value}, binding: &value {kind: following_matched_flag, operand_mode: next_arg}, cardinality: required_many}
+  - id: report
+    matcher: {kind: any_flag, flags: [--report]}
+    parameters: [{name: report_path, semantic: *plain, binding: *value, cardinality: required_many}]
+    effects_when: {unless_forms: [information]}
+    effects:
+      - {kind: write_path, namespace_effect: regular_file_write, target: {kind: configured_path, sources: [{slot: report_path, projection: {kind: identity}}], missing: unknown}}
+  - id: environment
+    matcher: {kind: any_flag, flags: [--env-dir]}
+    parameters: [{name: env_dir, semantic: *plain, binding: *value, cardinality: required_many}]
+    effects_when: {unless_forms: [information]}
+    effects:
+      - {kind: write_path, namespace_effect: directory_tree_write, target: {kind: configured_path, sources: [{slot: env_dir, projection: {kind: identity}}], missing: unknown}}
+  - id: extract
+    matcher: {kind: any_flag, flags: [--sdist-extract-dir]}
+    parameters: [{name: extract_dir, semantic: *plain, binding: *value, cardinality: required_many}]
+    effects_when: {unless_forms: [information, metadata, source_archive], unless_modifiers: [direct]}
+    effects: [*extract_output]
+  - id: constraints
+    matcher: {kind: any_flag, flags: [--dependency-constraints-txt]}
+    parameters: [{name: constraints_file, semantic: {kind: path, role: read, purpose: generic_operand}, binding: *value, cardinality: required_one}]
+    effects: [{kind: read_path, target: {kind: slot, name: constraints_file}}]
+  - id: settings
+    matcher: {kind: any_flag, flags: [-C, --config-setting, --config-json, --installer]}
+    parameters: [{name: setting, semantic: *plain, binding: *value, cardinality: required_many}]

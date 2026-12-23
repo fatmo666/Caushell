@@ -237,17 +237,27 @@ fn other_risk_rules_still_apply_to_temporary_paths() {
 }
 
 #[test]
-fn temporary_exemption_is_not_a_workspace_or_global_trust_override() {
-    let mut r = request("pwd");
-    r.shell_state_before = ShellStateSnapshot::new("/tmp");
-    let response = ShellQueryCore::new().check(r);
-    assert!(
-        response
-            .decision_trace
-            .findings
-            .iter()
-            .any(|f| f.rule_id == RuleId::CwdOutsideWorkspaceRoot)
-    );
+fn temporary_cwd_does_not_extend_the_workspace_to_other_writes() {
+    for (command, expected) in [
+        ("pwd", Decision::Allow),
+        ("touch /outside/file", Decision::NeedApproval),
+    ] {
+        let mut r = request(command);
+        r.shell_state_before = ShellStateSnapshot::new("/tmp");
+        let response = ShellQueryCore::new().check(r);
+        assert_eq!(
+            response.decision, expected,
+            "{command}: {:?}",
+            response.reasons
+        );
+        assert!(
+            !response
+                .decision_trace
+                .findings
+                .iter()
+                .any(|f| f.rule_id == RuleId::CwdOutsideWorkspaceRoot)
+        );
+    }
     let policy = PolicyConfig::default();
     assert!(policy.path_trust_sets.is_empty());
 }

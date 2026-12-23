@@ -1,5 +1,5 @@
 use caushell_query::{PathScopeProof, PathTargetQuery, QuerySession};
-use caushell_runner::{RunnerContext, SessionAnalysisPass, SessionView};
+use caushell_runner::{PathOperation, RunnerContext, SessionAnalysisPass, SessionView};
 use caushell_types::{PathTargetOperation, RuleId};
 
 use crate::support::decision_for_rule_action;
@@ -32,7 +32,21 @@ impl SessionAnalysisPass for CwdWorkspaceBoundaryPass {
             (Some(cwd), Some(root))
                 if cwd_targets.next().is_none() && workspace_targets.next().is_none() =>
             {
-                PathTargetQuery::prove_within(cwd, root)
+                let proof = PathTargetQuery::prove_within(cwd, root);
+                if proof == PathScopeProof::Outside
+                    && ctx.target_path_policy().is_some_and(|policy| {
+                        policy
+                            .check_target(
+                                cwd,
+                                PathOperation::WorkingDirectory,
+                                RuleId::CwdOutsideWorkspaceRoot,
+                            )
+                            .is_exempt()
+                    })
+                {
+                    return;
+                }
+                proof
             }
             _ => PathScopeProof::Unproven,
         };
@@ -127,7 +141,7 @@ mod tests {
 
         let graph = SessionGraph::new();
         let summary = SessionSummary::default();
-        let mut ctx = RunnerContext::new(sample_request("/tmp/project2", Some("/tmp/project")));
+        let mut ctx = RunnerContext::new(sample_request("/work/project2", Some("/work/project")));
         crate::test_support::supply_filesystem(&mut ctx);
 
         runner.run(SessionView::new(&graph, &summary), &mut ctx);
@@ -150,7 +164,7 @@ mod tests {
         let graph = SessionGraph::new();
         let summary = SessionSummary::default();
         let mut ctx = RunnerContext::with_policy(
-            sample_request("/tmp/project2", Some("/tmp/project")),
+            sample_request("/work/project2", Some("/work/project")),
             policy,
         );
         crate::test_support::supply_filesystem(&mut ctx);

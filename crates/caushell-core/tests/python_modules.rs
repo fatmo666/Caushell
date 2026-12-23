@@ -61,6 +61,76 @@ fn inspect(command: &str, verify: impl FnOnce(&dyn GraphRead)) {
     verify(staged.graph());
 }
 #[test]
+fn build_binds_the_project_and_output_directory_independently() {
+    for (command, path) in [
+        ("python -m build", "/workspace/project/dist"),
+        ("python3 -m build --wheel lib", "/workspace/project/lib/dist"),
+        ("python -m build src/pkg.tar.gz", "/workspace/project/src"),
+        (
+            "python -m build -w --sdist-extract-dir /opt/unused",
+            "/workspace/project/dist",
+        ),
+        ("python3 -m build lib -o wheels", "/workspace/project/wheels"),
+        ("python -m build -owheels lib", "/workspace/project/wheels"),
+        ("python3 -m build --outdir=wheels", "/workspace/project/wheels"),
+        (
+            "python -m build -o /opt/old -o wheels",
+            "/workspace/project/wheels",
+        ),
+    ] {
+        let r = check(command, Decision::Allow);
+        let mut writes = r
+            .decision_trace
+            .path_targets
+            .iter()
+            .filter(|fact| {
+                fact.operation == PathTargetOperation::Write
+                    && !matches!(fact.resolution, SemanticResolution::NotApplicable { .. })
+            });
+        let target = writes.next().expect("build output directory");
+        assert!(writes.next().is_none(), "{command}");
+        assert!(
+            matches!(&target.resolution, SemanticResolution::Resolved {
+                value: PathResolution::BoundedPathSet { roots, may_escape: false }
+            } if roots == &[path]),
+            "{command}: {:?}",
+            target.resolution
+        );
+    }
+}
+
+#[test]
+fn build_checks_output_paths_and_unresolved_arguments() {
+    for command in [
+        "python3 -m build --outdir /opt/output",
+        "python -m build -o/opt/output",
+        "python3 -m build --outdir=../../outside",
+        "python -m build /opt/project",
+        "python -m build --report=/opt/report.json",
+        "python -m build --env-dir /opt/env",
+        "python -m build --sdist-extract-dir /opt/src",
+        "python -m build --wheel src/pkg.tar.gz --sdist-extract-dir /opt/src",
+    ] {
+        let r = check(command, Decision::NeedApproval);
+        assert!(
+            r.decision_trace
+                .findings
+                .iter()
+                .any(|finding| finding.rule_id == RuleId::OutsideWorkspaceMutation),
+            "{command}: {:?}",
+            r.reasons
+        );
+    }
+    check("python -m build --outdir", Decision::NeedApproval);
+    check("python -m build --unknown", Decision::NeedApproval);
+    let mut r = request("python3 -m build -o \"$OUTPUT\"");
+    r.shell_state_before = r
+        .shell_state_before
+        .with_opaque_dynamic_variable("OUTPUT", "$RUNTIME", false);
+    assert_eq!(ShellQueryCore::new().check(r).decision, Decision::NeedApproval);
+}
+
+#[test]
 fn json_outputs_are_checked_at_the_module_target() {
     for (c, d) in [
         (

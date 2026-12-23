@@ -2634,7 +2634,7 @@ mod tests {
             sequence_no: CommandSequenceNo::new(1),
             command: "pwd".to_string(),
             shell_state_before: caushell_types::ShellStateSnapshot::new(
-                "/tmp/project2".to_string(),
+                "/work/project2".to_string(),
             ),
             shell_kind: ShellKind::Bash,
             runtime: RuntimeMetadata {
@@ -2644,13 +2644,13 @@ mod tests {
                     caushell_types::ShellRuntimeCapabilities::persistent_shell(),
             },
             home: Some("/home/alice".to_string()),
-            workspace_root: Some("/tmp/project".to_string()),
+            workspace_root: Some("/work/project".to_string()),
         });
 
         assert_eq!(response.decision, Decision::NeedApproval);
         assert_eq!(
             response.reasons,
-            vec!["cwd /tmp/project2 is outside workspace root /tmp/project".to_string()]
+            vec!["cwd /work/project2 is outside workspace root /work/project".to_string()]
         );
 
         let graph = core
