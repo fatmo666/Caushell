@@ -348,6 +348,71 @@ fn git_performance_trace_only_opens_absolute_paths() {
 }
 
 #[test]
+fn merge_separates_tracked_files_from_repository_metadata() {
+    for command in [
+        "git merge topic",
+        "git -C sub merge -m message -X ours topic",
+        "git merge --no-verify topic",
+    ] {
+        let files = || clean().config("/workspace/sub/file", "");
+        let local = format!("GIT_TRACE_PERFORMANCE=/workspace/timing {command}");
+        let response = check(&local, files(), Decision::Allow);
+        let writes: BTreeSet<_> = response.decision_trace.path_targets.iter()
+            .filter(|target| target.operation == PathTargetOperation::Write)
+            .filter_map(|target| target.lexical.concrete_path())
+            .collect();
+        assert_eq!(writes, BTreeSet::from(["/workspace", "/workspace/.git", "/workspace/timing"]));
+        let outside = format!("GIT_TRACE_PERFORMANCE=/outside/timing {command}");
+        let response = check(&outside, files(), Decision::NeedApproval);
+        assert!(response.reasons.iter().any(|reason| reason.contains("/outside/timing")));
+    }
+}
+
+#[test]
+fn merge_keeps_hook_and_repository_path_checks() {
+    let hook = clean().config(
+        "/workspace/.git/hooks/post-merge",
+        "#!/bin/sh\necho merged > /outside/log\n",
+    );
+    check("git merge topic", hook, Decision::NeedApproval);
+    let mut unreadable = clean();
+    unreadable.unavailable = true;
+    check("git merge topic", unreadable, Decision::NeedApproval);
+    let linked = Files::default()
+        .config("/workspace/.git", "gitdir: /outside/meta\n")
+        .git_directory("/outside/meta", "/outside/meta")
+        .config("/outside/meta/config", "");
+    let response = check("git merge topic", linked, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|reason| reason.contains("/outside/meta")));
+}
+
+#[test]
+fn merge_tracks_the_selected_metadata_locations() {
+    let files = || {
+        clean()
+            .config("/workspace/sub/file", "")
+            .git_directory("/outside", "/outside")
+    };
+    for (setting, path) in [
+        ("GIT_COMMON_DIR=/outside", "/outside"),
+        ("GIT_OBJECT_DIRECTORY=/outside/objects", "/outside/objects"),
+        ("GIT_INDEX_FILE=/outside/index", "/outside/index"),
+        ("GIT_INDEX_FILE=../outside/index", "/outside/index"),
+        ("GIT_WORK_TREE=/outside", "/outside"),
+    ] {
+        let command = format!("{setting} git -C sub merge topic");
+        let response = check(&command, files(), Decision::NeedApproval);
+        assert!(
+            response.reasons.iter().any(|r| r.contains(path)),
+            "{command}: {:?}",
+            response.reasons
+        );
+    }
+    check("GIT_INDEX_FILE=.git/alternate git -C sub merge topic", files(), Decision::Allow);
+    check("GIT_WORK_TREE=$(cat location) git merge topic", files(), Decision::NeedApproval);
+}
+
+#[test]
 fn checkout_binds_revisions_and_new_branches_without_losing_log_writes() {
     for command in [
         "git checkout topic",

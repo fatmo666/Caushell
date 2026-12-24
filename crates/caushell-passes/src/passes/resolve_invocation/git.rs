@@ -751,28 +751,29 @@ fn bind_checkout(
     } else if bound.form_id.as_str() != "checkout_new_branch" {
         return;
     }
+    bind_worktree_scope(bound, cwd, worktree);
+    if let Some(dir) = gitdir {
+        bind_convention_path(bound, "git.repository_metadata", dir);
+    }
+}
+
+fn bind_worktree_scope(bound: &mut BoundInvocation, cwd: &str, worktree: Option<&str>) {
     for effect in &mut bound.effects {
-        match &mut effect.target {
-            EffectTarget::MutationScope(
-                caushell_profile::MutationScopeTarget::RepositoryWorktree { .. },
-            ) => {
-                effect.excluded_path_component = Some(".git");
-                if let Some(root) = worktree.filter(|root| *root != cwd) {
-                    effect.target = EffectTarget::ToolConventionPath(
-                        caushell_profile::ToolConventionPathTarget {
-                            path: root.to_owned(),
-                            convention: "git.worktree".into(),
-                            purpose: Some(PathPurpose::GenericOperand),
-                        },
-                    );
-                }
-            }
-            EffectTarget::ToolConventionPath(target)
-                if target.convention == "git.repository_metadata" && let Some(dir) = gitdir =>
-            {
-                target.path = dir.to_owned();
-            }
-            _ => {}
+        if !matches!(
+            effect.target,
+            EffectTarget::MutationScope(caushell_profile::MutationScopeTarget::RepositoryWorktree { .. })
+        ) {
+            continue;
+        }
+        effect.excluded_path_component = Some(".git");
+        if let Some(root) = worktree.filter(|root| *root != cwd) {
+            effect.target = EffectTarget::ToolConventionPath(
+                caushell_profile::ToolConventionPathTarget {
+                    path: root.to_owned(),
+                    convention: "git.worktree".into(),
+                    purpose: Some(PathPurpose::GenericOperand),
+                },
+            );
         }
     }
 }
@@ -860,10 +861,10 @@ fn declares_fetch_writes(bound: &BoundInvocation) -> bool {
     })
 }
 
-fn bind_config_path(bound: &mut BoundInvocation, path: &str) {
+fn bind_convention_path(bound: &mut BoundInvocation, convention: &str, path: &str) {
     for effect in &mut bound.effects {
         if let EffectTarget::ToolConventionPath(target) = &mut effect.target
-            && target.convention == "git.local_config"
+            && target.convention == convention
         {
             path.clone_into(&mut target.path);
         }
@@ -882,7 +883,7 @@ fn bind_fetch_paths(
     let sets_upstream = has("set_upstream");
     let writes = !no_repository && !has("negotiate_only");
     if let Some(common) = common_dir {
-        bind_config_path(bound, &crate::path::join_shell_path(common, "config"));
+        bind_convention_path(bound, "git.local_config", &crate::path::join_shell_path(common, "config"));
     }
     let mut missing_target = false;
     bound.effects.retain_mut(|effect| {
@@ -924,20 +925,12 @@ fn bind_fetch_paths(
     }
 }
 
-fn bind_commit_paths(
-    bound: &mut BoundInvocation,
+fn commit_paths(
     gitdir: &str,
     common_dir: &str,
     objects: &str,
     index: &str,
-) {
-    let Some(position) = bound.effects.iter().position(|effect| {
-        effect.kind == EffectKind::WritePath
-            && matches!(&effect.target, EffectTarget::ToolConventionPath(target)
-                if target.convention == "git.repository_metadata")
-    }) else {
-        return;
-    };
+) -> BTreeSet<String> {
     let mut paths = BTreeSet::from([objects.to_owned(), format!("{index}.lock")]);
     paths.extend(
         [
@@ -962,6 +955,17 @@ fn bind_commit_paths(
         ["refs", "logs/refs", "packed-refs", "packed-refs.lock", "rr-cache", "gc.log", "gc.pid"]
             .map(|name| crate::path::join_shell_path(common_dir, name)),
     );
+    paths
+}
+
+fn bind_metadata_paths(bound: &mut BoundInvocation, paths: impl IntoIterator<Item = String>) {
+    let Some(position) = bound.effects.iter().position(|effect| {
+        effect.kind == EffectKind::WritePath
+            && matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+                if target.convention == "git.repository_metadata")
+    }) else {
+        return;
+    };
     let metadata = bound.effects.remove(position);
     bound.effects.extend(paths.into_iter().map(|path| {
         let mut effect = metadata.clone();
@@ -1016,6 +1020,7 @@ pub(super) fn refresh(
     }
     let diff = resolved.bound.subcommand_path == ["diff"];
     let commit = hook_kind == Some(crate::support::git_hooks::GitHookKind::Commit);
+    let merge = hook_kind == Some(crate::support::git_hooks::GitHookKind::Merge);
     let selection = registry
         .lookup(&resolved.normalized_command_name)
         .profile
@@ -1110,7 +1115,7 @@ pub(super) fn refresh(
     {
         let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else { return };
         match path {
-            Ok(file) => bind_config_path(&mut resolved.bound, file),
+            Ok(file) => bind_convention_path(&mut resolved.bound, "git.local_config", file),
             Err(_) => resolved.bound.operation_semantics_unresolved = true,
         }
         resolved.bound.native_configuration_resolved = true;
@@ -1331,7 +1336,8 @@ pub(super) fn refresh(
     if config_write {
         let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else { return };
         if let Some(common) = &common_dir {
-            bind_config_path(&mut resolved.bound, &crate::path::join_shell_path(common, "config"));
+            let path = crate::path::join_shell_path(common, "config");
+            bind_convention_path(&mut resolved.bound, "git.local_config", &path);
         } else if !no_repository {
             resolved.bound.operation_semantics_unresolved = true;
         }
@@ -1386,7 +1392,7 @@ pub(super) fn refresh(
         },
         Err(_) => root = None,
     }
-    let writes_index = matches!(
+    let writes_index = merge || matches!(
         hook_kind,
         Some(crate::support::git_hooks::GitHookKind::CheckoutPaths
             | crate::support::git_hooks::GitHookKind::IndexUpdate
@@ -1397,16 +1403,17 @@ pub(super) fn refresh(
             Ok(None) => resolved_gitdir
                 .as_deref()
                 .map(|dir| crate::path::join_shell_path(dir, "index")),
-            Ok(Some(path)) if path.starts_with('/') => path
-                .rsplit_once('/')
-                .filter(|(_, name)| !name.is_empty() && !matches!(*name, "." | ".."))
-                .and_then(|(parent, name)| {
-                    let parent = if parent.is_empty() { "/" } else { parent };
-                    inputs
-                        .working_directory(parent)
-                        .map(|dir| crate::path::join_shell_path(&dir, name))
-                }),
-            _ => None,
+            Ok(Some(path)) => {
+                let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+                let dir = if path.starts_with('/') {
+                    inputs.working_directory(if parent.is_empty() { "/" } else { parent })
+                } else {
+                    root.as_ref().and_then(|root| inputs.working_directory(&format!("{root}/{parent}")))
+                };
+                dir.filter(|_| !matches!(name, "" | "." | ".."))
+                    .map(|dir| crate::path::join_shell_path(&dir, name))
+            }
+            Err(_) => None,
         }
     } else {
         None
@@ -1564,11 +1571,7 @@ pub(super) fn refresh(
     // Git attributes-selected content conversion used by diff and status.
     let checks_modified_paths = bound.subcommand_path == ["ls-files"]
         && bound.form_id.as_str() == "list_modified_worktree_paths";
-    let writes_worktree = matches!(
-        hook_kind,
-        Some(crate::support::git_hooks::GitHookKind::Merge
-            | crate::support::git_hooks::GitHookKind::CheckoutPaths)
-    );
+    let writes_worktree = merge || hook_kind == Some(crate::support::git_hooks::GitHookKind::CheckoutPaths);
     if !no_repository
         && (bound.subcommand_path == ["diff"]
             || bound.subcommand_path == ["blame"]
@@ -1813,7 +1816,7 @@ pub(super) fn refresh(
         if let Some((worktree, metadata)) = stash_writes {
             stash::bind_paths(&mut resolved.bound, worktree, metadata);
         }
-        if fetch || plain_commit_metadata {
+        if fetch || plain_commit_metadata || merge {
             let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
                 Ok(Some(path)) if !path.is_empty() => cwd.as_ref().map(|base| absolute(base, path)),
                 Ok(None) => common_dir.as_ref().map(|dir| crate::path::join_shell_path(dir, "objects")),
@@ -1833,17 +1836,22 @@ pub(super) fn refresh(
                 objects.as_deref(),
                 index_path.as_deref(),
             ) {
-                bind_commit_paths(&mut resolved.bound, gitdir, common, objects, index);
+                if merge {
+                    if root.is_some() {
+                        bind_worktree_scope(&mut resolved.bound, base, root.as_deref());
+                    } else {
+                        resolved.bound.operation_semantics_unresolved = true;
+                    }
+                    let paths = stash::administrative_writes(common, gitdir, index, objects);
+                    bind_metadata_paths(&mut resolved.bound, paths);
+                } else {
+                    let paths = commit_paths(gitdir, common, objects, index);
+                    bind_metadata_paths(&mut resolved.bound, paths);
+                }
             }
         }
         if let Some(index_path) = index_path {
-            for effect in &mut resolved.bound.effects {
-                if let EffectTarget::ToolConventionPath(target) = &mut effect.target
-                    && target.convention == "git.index"
-                {
-                    target.path.clone_from(&index_path);
-                }
-            }
+            bind_convention_path(&mut resolved.bound, "git.index", &index_path);
         } else if writes_index && !no_repository {
             resolved.bound.operation_semantics_unresolved = true;
             resolved.bound.residuals.push(caushell_profile::Residual::new(
