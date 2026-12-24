@@ -1,6 +1,7 @@
 mod apt;
 mod pip;
 mod rspec;
+mod wget;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -78,25 +79,33 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
             else {
                 continue;
             };
-            let Some(contract) = &profile.configuration_files else {
-                continue;
+            let wget_file = if profile.native_configuration
+                == Some(caushell_profile::NativeConfigurationSyntax::Wget)
+            {
+                wget::startup_file(original, *record)
+            } else {
+                None
             };
+            let contract = profile.configuration_files.as_ref();
+            if contract.is_none() && wget_file.is_none() {
+                continue;
+            }
+            let implicit_search = contract.and_then(|contract| contract.implicit_search.as_deref());
             let discovered = inputs_by_node
                 .get(record.source_node_id().0.as_str())
                 .map_or(&[][..], Vec::as_slice);
             let inputs = discovered
                 .iter()
                 .copied()
-                .filter(|input| contract.implicit_search.as_deref() == Some(&input.input_id))
+                .filter(|input| implicit_search == Some(&input.input_id))
                 .collect::<Vec<_>>();
-            let explicit = original
-                .bound
-                .applied_modifiers
-                .iter()
-                .any(|id| id.as_str() == contract.modifier);
-            let is_apt = contract.syntax == ConfigurationSyntax::Apt;
-            let is_rspec = contract.syntax == ConfigurationSyntax::Rspec;
-            if !is_apt
+            let explicit = contract.is_some_and(|contract| {
+                original.bound.applied_modifiers.iter().any(|id| id.as_str() == contract.modifier)
+            });
+            let is_apt = contract.is_some_and(|c| c.syntax == ConfigurationSyntax::Apt);
+            let is_rspec = contract.is_some_and(|c| c.syntax == ConfigurationSyntax::Rspec);
+            if wget_file.is_none()
+                && !is_apt
                 && !is_rspec
                 && !explicit
                 && inputs.iter().all(|input| {
@@ -119,7 +128,7 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
             // Other execution units still invalidate config/content namespace facts.
             let pre_operation_writes;
             let pre_operation_namespace_writes;
-            let (input_writes, input_namespace_writes) = if is_apt || is_rspec {
+            let (input_writes, input_namespace_writes) = if is_apt || is_rspec || wget_file.is_some() {
                 pre_operation_writes = possible_writes_before_operation(
                     ctx,
                     &records,
@@ -172,15 +181,28 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     errors: Vec::new(),
                 },
             };
+            if let Some(path) = wget_file {
+                let disabled = wget::verification_disabled(
+                    &mut expansion, &path, *record, ctx.request().home.as_deref(),
+                );
+                remaining_requests = remaining_requests.saturating_sub(expansion.requests);
+                remaining_bytes = remaining_bytes.saturating_sub(expansion.bytes);
+                if let Some(disabled) = disabled {
+                    let mut result = record.result().clone();
+                    if disabled && let Some(bound) = bound_mut(&mut result) {
+                        wget::record_disabled_verification(bound);
+                    }
+                    updates.push((record.source_node_id().clone(), result, expansion.evidence));
+                }
+                continue;
+            }
             let apt_result = if is_apt {
                 Some(apt::resolve(&mut expansion, *record))
             } else {
                 None
             };
             if !is_apt
-                && let Some(search) = contract
-                    .implicit_search
-                    .as_deref()
+                && let Some(search) = implicit_search
                     .and_then(|id| profile.implicit_config_files.iter().find(|i| i.id == id))
             {
                 if inputs.is_empty() {
@@ -281,7 +303,7 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     // Rebinding parsed options must keep other implicit searches
                     // that were assessed by discovery alone.
                     for input in discovered.iter().filter(|input| {
-                        contract.implicit_search.as_deref() != Some(&input.input_id)
+                        implicit_search != Some(&input.input_id)
                             && matches!(
                                 input.status,
                                 ToolConfigInputStatus::Unknown | ToolConfigInputStatus::Opaque

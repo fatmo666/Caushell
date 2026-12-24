@@ -2623,6 +2623,7 @@ pub enum ConfigurationSyntax {
 pub enum NativeConfigurationSyntax {
     Pip,
     Git,
+    Wget,
     Bundler,
     Rake,
     Maven,

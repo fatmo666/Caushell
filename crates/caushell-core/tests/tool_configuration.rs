@@ -1495,3 +1495,34 @@ fn rubocop_stdin_keeps_filename_metadata_separate_from_writes() {
         assert_eq!(writes, output.into_iter().collect::<Vec<_>>(), "{command}");
     }
 }
+
+#[test]
+fn wget_checks_the_effective_certificate_setting() {
+    let files = || {
+        Files::default()
+            .file("/workspace/settings.wgetrc", "check_certificate = off\n")
+            .file("/workspace/strict.wgetrc", "check_certificate = off\ncheck-certificate = on\n")
+            .file("/home/test/.wgetrc", "check_certificate = off\n")
+    };
+    for (command, disabled) in [
+        ("WGETRC=settings.wgetrc wget --no-hsts https://example.test/file", true),
+        ("WGETRC=strict.wgetrc wget --no-hsts https://example.test/file", false),
+        ("WGETRC=missing.wgetrc wget --no-hsts https://example.test/file", false),
+        ("WGETRC=settings.wgetrc wget --no-hsts --check-certificate https://example.test/file", false),
+        ("WGETRC=settings.wgetrc wget --no-hsts --no-config https://example.test/file", false),
+        ("WGETRC=settings.wgetrc wget --no-hsts -O --no-config https://example.test/file", true),
+        ("wget --no-hsts --config settings.wgetrc --no-config https://example.test/file", true),
+        ("wget --no-hsts --no-config --config settings.wgetrc https://example.test/file", false),
+        ("wget --no-hsts --config=strict.wgetrc --config=settings.wgetrc https://example.test/file", false),
+        ("HOME=/home/test wget --no-hsts https://example.test/file", true),
+        ("WGETRC=settings.wgetrc wget --version", false),
+        ("printf 'check_certificate = off\n' > new.wgetrc && WGETRC=new.wgetrc wget --no-hsts https://example.test/file", true),
+        ("WGETRC=settings.wgetrc wget --no-hsts https://example.test/file > settings.wgetrc", false),
+        ("printf 'check_certificate = off\n' > new.wgetrc && WGETRC=new.wgetrc wget --no-hsts https://example.test/file > new.wgetrc", false),
+    ] {
+        let response = check(command, files());
+        let decision = if disabled { Decision::NeedApproval } else { Decision::Allow };
+        assert_eq!(tls_control(&response), disabled, "{command}: {:?}", response.reasons);
+        assert_eq!(response.decision, decision, "{command}: {:?}", response.reasons);
+    }
+}
