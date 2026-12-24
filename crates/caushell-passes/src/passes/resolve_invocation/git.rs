@@ -860,6 +860,16 @@ fn declares_fetch_writes(bound: &BoundInvocation) -> bool {
     })
 }
 
+fn bind_config_path(bound: &mut BoundInvocation, path: &str) {
+    for effect in &mut bound.effects {
+        if let EffectTarget::ToolConventionPath(target) = &mut effect.target
+            && target.convention == "git.local_config"
+        {
+            path.clone_into(&mut target.path);
+        }
+    }
+}
+
 fn bind_fetch_paths(
     bound: &mut BoundInvocation,
     gitdir: Option<&str>,
@@ -871,18 +881,15 @@ fn bind_fetch_paths(
     let changes_shallow = has("shallow_depth") || has("shallow_update");
     let sets_upstream = has("set_upstream");
     let writes = !no_repository && !has("negotiate_only");
+    if let Some(common) = common_dir {
+        bind_config_path(bound, &crate::path::join_shell_path(common, "config"));
+    }
     let mut missing_target = false;
     bound.effects.retain_mut(|effect| {
         let EffectTarget::ToolConventionPath(target) = &mut effect.target else {
             return true;
         };
         let path = match target.convention.as_str() {
-            "git.local_config" => {
-                if let Some(common) = common_dir {
-                    target.path = crate::path::join_shell_path(common, "config");
-                }
-                return true;
-            }
             "git.fetch_head" if writes => {
                 effect.path_access = Some(caushell_profile::PathAccessKind::ContentOpen);
                 gitdir.map(|dir| crate::path::join_shell_path(dir, &target.path))
@@ -994,6 +1001,7 @@ pub(super) fn refresh(
     });
     let filtered_file_hash = hashes_files_through_conversion(&resolved.bound);
     let fetch = declares_fetch_writes(&resolved.bound);
+    let config_write = resolved.bound.form_id.as_str() == "write_local_config_value";
     let protected_patch = uses_protected_patch_paths(&resolved.bound);
     if !protected_patch
         && !declared_index
@@ -1002,6 +1010,7 @@ pub(super) fn refresh(
         && hook_kind.is_none()
         && !writes_lost_found
         && !fetch
+        && !config_write
     {
         return;
     }
@@ -1095,6 +1104,18 @@ pub(super) fn refresh(
         parsed,
         &entry.command_ref,
     );
+    if config_write
+        && !bound.applied_modifiers.iter().any(|id| id.as_str() == "local_scope")
+        && let Some(path) = environment.scalar("GIT_CONFIG").transpose()
+    {
+        let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else { return };
+        match path {
+            Ok(file) => bind_config_path(&mut resolved.bound, file),
+            Err(_) => resolved.bound.operation_semantics_unresolved = true,
+        }
+        resolved.bound.native_configuration_resolved = true;
+        return;
+    }
     let home = environment.scalar("HOME").ok().flatten().map(str::to_owned);
     let spelling = entry
         .parsed_scope
@@ -1206,11 +1227,12 @@ pub(super) fn refresh(
     } else {
         None
     };
-    for source in crate::support::git_hooks::git_nonlocal_config_sources(
-        &environment,
-        base,
-        system_config,
-    ) {
+    let nonlocal = if config_write {
+        Vec::new()
+    } else {
+        crate::support::git_hooks::git_nonlocal_config_sources(&environment, base, system_config)
+    };
+    for source in nonlocal {
         named_inputs.push(caushell_profile::ConfiguredInputSource {
             id: source.slot_name.into(),
             path: source.resolution.clone(),
@@ -1304,6 +1326,18 @@ pub(super) fn refresh(
             resolved_gitdir = Some(gitdir);
         }
     }
+    let no_repository = matches!(repository, repository::Repository::Absent)
+        && environment.scalar("GIT_DIR") == Ok(None);
+    if config_write {
+        let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result else { return };
+        if let Some(common) = &common_dir {
+            bind_config_path(&mut resolved.bound, &crate::path::join_shell_path(common, "config"));
+        } else if !no_repository {
+            resolved.bound.operation_semantics_unresolved = true;
+        }
+        resolved.bound.native_configuration_resolved = true;
+        return;
+    }
     if let (Some(gitdir), Some(common)) = (&resolved_gitdir, &common_dir) {
         inputs.convention = "git.local_config".into();
         inputs.file(&mut state, &crate::path::join_shell_path(common, "config"), 0);
@@ -1323,9 +1357,7 @@ pub(super) fn refresh(
             },
             GitConfigValue::Unknown { reason } => state.unresolved(reason),
         }
-    } else if !matches!(repository, repository::Repository::Absent)
-        || environment.scalar("GIT_DIR") != Ok(None)
-    {
+    } else if !no_repository {
         state.unresolved("Git repository/configuration location unresolved");
     }
     environment_pairs(&mut state, &environment, &mut inputs);
@@ -1354,8 +1386,6 @@ pub(super) fn refresh(
         },
         Err(_) => root = None,
     }
-    let no_repository = matches!(repository, repository::Repository::Absent)
-        && environment.scalar("GIT_DIR") == Ok(None);
     let writes_index = matches!(
         hook_kind,
         Some(crate::support::git_hooks::GitHookKind::CheckoutPaths

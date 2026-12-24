@@ -667,8 +667,10 @@ subcommands:
           selector:
             kind: all
             items:
-              - kind: has_flag
-                flag: "--local"
+              - &config_key
+                kind: has_positional_at_matching
+                index: 0
+                matcher: {kind: regex_pattern, pattern: '\A[^.]+\.[\s\S]+\z'}
               - kind: has_positional_at
                 index: 1
               - kind: not
@@ -711,9 +713,7 @@ subcommands:
           selector:
             kind: all
             items:
-              - kind: has_positional_at_matching
-                index: 0
-                matcher: {kind: regex_pattern, pattern: '\A[^.]+\.[\s\S]+\z'}
+              - *config_key
               - kind: not
                 item:
                   kind: has_positional_at
@@ -743,7 +743,7 @@ subcommands:
       default_behavior: reject_unknown
       extensions:
         caushell.profile/known_limitations:
-          - Writes are modeled for explicit --local scope. A single key is a query; other mutations require their own forms.
+          - A single key is a query. A key and value write to the default or explicit local scope.
 
     - name: ls-remote
       aliases: []

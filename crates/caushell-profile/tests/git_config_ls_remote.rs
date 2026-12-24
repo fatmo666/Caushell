@@ -7,13 +7,18 @@ use caushell_types::ShellKind;
 
 #[test]
 fn local_config_write_has_config_file_effect() {
-    let resolved = resolve("git config --local http.extraHeader 'X-Trace-ID: value'");
-    assert_eq!(resolved.form_id, "write_local_config_value");
-    assert_eq!(resolved.value.as_deref(), Some("X-Trace-ID: value"));
-    assert!(resolved.effects.iter().any(|(kind, target)| {
-        *kind == EffectKind::WritePath
-            && matches!(target, EffectTarget::ToolConventionPath(path) if path.path == ".git/config")
-    }));
+    for command in [
+        "git config http.extraHeader 'X-Trace-ID: value'",
+        "git config --local http.extraHeader 'X-Trace-ID: value'",
+    ] {
+        let resolved = resolve(command);
+        assert_eq!(resolved.form_id, "write_local_config_value");
+        assert_eq!(resolved.value.as_deref(), Some("X-Trace-ID: value"));
+        assert!(resolved.effects.iter().any(|(kind, target)| {
+            *kind == EffectKind::WritePath
+                && matches!(target, EffectTarget::ToolConventionPath(path) if path.path == ".git/config")
+        }));
+    }
 }
 
 #[test]

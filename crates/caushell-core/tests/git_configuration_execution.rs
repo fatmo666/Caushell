@@ -232,6 +232,50 @@ fn git_hook_mode_uses_the_current_file_and_same_action_changes() {
 }
 
 #[test]
+fn config_writes_resolve_the_repository_and_trace_independently() {
+    for scope in ["", "--local "] {
+        let command = format!("git -C sub config {scope}diff.context 4");
+        let files = || clean().config("/workspace/sub/file", "");
+        let local = format!("GIT_TRACE_PERFORMANCE=/workspace/perf {command}");
+        let response = check(&local, files(), Decision::Allow);
+        for path in ["/workspace/.git/config", "/workspace/perf"] {
+            assert!(response.decision_trace.path_targets.iter().any(|target| {
+                target.operation == PathTargetOperation::Write
+                    && target.lexical.concrete_path() == Some(path)
+            }), "{local}: {path}");
+        }
+        let outside = format!("GIT_TRACE_PERFORMANCE=/outside/perf {command}");
+        let response = check(&outside, files(), Decision::NeedApproval);
+        assert!(response.reasons.iter().any(|r| r.contains("/outside/perf")));
+    }
+}
+
+#[test]
+fn config_writes_follow_the_selected_file() {
+    for (prefix, target, expected) in [
+        ("GIT_CONFIG=custom", "/workspace/custom", Decision::Allow),
+        ("GIT_CONFIG=/outside/config", "/outside/config", Decision::NeedApproval),
+        ("GIT_DIR=/outside/repo", "/outside/repo/config", Decision::NeedApproval),
+    ] {
+        let cmd = format!("{prefix} git config core.editor editor");
+        let response = check(&cmd, clean(), expected);
+        assert!(response.decision_trace.path_targets.iter().any(|p| {
+            p.operation == PathTargetOperation::Write && p.lexical.concrete_path() == Some(target)
+        }), "{cmd}");
+    }
+    for name in ["GIT_CONFIG", "GIT_DIR", "GIT_COMMON_DIR"] {
+        let cmd = format!("{name}=$(cat path) git config diff.context 4");
+        check(&cmd, clean(), Decision::NeedApproval);
+    }
+    for cmd in ["git config diff.context", "git config --get diff.context"] {
+        let response = check(cmd, clean(), Decision::Allow);
+        assert!(!response.decision_trace.path_targets.iter().any(|p| {
+            p.operation == PathTargetOperation::Write
+        }));
+    }
+}
+
+#[test]
 fn git_performance_trace_uses_the_exported_path_for_each_invocation() {
     let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(clean()));
     for (i, (command, expected)) in [
