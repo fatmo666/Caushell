@@ -870,9 +870,11 @@ mod tests {
             path_list: None,
             kind: EffectKind::DispatchCommand,
             path_access: None,
+            opens_at_startup: false,
             namespace_effect: None,
             directory_file_selection: None,
             path_scope: None,
+            excluded_path_component: None,
             target: EffectTarget::Dispatch(DispatchTarget {
                 lookup_domain: crate::CommandLookupDomain::External,
                 command: crate::DispatchCommandSource::Slot(SlotName::new(command)),

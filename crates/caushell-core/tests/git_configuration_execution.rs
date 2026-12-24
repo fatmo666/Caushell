@@ -1,6 +1,6 @@
 //! Static judgments only. Programs mentioned below are never executed.
 use caushell_core::ShellQueryCore;
-use caushell_runner::{FileContentRead, FilesystemView};
+use caushell_runner::{FileContentRead, FileExecutionAccess, FilesystemView};
 use caushell_types::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,6 +9,7 @@ use std::{
 #[derive(Default)]
 struct Files {
     files: BTreeMap<String, String>,
+    modes: BTreeMap<String, FileExecutionAccess>,
     directories: BTreeSet<String>,
     unavailable: bool,
 }
@@ -23,6 +24,16 @@ impl Files {
     }
 }
 impl FilesystemView for Files {
+    fn execution_filesystem_identity(&self) -> Option<ExecutionFilesystemIdentity> {
+        (!self.modes.is_empty())
+            .then(ExecutionFilesystemIdentity::current_process)
+            .flatten()
+    }
+
+    fn file_execution_access(&self, path: &str) -> Option<FileExecutionAccess> {
+        self.modes.get(path).copied()
+    }
+
     fn entry(&self, path: &str) -> FilesystemEntry {
         let path = path.strip_suffix("/.").unwrap_or(path);
         if self.files.contains_key(path) {
@@ -97,6 +108,199 @@ fn clean() -> Files {
     Files::default()
         .git_directory("/workspace/.git", "/workspace/.git")
         .config("/workspace/.git/config", "")
+}
+
+#[test]
+fn commit_resolves_metadata_and_checks_overrides() {
+    let files = || {
+        let mut files = clean().config("/workspace/.git/index", "");
+        files
+            .directories
+            .extend(["/outside".into(), "/outside/objects".into()]);
+        files
+    };
+    let ordinary = check(
+        "GIT_TRACE_PERFORMANCE=/workspace/perf git commit -m message",
+        files(),
+        Decision::Allow,
+    );
+    for expected in [
+        "/workspace/.git/index",
+        "/workspace/.git/index.lock",
+        "/workspace/.git/COMMIT_EDITMSG",
+        "/workspace/.git/objects",
+        "/workspace/.git/refs",
+        "/workspace/.git/logs/HEAD",
+        "/workspace/perf",
+    ] {
+        assert!(ordinary.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Write
+                && matches!(&target.resolution, SemanticResolution::Resolved { value }
+                    if value.concrete_path() == Some(expected))
+        }), "{expected}");
+    }
+    for (command, outside) in [
+        ("GIT_TRACE_PERFORMANCE=/outside/perf git commit -m message", "/outside/perf"),
+        ("GIT_INDEX_FILE=/outside/index git commit -m message", "/outside/index"),
+        ("GIT_OBJECT_DIRECTORY=/outside/objects git commit -m message", "/outside/objects"),
+    ] {
+        let response = check(command, files(), Decision::NeedApproval);
+        assert!(response.reasons.iter().any(|reason| {
+            reason.contains("outside the granted path scope") && reason.contains(outside)
+        }), "{command}: {:?}", response.reasons);
+    }
+    for stage in ["reference-transaction", "post-index-change"] {
+        check(
+            "git commit -m message",
+            files().config(
+                &format!("/workspace/.git/hooks/{stage}"),
+                "#!/bin/sh\nprintf '%s\\n' changed > /outside/result\n",
+            ),
+            Decision::NeedApproval,
+        );
+    }
+}
+
+#[test]
+fn commit_keeps_the_existing_checks_for_signing_and_autostash() {
+    let staged = || clean().config("/workspace/.git/index", "");
+    check("git commit -S -m message", staged(), Decision::NeedApproval);
+    check(
+        "git -c commit.gpgsign=true commit --no-gpg-sign -m message",
+        staged(),
+        Decision::Allow,
+    );
+    check(
+        "git commit -m message",
+        staged().config("/workspace/.git/MERGE_AUTOSTASH", "autostash\n"),
+        Decision::NeedApproval,
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn git_hook_mode_uses_the_current_file_and_same_action_changes() {
+    let hook = "/workspace/.git/hooks/reference-transaction";
+    let alias = "/workspace/hook-copy";
+    let new_core = |mode| {
+        let mut files = clean()
+            .config("/workspace/.git/index", "")
+            .config(hook, "#!/bin/sh\nprintf marker > /outside/result\n")
+            .config(alias, "#!/bin/sh\nprintf marker > /outside/result\n");
+        let metadata = FileExecutionAccess {
+            executable: mode & 0o111 != 0,
+            device: 1,
+            inode: 2,
+        };
+        files.modes.insert(hook.to_owned(), metadata);
+        files.modes.insert(alias.to_owned(), metadata);
+        ShellQueryCore::new().with_filesystem_view(Arc::new(files))
+    };
+    let observed = |command| {
+        let mut req = request(command);
+        req.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+        req
+    };
+    for (mode, command, expected) in [
+        (0o644, "git commit -m message", Decision::Allow),
+        (0o755, "git commit -m message", Decision::NeedApproval),
+        (0o644, "chmod +x .git/hooks/reference-transaction && git commit -m message", Decision::NeedApproval),
+        (0o644, "chmod +x hook-copy && git commit -m message", Decision::NeedApproval),
+        (0o644, "chmod +x .git/hooks && git commit -m message", Decision::Allow),
+        (0o644, "chmod -R +x .git/hooks && git commit -m message", Decision::NeedApproval),
+        (0o755, "chmod a-x .git/hooks/reference-transaction; git commit -m message", Decision::Allow),
+    ] {
+        let response = new_core(mode).check(observed(command));
+        assert_eq!(response.decision, expected, "{command}: {:?}", response.reasons);
+        assert_eq!(
+            response.reasons.iter().any(|reason| reason.contains("/outside/result")),
+            expected == Decision::NeedApproval,
+            "{command}: {:?}",
+            response.reasons,
+        );
+    }
+    let mut core = new_core(0o755);
+    assert_eq!(
+        core.check(observed("chmod 644 .git/hooks/reference-transaction")).decision,
+        Decision::Allow,
+    );
+    let mut next = observed("git commit -m message");
+    next.sequence_no = CommandSequenceNo::new(2);
+    let response = core.check(next);
+    assert_eq!(response.decision, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|r| r.contains("/outside/result")));
+}
+
+#[test]
+fn git_performance_trace_uses_the_exported_path_for_each_invocation() {
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(clean()));
+    for (i, (command, expected)) in [
+        ("GIT_TRACE_PERFORMANCE=/home/test/perf", Decision::Allow),
+        ("git status --short", Decision::Allow),
+        ("export GIT_TRACE_PERFORMANCE", Decision::Allow),
+        ("git status --short", Decision::NeedApproval),
+        (
+            "GIT_TRACE_PERFORMANCE=/workspace/perf git status --short",
+            Decision::Allow,
+        ),
+        ("git status --short", Decision::NeedApproval),
+        ("unset GIT_TRACE_PERFORMANCE", Decision::Allow),
+        ("git status --short", Decision::Allow),
+        ("export GIT_TRACE_PERFORMANCE=/workspace/perf", Decision::Allow),
+        ("git status --short && git status --short", Decision::Allow),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut req = request(command);
+        req.sequence_no = CommandSequenceNo::new(i as u64 + 1);
+        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        if i > 0 {
+            req.shell_state_before = ShellStateSnapshot::new("/workspace");
+        }
+        let response = core.check(req);
+        assert_eq!(
+            response.decision, expected,
+            "step {i}: {command}: {:?}",
+            response.reasons
+        );
+    }
+}
+
+#[test]
+fn git_performance_trace_only_opens_absolute_paths() {
+    for (value, expected, path) in [
+        ("", Decision::Allow, None),
+        ("0", Decision::Allow, None),
+        ("false", Decision::Allow, None),
+        ("true", Decision::Allow, None),
+        ("1", Decision::Allow, None),
+        ("2", Decision::Allow, None),
+        ("7", Decision::Allow, None),
+        ("../perf", Decision::Allow, None),
+        (
+            "/workspace/perf log",
+            Decision::Allow,
+            Some("/workspace/perf log"),
+        ),
+        (
+            "/workspace/../home/test/perf",
+            Decision::NeedApproval,
+            Some("/home/test/perf"),
+        ),
+    ] {
+        let command = format!("GIT_TRACE_PERFORMANCE='{value}' git status --short");
+        let response = check(&command, clean(), expected);
+        let trace = response.decision_trace.path_targets.iter().find(|target| {
+            target.operation == PathTargetOperation::Write
+                && target.slot_name.ends_with("git_trace_performance")
+        });
+        assert_eq!(
+            trace.map(|t| t.lexical.concrete_path().unwrap()),
+            path,
+            "{command}"
+        );
+    }
 }
 
 #[test]

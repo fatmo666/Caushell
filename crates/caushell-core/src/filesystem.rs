@@ -74,6 +74,34 @@ impl FilesystemView for LocalFilesystem {
     fn is_regular_file(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
     }
+    fn file_execution_access(&self, path: &str) -> Option<caushell_runner::FileExecutionAccess> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::symlink_metadata(path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let path = std::ffi::CString::new(path).ok()?;
+            let executable = if unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0 {
+                true
+            } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied {
+                false
+            } else {
+                return None;
+            };
+            Some(caushell_runner::FileExecutionAccess {
+                executable,
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
     fn entry(&self, path: &str) -> FilesystemEntry {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => match std::fs::read_link(path) {

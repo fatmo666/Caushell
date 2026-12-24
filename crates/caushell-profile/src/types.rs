@@ -1654,6 +1654,7 @@ pub struct Effect {
     pub kind: EffectKind,
     pub target: EffectTarget,
     pub path_access: Option<PathAccessKind>,
+    pub opens_at_startup: bool,
     pub namespace_effect: Option<caushell_types::PathNamespaceEffect>,
     pub directory_file_selection: Option<DirectoryFileSelection>,
     /// Opt-in root-inclusive traversal domain, distinct from a single entry.
@@ -1683,6 +1684,7 @@ impl Effect {
             path_list: None,
             target: EffectTarget::None,
             path_access: None,
+            opens_at_startup: false,
             namespace_effect: None,
             directory_file_selection: None,
             path_scope: None,

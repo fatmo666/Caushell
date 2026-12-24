@@ -4538,6 +4538,11 @@ subcommands:
             flags:
               - "--no-post-rewrite"
 
+        - id: commit_signing
+          matcher: {kind: any_flag, flags: ["-S", "--gpg-sign"]}
+        - id: commit_no_signing
+          matcher: {kind: any_flag, flags: ["--no-gpg-sign"]}
+
         - id: value_option
           matcher:
             kind: any_flag
@@ -4567,9 +4572,6 @@ subcommands:
               - "--allow-empty-message"
               - "--signoff"
               - "-s"
-              - "--no-gpg-sign"
-              - "-S"
-              - "--gpg-sign"
               - "--quiet"
               - "-q"
               - "--verbose"

@@ -3368,6 +3368,7 @@ fn normalize_effect(raw: RawEffect) -> Result<Effect, NormalizeError> {
         kind,
         target,
         path_access: raw.path_access,
+        opens_at_startup: false,
         namespace_effect: raw.namespace_effect,
         directory_file_selection: None,
         excluded_path_component: None,

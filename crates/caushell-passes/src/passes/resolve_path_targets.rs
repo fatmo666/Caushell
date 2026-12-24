@@ -46,6 +46,7 @@ pub(crate) fn path_mutation_kind(kind: EffectKind) -> Option<PathTargetOperation
 struct Input {
     fact: PathTargetFact,
     namespace_write: bool,
+    opens_before_writes: bool,
     pending_resolution: bool,
     cwd_dependent: bool,
     directory_anchor: Option<String>,
@@ -218,7 +219,9 @@ impl SessionTransformPass for ResolvePathTargetsPass {
         let completes_before_writer = |target: &Input,
                                        baseline: &namespace_state::Baseline,
                                        writer: &Input| {
-            entry_relocation::same_backup_operation(target, writer, &backup_groups)
+            (target.opens_before_writes && !writer.opens_before_writes
+                && target.fact.source_node_id == writer.fact.source_node_id)
+                || entry_relocation::same_backup_operation(target, writer, &backup_groups)
                 || append_batches.as_ref().is_some_and(|pair| {
                     target.fact.source_node_id == pair.nonempty
                         && pair.empty.as_ref() == Some(&writer.fact.source_node_id)
@@ -522,6 +525,7 @@ fn new_input(
         namespace_write: operation.is_mutation()
             && operation != PathTargetOperation::Metadata
             && access != PathTargetAccess::Follow,
+        opens_before_writes: false,
         pending_resolution: true,
         cwd_dependent: false,
         directory_anchor: None,
@@ -674,6 +678,8 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             };
                         }
                         input.fact.metadata_mutation = target.metadata_mutation.clone();
+                        input.opens_before_writes = effect.opens_at_startup
+                            && record.command().is_some_and(|cmd| cmd.outer_loop_end.is_none());
                         input.declared_namespace_effect = effect.namespace_effect;
                         input.directory_file_selection = effect.directory_file_selection.clone();
                         // A plugin/config/wrapper may execute arbitrary logic;
@@ -775,7 +781,7 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             input.fact.resolution = SemanticResolution::NotApplicable {
                                 reason: "content channel has no filesystem mutation target".into(),
                             };
-                        } else if bound.operation_semantics_unresolved {
+                        } else if bound.operation_semantics_unresolved && !effect.opens_at_startup {
                             input.pending_resolution = false;
                             input.fact.resolution = unresolved(
                                 SemanticGapKind::UnresolvedOperation,

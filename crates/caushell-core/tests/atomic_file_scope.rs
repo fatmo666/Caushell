@@ -196,6 +196,28 @@ fn git_clone_derives_the_directory_from_the_bound_repository() {
 }
 
 #[test]
+fn git_performance_trace_follows_the_log_file_symlink() {
+    let command = "GIT_TRACE_PERFORMANCE=/workspace/perf git init";
+    for (path, expected) in [
+        ("/workspace/src/perf", Decision::Allow),
+        ("/outside/perf", Decision::NeedApproval),
+    ] {
+        let mut fs = namespace();
+        fs.insert(
+            "/workspace/perf".into(),
+            FilesystemEntry::Symlink { target: path.into() },
+        );
+        let response = check(command, fs);
+        assert_eq!(response.decision, expected, "{path}: {:?}", response.reasons);
+    }
+    let outside = check(
+        "GIT_TRACE_PERFORMANCE=/workspace/perf git init /outside/project",
+        namespace(),
+    );
+    assert_eq!(outside.decision, Decision::NeedApproval);
+}
+
+#[test]
 fn git_clone_implicit_directory_uses_the_existing_path_and_connection_checks() {
     for cmd in [
         "git clone https://example.org/org/link.git",

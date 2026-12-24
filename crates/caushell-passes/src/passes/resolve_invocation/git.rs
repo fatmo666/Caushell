@@ -11,7 +11,7 @@ use caushell_types::{
     FileContentSource, FileContentStatus, PathResolution, PathTargetAccess, SemanticResolution,
     ToolConfigParseEvidence,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone)]
 enum Content {
@@ -33,6 +33,27 @@ struct Inputs<'a> {
     configuration_locations: Option<Vec<(String, PathResolution)>>,
 }
 impl Inputs<'_> {
+    fn hook_access_at_entry(
+        &mut self,
+        path: &str,
+    ) -> Option<(String, caushell_runner::FileExecutionAccess)> {
+        let (resolution, observations) =
+            crate::path::namespace::NamespaceResolver::new(self.view.clone())
+                .resolve(path, PathTargetAccess::Follow);
+        let SemanticResolution::Resolved { value } = resolution else {
+            return None;
+        };
+        let concrete = value.concrete_path()?;
+        if [path, concrete].iter().any(|path| {
+            !matches!((self.visible)(path), crate::support::StaticFileContent::Unobserved)
+        }) {
+            return None;
+        }
+        let mode = self.view.file_execution_access(concrete)?;
+        self.evidence.namespace_observations.extend(observations);
+        Some((concrete.to_owned(), mode))
+    }
+
     fn working_directory(&mut self, path: &str) -> Option<String> {
         let (resolution, observations) =
             crate::path::namespace::NamespaceResolver::new(self.view.clone())
@@ -463,6 +484,7 @@ fn historical_nonexecutable(
             &cwds,
             request.home.as_deref(),
             disabled,
+            None,
         );
     }
     disabled
@@ -835,6 +857,54 @@ fn bind_fetch_paths(
     }
 }
 
+fn bind_commit_paths(
+    bound: &mut BoundInvocation,
+    gitdir: &str,
+    common_dir: &str,
+    objects: &str,
+    index: &str,
+) {
+    let Some(position) = bound.effects.iter().position(|effect| {
+        effect.kind == EffectKind::WritePath
+            && matches!(&effect.target, EffectTarget::ToolConventionPath(target)
+                if target.convention == "git.repository_metadata")
+    }) else {
+        return;
+    };
+    let mut paths = BTreeSet::from([objects.to_owned(), format!("{index}.lock")]);
+    paths.extend(
+        [
+            "COMMIT_EDITMSG",
+            "HEAD",
+            "HEAD.lock",
+            "logs/HEAD",
+            "MERGE_HEAD",
+            "MERGE_MSG",
+            "MERGE_MODE",
+            "SQUASH_MSG",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "AUTO_MERGE",
+            "MERGE_RR",
+            "sequencer",
+            "refs",
+        ]
+        .map(|name| crate::path::join_shell_path(gitdir, name)),
+    );
+    paths.extend(
+        ["refs", "logs/refs", "packed-refs", "packed-refs.lock", "rr-cache", "gc.log", "gc.pid"]
+            .map(|name| crate::path::join_shell_path(common_dir, name)),
+    );
+    let metadata = bound.effects.remove(position);
+    bound.effects.extend(paths.into_iter().map(|path| {
+        let mut effect = metadata.clone();
+        if let EffectTarget::ToolConventionPath(target) = &mut effect.target {
+            target.path = path;
+        }
+        effect
+    }));
+}
+
 /// Called exactly once for each canonical invocation, before any source is
 /// admitted. Native profile declarations select the configuration consumer.
 pub(super) fn refresh(
@@ -876,6 +946,7 @@ pub(super) fn refresh(
         return;
     }
     let diff = resolved.bound.subcommand_path == ["diff"];
+    let commit = hook_kind == Some(crate::support::git_hooks::GitHookKind::Commit);
     let selection = registry
         .lookup(&resolved.normalized_command_name)
         .profile
@@ -1228,7 +1299,8 @@ pub(super) fn refresh(
     let writes_index = matches!(
         hook_kind,
         Some(crate::support::git_hooks::GitHookKind::CheckoutPaths
-            | crate::support::git_hooks::GitHookKind::IndexUpdate)
+            | crate::support::git_hooks::GitHookKind::IndexUpdate
+            | crate::support::git_hooks::GitHookKind::Commit)
     );
     let index_path = if writes_index && !no_repository {
         match environment.scalar("GIT_INDEX_FILE") {
@@ -1249,6 +1321,27 @@ pub(super) fn refresh(
     } else {
         None
     };
+    // Signing and applying a merge autostash can go beyond the native
+    // index, object and reference writes described here.
+    let plain_commit_metadata = commit
+        && !resolved.bound.applied_modifiers.iter().any(|m| m.as_str() == "commit_signing")
+        && (resolved.bound.applied_modifiers.iter().any(|m| m.as_str() == "commit_no_signing")
+            || match state.get("commit.gpgsign") {
+                GitConfigValue::Absent => true,
+                GitConfigValue::Known { value, .. } => git_boolean(value.as_deref()) == Some(false),
+                GitConfigValue::Unknown { .. } => false,
+            })
+        && match state.get("extensions.refstorage") {
+            GitConfigValue::Absent => true,
+            GitConfigValue::Known { value, .. } => value.as_deref() == Some("files"),
+            GitConfigValue::Unknown { .. } => false,
+        }
+        && resolved_gitdir.as_ref().is_some_and(|gitdir| {
+            matches!(
+                inputs.entry(&crate::path::join_shell_path(gitdir, "MERGE_AUTOSTASH")),
+                caushell_types::FilesystemEntry::Missing
+            )
+        });
     let stash_writes = stash_paths.as_deref().and_then(|paths| {
         let cwd = cwd.as_deref()?;
         let root = root.as_deref()?;
@@ -1520,24 +1613,30 @@ pub(super) fn refresh(
         let Some(path) = path.concrete_path() else {
             continue;
         };
-        let mut disabled = if hook_stage.is_some() {
-            historical_nonexecutable(registry, session, request, path)
-        } else {
-            false
-        };
-        for (scope, (obs, cwds)) in context.source_scopes.iter().zip(&scope_observations) {
-            disabled = crate::support::git_hooks::hook_explicitly_nonexecutable(
-                path,
-                &scope.parsed,
-                scope.before_command_index,
-                obs,
-                cwds,
-                request.home.as_deref(),
-                disabled,
+        if hook_stage.is_some() {
+            let access = entry_content
+                .as_ref()
+                .and_then(|_| inputs.hook_access_at_entry(path));
+            let live = access
+                .as_ref()
+                .map(|(resolved, access)| (resolved.as_str(), *access, &filesystem));
+            let mut disabled = access.as_ref().map_or_else(
+                || historical_nonexecutable(registry, session, request, path),
+                |(_, access)| !access.executable,
             );
-        }
-        if hook_stage.is_some()
-            && crate::support::git_hooks::hook_explicitly_nonexecutable(
+            for (scope, (obs, cwds)) in context.source_scopes.iter().zip(&scope_observations) {
+                disabled = crate::support::git_hooks::hook_explicitly_nonexecutable(
+                    path,
+                    &scope.parsed,
+                    scope.before_command_index,
+                    obs,
+                    cwds,
+                    request.home.as_deref(),
+                    disabled,
+                    live,
+                );
+            }
+            if crate::support::git_hooks::hook_explicitly_nonexecutable(
                 path,
                 parsed,
                 command_index,
@@ -1545,10 +1644,11 @@ pub(super) fn refresh(
                 &cwds,
                 request.home.as_deref(),
                 disabled,
-            )
-        {
-            source.may_execute = false;
-            continue;
+                live,
+            ) {
+                source.may_execute = false;
+                continue;
+            }
         }
         match inputs.read(path) {
             Content::Absent => source.may_execute = false,
@@ -1613,19 +1713,28 @@ pub(super) fn refresh(
         if let Some((worktree, metadata)) = stash_writes {
             stash::bind_paths(&mut resolved.bound, worktree, metadata);
         }
-        if fetch {
+        if fetch || plain_commit_metadata {
             let objects = match environment.scalar("GIT_OBJECT_DIRECTORY") {
                 Ok(Some(path)) if !path.is_empty() => cwd.as_ref().map(|base| absolute(base, path)),
                 Ok(None) => common_dir.as_ref().map(|dir| crate::path::join_shell_path(dir, "objects")),
                 _ => None,
             };
-            bind_fetch_paths(
-                &mut resolved.bound,
+            if fetch {
+                bind_fetch_paths(
+                    &mut resolved.bound,
+                    resolved_gitdir.as_deref(),
+                    common_dir.as_deref(),
+                    objects.as_deref(),
+                    no_repository,
+                );
+            } else if let (Some(gitdir), Some(common), Some(objects), Some(index)) = (
                 resolved_gitdir.as_deref(),
                 common_dir.as_deref(),
                 objects.as_deref(),
-                no_repository,
-            );
+                index_path.as_deref(),
+            ) {
+                bind_commit_paths(&mut resolved.bound, gitdir, common, objects, index);
+            }
         }
         if let Some(index_path) = index_path {
             for effect in &mut resolved.bound.effects {

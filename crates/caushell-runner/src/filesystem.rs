@@ -39,6 +39,19 @@ pub enum ExecutionAccountHome {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileExecutionAccess {
+    pub executable: bool,
+    pub device: u64,
+    pub inode: u64,
+}
+
+impl FileExecutionAccess {
+    pub fn same_file(self, other: Self) -> bool {
+        (self.device, self.inode) == (other.device, other.inode)
+    }
+}
+
 pub trait FilesystemView: Send + Sync {
     /// Identifies a live view backed by the execution filesystem.
     fn execution_filesystem_identity(&self) -> Option<caushell_types::ExecutionFilesystemIdentity> {
@@ -85,6 +98,10 @@ pub trait FilesystemView: Send + Sync {
     /// attest that a resolved pathname names an ordinary file.
     fn is_regular_file(&self, _path: &str) -> bool {
         false
+    }
+    /// Observed execution access for a namespace-resolved regular file.
+    fn file_execution_access(&self, _path: &str) -> Option<FileExecutionAccess> {
+        None
     }
     fn read_directory(
         &self,

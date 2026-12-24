@@ -9,10 +9,24 @@ use crate::{
 };
 use caushell_types::{StateOperation, StateOperationDomain, StateOperationKind};
 
-pub(crate) fn bind_repository_effects(
+pub(crate) fn bind_git_effects(
     bound: &mut BoundInvocation,
     environment: &ExecutionEnvironment<'_>,
 ) {
+    if let Ok(Some(path)) = environment.scalar("GIT_TRACE_PERFORMANCE")
+        && path.starts_with('/')
+    {
+        let mut trace = Effect::new(EffectKind::WritePath);
+        trace.target = EffectTarget::ToolConventionPath(ToolConventionPathTarget {
+            path: path.to_owned(),
+            convention: "git.trace_performance".into(),
+            purpose: Some(PathPurpose::GenericOperand),
+        });
+        trace.path_access = Some(crate::PathAccessKind::ContentOpen);
+        trace.opens_at_startup = true;
+        trace.namespace_effect = Some(caushell_types::PathNamespaceEffect::RegularFileWrite);
+        bound.effects.push(trace);
+    }
     if !bound
         .effects
         .iter()

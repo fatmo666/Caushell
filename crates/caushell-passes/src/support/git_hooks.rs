@@ -87,6 +87,7 @@ pub(crate) fn git_hook_stages(
             {
                 stages.push("post-rewrite");
             }
+            stages.extend(["reference-transaction", "post-index-change"]);
 
             stages
         }
@@ -306,6 +307,11 @@ pub(crate) fn hook_explicitly_nonexecutable(
     cwds: &[caushell_runner::EffectiveCwd],
     home: Option<&str>,
     initial: bool,
+    live: Option<(
+        &str,
+        caushell_runner::FileExecutionAccess,
+        &std::sync::Arc<dyn caushell_runner::FilesystemView>,
+    )>,
 ) -> bool {
     let mut disabled = initial;
     for (i, (result, _)) in observations.iter().take(before_command_index).enumerate() {
@@ -330,7 +336,8 @@ pub(crate) fn hook_explicitly_nonexecutable(
             disabled = false;
             continue;
         };
-        if crate::path::collect_invocation_mutation_targets(result, None, cwd, home)
+        let targets = crate::path::collect_invocation_mutation_targets(result, None, cwd, home);
+        if targets
             .iter()
             .any(|t| {
                 matches!(
@@ -343,6 +350,33 @@ pub(crate) fn hook_explicitly_nonexecutable(
                         || path
                             .strip_prefix(p)
                             .is_some_and(|tail| tail.starts_with('/'))
+                })
+            })
+        {
+            disabled = false;
+        }
+        if let Some((hook, mode, filesystem)) = live
+            && disabled
+            && targets.iter().any(|target| {
+                let Some(metadata) = &target.metadata_mutation else {
+                    return false;
+                };
+                if !metadata.mutation_kinds.contains(&caushell_types::PathMetadataMutationKind::ChangeMode) {
+                    return false;
+                }
+                let Some(path) = target.resolution.concrete_path() else {
+                    return true;
+                };
+                let (resolution, _) =
+                    crate::path::namespace::NamespaceResolver::new(filesystem.clone())
+                        .resolve(path, caushell_types::PathTargetAccess::Follow);
+                let caushell_types::SemanticResolution::Resolved { value } = resolution else {
+                    return true;
+                };
+                value.concrete_path().is_none_or(|path| {
+                    path == hook
+                        || (metadata.recursive && caushell_query::path_is_within_root(hook, path))
+                        || filesystem.file_execution_access(path).is_some_and(|target| mode.same_file(target))
                 })
             })
         {
