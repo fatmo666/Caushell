@@ -304,6 +304,72 @@ fn git_performance_trace_only_opens_absolute_paths() {
 }
 
 #[test]
+fn checkout_binds_revisions_and_new_branches_without_losing_log_writes() {
+    for command in [
+        "git checkout topic",
+        "git checkout origin/topic",
+        "git checkout -b feature",
+        "git checkout -b feature topic",
+    ] {
+        let local = format!("GIT_TRACE_PERFORMANCE=/workspace/timing {command}");
+        check(&local, clean(), Decision::Allow);
+        let outside = format!("GIT_TRACE_PERFORMANCE=/home/test/timing {command}");
+        let response = check(&outside, clean(), Decision::NeedApproval);
+        assert!(response.decision_trace.path_targets.iter().any(|target| {
+            target.operation == PathTargetOperation::Write
+                && target.lexical.concrete_path() == Some("/home/test/timing")
+        }), "{command}");
+    }
+}
+
+#[test]
+fn checkout_prefers_a_local_branch_to_a_same_named_path() {
+    let oid = "a".repeat(40);
+    let worktree = || clean().config("/workspace/topic", "edited");
+    let loose = || worktree().config("/workspace/.git/refs/heads/topic", &oid);
+    check("git checkout topic", loose(), Decision::Allow);
+    check("git checkout -- topic", loose(), Decision::NeedApproval);
+    check("git checkout -f topic", loose(), Decision::NeedApproval);
+    check(
+        "GIT_TRACE_PERFORMANCE=/outside/log git checkout topic",
+        loose(),
+        Decision::NeedApproval,
+    );
+    for (reference, decision) in [
+        ("refs/heads/topic", Decision::Allow),
+        ("refs/heads/topic-next", Decision::NeedApproval),
+    ] {
+        let refs = format!("# pack-refs with: sorted\n{oid} {reference}\n");
+        check("git checkout topic", worktree().config("/workspace/.git/packed-refs", &refs), decision);
+    }
+    check("git checkout topic", worktree(), Decision::NeedApproval);
+}
+
+#[test]
+fn checkout_keeps_file_restoration_and_force_separate_from_switching() {
+    for command in [
+        "git checkout report",
+        "git checkout ./report",
+        "git checkout ./deleted",
+        "git checkout -- report",
+        "git checkout HEAD -- report",
+        "git checkout '*.txt'",
+        "git checkout --ours report",
+        "git checkout -f topic",
+        "git checkout -b feature --force topic",
+        "git checkout -b feature topic -f",
+        "git checkout -b feature $(cat choice)",
+        "git checkout -B feature topic",
+        "git checkout -b feature topic extra",
+        "git -C /home/test checkout topic",
+        "GIT_DIR=/home/test/.git git checkout -b feature",
+        "GIT_WORK_TREE=/home/test git checkout topic",
+    ] {
+        check(command, clean().config("/workspace/report", "edited"), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn stash_push_uses_literal_worktree_paths_and_the_actual_metadata_locations() {
     for command in [
         "git stash push -- src/demo.rs",

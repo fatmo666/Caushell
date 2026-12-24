@@ -13,15 +13,7 @@ pub(super) fn explicit_pathspecs(bound: &BoundInvocation) -> Option<Vec<String>>
         return None;
     }
     let paths = decoded_task_arguments(bound, "pathspecs")?;
-    // Git expands pathspec magic and globs even when Bash quotes the argument.
-    (!paths.is_empty()
-        && paths.iter().all(|path| {
-            !path.is_empty()
-                && !path.starts_with(':')
-                && !path.contains(['*', '?', '[', '\\'])
-                && !path.split('/').any(|component| component == "..")
-        }))
-    .then_some(paths)
+    (!paths.is_empty() && paths.iter().all(|path| super::literal_pathspec(path))).then_some(paths)
 }
 
 pub(super) fn worktree_writes(cwd: &str, root: &str, paths: &[String]) -> Option<BTreeSet<String>> {

@@ -47,6 +47,7 @@ struct Input {
     fact: PathTargetFact,
     namespace_write: bool,
     opens_before_writes: bool,
+    excluded_path_component: Option<&'static str>,
     pending_resolution: bool,
     cwd_dependent: bool,
     directory_anchor: Option<String>,
@@ -288,6 +289,7 @@ impl SessionTransformPass for ResolvePathTargetsPass {
                     let overlaps = namespace_state::overlaps(
                         &inputs[index],
                         &baselines[index],
+                        &inputs[*other],
                         &baselines[*other],
                         root.as_deref(),
                     );
@@ -526,6 +528,7 @@ fn new_input(
             && operation != PathTargetOperation::Metadata
             && access != PathTargetAccess::Follow,
         opens_before_writes: false,
+        excluded_path_component: None,
         pending_resolution: true,
         cwd_dependent: false,
         directory_anchor: None,
@@ -678,6 +681,7 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                             };
                         }
                         input.fact.metadata_mutation = target.metadata_mutation.clone();
+                        input.excluded_path_component = effect.excluded_path_component;
                         input.opens_before_writes = effect.opens_at_startup
                             && record.command().is_some_and(|cmd| cmd.outer_loop_end.is_none());
                         input.declared_namespace_effect = effect.namespace_effect;

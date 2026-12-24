@@ -717,6 +717,66 @@ fn last_owned_control<'a>(
         .map(|(_, flag)| flag.as_str())
 }
 
+// Git expands pathspec magic and globs even when Bash quotes the argument.
+fn literal_pathspec(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with(':')
+        && !path.contains(['*', '?', '[', '\\'])
+        && !path.split('/').any(|component| component == "..")
+}
+
+fn bind_checkout(
+    bound: &mut BoundInvocation,
+    inputs: &mut Inputs<'_>,
+    cwd: &str,
+    worktree: Option<&str>,
+    gitdir: Option<&str>,
+    common: Option<&str>,
+) {
+    if bound.form_id.as_str() == "checkout_branch_worktree" {
+        let revision = decoded_task_arguments(bound, "revision");
+        // Git prefers a local branch over a same-named path without `--`.
+        let revision_only = matches!(revision.as_deref(), Some([word])
+            if literal_pathspec(word) && !word.starts_with(['/', '.']) && !word.ends_with('/')
+                && (matches!(
+                    inputs.entry_with_access(&absolute(cwd, word), PathTargetAccess::Entry),
+                    caushell_types::FilesystemEntry::Missing
+                ) || common.is_some_and(|dir| repository::has_local_branch(inputs, dir, word))));
+        if !revision_only {
+            let mut restore = caushell_profile::Effect::new(EffectKind::RepositoryOperation);
+            restore.repository_operation =
+                Some(caushell_types::RepositoryOperationKind::TrackedWorktreeDiscard);
+            bound.effects.push(restore);
+        }
+    } else if bound.form_id.as_str() != "checkout_new_branch" {
+        return;
+    }
+    for effect in &mut bound.effects {
+        match &mut effect.target {
+            EffectTarget::MutationScope(
+                caushell_profile::MutationScopeTarget::RepositoryWorktree { .. },
+            ) => {
+                effect.excluded_path_component = Some(".git");
+                if let Some(root) = worktree.filter(|root| *root != cwd) {
+                    effect.target = EffectTarget::ToolConventionPath(
+                        caushell_profile::ToolConventionPathTarget {
+                            path: root.to_owned(),
+                            convention: "git.worktree".into(),
+                            purpose: Some(PathPurpose::GenericOperand),
+                        },
+                    );
+                }
+            }
+            EffectTarget::ToolConventionPath(target)
+                if target.convention == "git.repository_metadata" && let Some(dir) = gitdir =>
+            {
+                target.path = dir.to_owned();
+            }
+            _ => {}
+        }
+    }
+}
+
 fn declares_index(bound: &BoundInvocation) -> bool {
     bound.effects.iter().any(
         |effect| matches!(&effect.target, EffectTarget::ToolConventionPath(path) if path.convention == "git.index"),
@@ -1710,6 +1770,16 @@ pub(super) fn refresh(
         }
         resolved.bound.native_configuration_resolved = true;
     } else if let ResolveInvocationArtifactResult::Resolved(resolved) = &mut entry.result {
+        if bound.subcommand_path == ["checkout"] {
+            bind_checkout(
+                &mut resolved.bound,
+                &mut inputs,
+                base,
+                root.as_deref(),
+                resolved_gitdir.as_deref(),
+                common_dir.as_deref(),
+            );
+        }
         if let Some((worktree, metadata)) = stash_writes {
             stash::bind_paths(&mut resolved.bound, worktree, metadata);
         }

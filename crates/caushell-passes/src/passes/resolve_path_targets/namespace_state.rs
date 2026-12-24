@@ -82,10 +82,21 @@ fn ordinary_write_scope<'a>(
 pub(super) fn overlaps(
     input: &Input,
     baseline: &Baseline,
+    producer: &Input,
     writer: &Baseline,
     root: Option<&str>,
 ) -> bool {
     let Some(root) = root else { return true };
+    if let Some(excluded) = producer.excluded_path_component
+        && input.fact.source_node_id == producer.fact.source_node_id
+        && let SemanticResolution::Resolved { value } = &baseline.0
+        && let Some(path) = value.concrete_path()
+        && input.fact.lexical.concrete_path() == Some(path)
+        && std::path::Path::new(path).strip_prefix(root)
+            .is_ok_and(|relative| relative == std::path::Path::new(excluded))
+    {
+        return false;
+    }
     if let SemanticResolution::Resolved {
         value: PathResolution::FileNamePrefix { directory, prefix },
     } = &baseline.0
@@ -189,7 +200,7 @@ pub(super) fn stable_producers(
             }
             if *other == producer
                 || completes_before_writer(&inputs[producer], &baselines[producer], &inputs[*other])
-                || !overlaps(&inputs[producer], &baselines[producer], &baselines[*other], root.as_deref())
+                || !overlaps(&inputs[producer], &baselines[producer], &inputs[*other], &baselines[*other], root.as_deref())
             {
                 continue;
             }

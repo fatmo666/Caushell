@@ -7595,15 +7595,31 @@ mod tests {
 
         assert_eq!(selection.form.id.as_str(), "checkout_branch_worktree");
         assert_eq!(selection.subcommand_path, vec!["checkout".to_string()]);
-        assert_eq!(invocation.effects.len(), 2);
+        assert!(!invocation.operation_semantics_unresolved);
+        assert_eq!(first_argument_text(find_bound_parameter(&invocation, "revision")), "main");
+        assert_eq!(invocation.effects.len(), 3);
         assert_eq!(invocation.effects[0].kind, EffectKind::WritePath);
         assert!(matches!(
-            &invocation.effects[0].target,
+            &invocation.effects[1].target,
             EffectTarget::MutationScope(crate::MutationScopeTarget::RepositoryWorktree {
                 path_set,
                 ..
             }) if *path_set == caushell_types::RepositoryWorktreePathSet::Tracked
         ));
+    }
+
+    #[test]
+    fn bind_invocation_separates_git_checkout_branch_and_start_point() {
+        let profile = built_in_profile("git");
+        let artifact = parse_command("git checkout -b feature/ui origin/topic", ShellKind::Bash)
+            .expect("expected parse to succeed");
+        let projection = project_invocation(&artifact.commands[0], InvocationRuntimeContext::new());
+        let selection = select_invocation(&profile, &projection).unwrap();
+        let invocation = bind_invocation(&profile, &projection, &selection);
+        assert_eq!(selection.form.id.as_str(), "checkout_new_branch");
+        assert!(!invocation.operation_semantics_unresolved);
+        assert_eq!(first_argument_text(find_bound_parameter(&invocation, "branch_name")), "feature/ui");
+        assert_eq!(first_argument_text(find_bound_parameter(&invocation, "start_point")), "origin/topic");
     }
 
     #[test]

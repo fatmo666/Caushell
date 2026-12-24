@@ -18,6 +18,27 @@ pub(super) enum Repository {
     Unknown,
 }
 
+pub(super) fn has_local_branch(inputs: &mut Inputs<'_>, common: &str, name: &str) -> bool {
+    if name.split('/').any(|part| part.is_empty() || part.starts_with('.')) {
+        return false;
+    }
+    let reference = format!("refs/heads/{name}");
+    let object_id = |s: &str| {
+        matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    match inputs.read(&crate::path::join_shell_path(common, &reference)) {
+        Content::Known(text) => object_id(text.trim_end()),
+        Content::Absent => match inputs.read(&crate::path::join_shell_path(common, "packed-refs")) {
+            Content::Known(text) => text.lines().any(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(oid, key)| key == reference && object_id(oid))
+            }),
+            _ => false,
+        },
+        Content::Unknown(_) => false,
+    }
+}
+
 pub(super) fn discover(
     inputs: &mut Inputs<'_>,
     cwd: &str,

@@ -12485,10 +12485,10 @@ mod tests {
                 assert_eq!(resolved.bound.subcommand_path, vec!["checkout".to_string()]);
                 assert_eq!(
                     effect_kinds(&resolved.bound),
-                    vec![EffectKind::WritePath, EffectKind::ReadPath]
+                    vec![EffectKind::WritePath, EffectKind::WritePath, EffectKind::ReadPath]
                 );
                 assert!(matches!(
-                    &resolved.bound.effects[0].target,
+                    &resolved.bound.effects[1].target,
                     crate::EffectTarget::MutationScope(
                         crate::MutationScopeTarget::RepositoryWorktree { path_set, .. }
                     ) if *path_set == caushell_types::RepositoryWorktreePathSet::Tracked
