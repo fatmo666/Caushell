@@ -2,6 +2,14 @@ use caushell_runner::{FileContentRead, MAX_SOURCE_FILE_BYTES};
 use caushell_types::{FileContentIdentity, FileContentSource, FileContentStatus};
 
 pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
+    read_inner(path, limit, None)
+}
+
+pub(crate) fn read_inner(
+    path: &str,
+    limit: usize,
+    inspect: Option<&mut dyn FnMut(&mut caushell_runner::FileRanges<'_>)>,
+) -> FileContentRead {
     let failed = |status, detail| {
         FileContentRead::failed(
             FileContentSource::CurrentProcess,
@@ -38,24 +46,33 @@ pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
             Ok(_) => return failed(FileContentStatus::NonRegular, "not a regular file".into()),
             Err(error) => return failed(FileContentStatus::Unreadable, error.to_string()),
         };
-        if before.size > limit as u64 {
-            let mut result = failed(
-                FileContentStatus::TooLarge,
-                "file exceeds the content observation budget".into(),
-            );
-            result.observation.identity = Some(before);
-            return result;
-        }
         let mut bytes = Vec::new();
-        if let Err(error) = (&mut file).take(limit as u64 + 1).read_to_end(&mut bytes) {
-            return failed(FileContentStatus::Unreadable, error.to_string());
-        }
-        if bytes.len() > limit {
-            return failed(
-                FileContentStatus::TooLarge,
-                "file grew beyond the content observation budget".into(),
-            );
-        }
+        let observed = if let Some(inspect) = inspect {
+            use std::os::unix::fs::FileExt;
+            let mut read = |offset, buf: &mut [u8]| file.read_exact_at(buf, offset);
+            let mut ranges = caushell_runner::FileRanges::new(before.size, limit, &mut read);
+            inspect(&mut ranges);
+            Some(limit - ranges.remaining())
+        } else {
+            if before.size > limit as u64 {
+                let mut result = failed(
+                    FileContentStatus::TooLarge,
+                    "file exceeds the content observation budget".into(),
+                );
+                result.observation.identity = Some(before);
+                return result;
+            }
+            if let Err(error) = (&mut file).take(limit as u64 + 1).read_to_end(&mut bytes) {
+                return failed(FileContentStatus::Unreadable, error.to_string());
+            }
+            if bytes.len() > limit {
+                return failed(
+                    FileContentStatus::TooLarge,
+                    "file grew beyond the content observation budget".into(),
+                );
+            }
+            None
+        };
         let stable = file
             .metadata()
             .ok()
@@ -65,12 +82,15 @@ pub(crate) fn read(path: &str, limit: usize) -> FileContentRead {
                 .ok()
                 .filter(|m| m.is_file())
                 .is_some_and(|m| identity(&m) == before)
-            && bytes.len() as u64 == before.size;
+            && (observed.is_some() || bytes.len() as u64 == before.size);
         if !stable {
             return failed(
                 FileContentStatus::Changed,
                 "file identity or contents changed during observation".into(),
             );
+        }
+        if let Some(count) = observed {
+            return FileContentRead::ranges(path, before, limit, count);
         }
         FileContentRead::complete(
             FileContentSource::CurrentProcess,
@@ -204,6 +224,32 @@ mod tests {
             read(root.to_str().unwrap(), 32).observation.status,
             FileContentStatus::NonRegular
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ranges_skip_payloads_and_keep_the_same_file_observation() {
+        use caushell_runner::FilesystemView;
+        let root = directory();
+        let path = root.join("data");
+        let path = path.to_str().unwrap();
+        fs::write(path, b"abc---xyz").unwrap();
+        let obs = crate::LocalFilesystem.inspect_file_ranges(path, 6, &mut |file| {
+            let mut buf = [0; 3];
+            file.read_exact_at(0, &mut buf).unwrap();
+            assert_eq!(&buf, b"abc");
+            file.read_exact_at(6, &mut buf).unwrap();
+            assert_eq!(&buf, b"xyz");
+            assert!(file.read_exact_at(3, &mut buf).is_err());
+        });
+        assert_eq!(obs.status, FileContentStatus::Ranges);
+        assert_eq!(obs.bytes_observed, 6);
+        assert_eq!(obs.identity.unwrap().size, 9);
+        assert!(obs.sha256.is_none());
+        let obs = crate::LocalFilesystem.inspect_file_ranges(path, 6, &mut |_| {
+            fs::write(path, b"changed").unwrap();
+        });
+        assert_eq!(obs.status, FileContentStatus::Changed);
         fs::remove_dir_all(root).unwrap();
     }
 

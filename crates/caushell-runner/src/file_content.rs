@@ -6,6 +6,42 @@ use sha2::{Digest, Sha256};
 pub const MAX_FILE_CONTENT_BYTES: usize = 65_536;
 pub const MAX_SOURCE_FILE_BYTES: usize = 256 * 1024;
 
+/// Only bytes actually read count toward the observation limit.
+pub struct FileRanges<'a> {
+    pub size: u64,
+    remaining: usize,
+    read_at: &'a mut dyn FnMut(u64, &mut [u8]) -> std::io::Result<()>,
+}
+
+impl<'a> FileRanges<'a> {
+    pub fn new(
+        size: u64,
+        limit: usize,
+        read_at: &'a mut dyn FnMut(u64, &mut [u8]) -> std::io::Result<()>,
+    ) -> Self {
+        Self {
+            size,
+            remaining: limit,
+            read_at,
+        }
+    }
+
+    pub fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if buf.len() > self.remaining {
+            return Err(std::io::Error::other(
+                "file range observation budget exceeded",
+            ));
+        }
+        (self.read_at)(offset, buf)?;
+        self.remaining -= buf.len();
+        Ok(())
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileContentRead {
     pub observation: FileContentObservation,
@@ -13,6 +49,44 @@ pub struct FileContentRead {
 }
 
 impl FileContentRead {
+    pub fn inspect_ranges(
+        &self,
+        path: &str,
+        limit: usize,
+        inspect: &mut dyn FnMut(&mut FileRanges<'_>),
+    ) {
+        if let Some(bytes) = self.complete_bytes(path, limit) {
+            let mut read = |offset: u64, buf: &mut [u8]| {
+                use std::io::Read;
+                let mut cursor = std::io::Cursor::new(bytes);
+                cursor.set_position(offset);
+                cursor.read_exact(buf)
+            };
+            inspect(&mut FileRanges::new(bytes.len() as u64, limit, &mut read));
+        }
+    }
+
+    pub fn ranges(
+        path: &str,
+        identity: FileContentIdentity,
+        limit: usize,
+        observed: usize,
+    ) -> Self {
+        Self {
+            observation: FileContentObservation {
+                source: FileContentSource::CurrentProcess,
+                path: path.into(),
+                status: FileContentStatus::Ranges,
+                byte_limit: limit,
+                bytes_observed: observed,
+                sha256: None,
+                identity: Some(identity),
+                detail: None,
+            },
+            bytes: None,
+        }
+    }
+
     pub fn complete(
         source: FileContentSource,
         path: &str,

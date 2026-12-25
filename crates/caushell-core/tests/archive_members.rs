@@ -374,11 +374,11 @@ fn existing_links_and_file_parent_conflicts_are_not_proofs() {
 }
 
 #[test]
-fn incomplete_corrupt_compressed_and_oversized_bytes_keep_the_gap() {
+fn incomplete_corrupt_and_over_budget_archives_keep_the_gap() {
     let valid = files().bytes;
     let mut corrupt = valid.clone();
     corrupt[0] ^= 1;
-    let mut hidden = valid.clone();
+    let mut hidden = valid[..1024].to_vec();
     hidden.extend(archive(&[("hidden", b'0', "")]));
     for bytes in [
         valid[..valid.len() - 1].to_vec(),
@@ -387,7 +387,10 @@ fn incomplete_corrupt_compressed_and_oversized_bytes_keep_the_gap() {
         hidden,
         vec![0x1f, 0x8b, 0x08],
         vec![0; 65_537],
-        archive(&vec![("many", b'0', ""); 65]),
+        archive(&vec![
+            ("many", b'0', "");
+            caushell_runner::MAX_SOURCE_FILE_BYTES / 512
+        ]),
     ] {
         let result = check(
             "tar -xf bundle.tar",
@@ -398,6 +401,22 @@ fn incomplete_corrupt_compressed_and_oversized_bytes_keep_the_gap() {
         );
         assert_ne!(result.decision, Decision::Allow, "{result:#?}");
         assert!(!proof(&result).complete);
+    }
+}
+
+#[test]
+fn two_zero_blocks_end_normal_extraction() {
+    let fixture = || {
+        let mut view = files();
+        view.bytes.extend(archive(&[("second", b'0', "")]));
+        view
+    };
+    let result = check("tar -xf bundle.tar", fixture());
+    assert_eq!(result.decision, Decision::Allow);
+    assert_eq!(proof(&result).members.len(), 1);
+    target(&result, "/workspace/result.txt");
+    for command in ["tar --ignore-zeros -xf bundle.tar", "tar -ixf bundle.tar"] {
+        assert_eq!(check(command, fixture()).decision, Decision::NeedApproval);
     }
 }
 
@@ -485,6 +504,8 @@ fn ordinary_extraction_checks_destinations_without_claiming_member_paths() {
         "tar -zxf bundle.tar",
         "tar -xzf bundle.tgz -C /tmp a -C /workspace b",
         "TAR_OPTIONS='-C /tmp' tar -xzf bundle.tgz",
+        "tar -xzf bundle.tgz --strip-components=1",
+        "tar --strip-components 2 -xzf bundle.tgz -C cache",
     ] {
         let result = check(command, files());
         assert_eq!(
@@ -517,6 +538,8 @@ fn ordinary_extraction_preserves_other_effects_and_path_boundaries() {
         "tar -xzf bundle.tgz -C /outside",
         "tar -xzf bundle.tgz -C /outside a -C /workspace b",
         "TAR_OPTIONS='--directory=/outside' tar -xzf bundle.tgz",
+        "TAR_OPTIONS='--directory=/outside' tar -xzf bundle.tgz --strip-components=1",
+        "tar -xzf bundle.tgz --strip-components 1 src/linked/file",
         "tar -xzf bundle.tgz -C \"$unknown\"",
         "tar -xzf bundle.tgz -C cache/../..",
         "tar -xzf bundle.tgz ../outside/file",
@@ -566,9 +589,55 @@ fn extraction_keeps_known_links_and_configured_write_scope() {
 }
 
 #[test]
+fn selected_extraction_checks_paths_and_observed_links_at_the_header_limit() {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("caushell-tar-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut entries = vec![("wanted", b'0', ""), ("tree/link", b'2', "/outside/file")];
+    entries.resize(
+        caushell_runner::MAX_SOURCE_FILE_BYTES / 512,
+        ("other", b'0', ""),
+    );
+    entries.push(("late", b'0', ""));
+    std::fs::write(root.join("bundle.tar"), archive(&entries)).unwrap();
+
+    for (args, expected) in [
+        ("wanted", Decision::Allow),
+        ("late", Decision::Allow),
+        ("tree", Decision::NeedApproval),
+        ("-C /outside late", Decision::NeedApproval),
+        ("", Decision::NeedApproval),
+    ] {
+        let mut req = request(&format!("tar -xf bundle.tar {args}"), 1);
+        req.shell_state_before.cwd = root.to_str().unwrap().into();
+        req.workspace_root = Some(req.shell_state_before.cwd.clone());
+        let result = ShellQueryCore::new().check(req);
+        assert_eq!(result.decision, expected, "{args}: {:?}", result.reasons);
+        let evidence = proof(&result);
+        assert!(!evidence.complete);
+        assert_eq!(
+            evidence.file.as_ref().unwrap().status,
+            FileContentStatus::Ranges
+        );
+        if args == "tree" {
+            assert!(
+                evidence
+                    .errors
+                    .iter()
+                    .any(|e| e.contains("not a plain output"))
+            );
+        }
+    }
+    std::fs::remove_file(root.join("bundle.tar")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
 fn unsupported_options_and_unresolved_environment_remain_ask() {
     for command in [
-        "tar -xf bundle.tar --strip-components=1",
+        "tar -xf bundle.tar --strip-components=invalid",
         "tar -xf bundle.tar --transform=s,a,b,",
         "tar -Pxf bundle.tar",
         "tar -xf bundle.tar --keep-directory-symlink",
@@ -582,6 +651,68 @@ fn unsupported_options_and_unresolved_environment_remain_ask() {
         let result = check(command, files());
         assert_ne!(result.decision, Decision::Allow, "{command}: {result:#?}");
     }
+}
+
+#[test]
+fn strip_components_checks_the_resulting_member_paths() {
+    for option in ["--strip-components=1", "--strip-components 1"] {
+        let command = format!("tar -xf bundle.tar {option}");
+        let fixture = || Files {
+            bytes: archive(&[
+                ("src/", b'5', ""),
+                ("src/result.txt", b'0', ""),
+                ("note", b'0', ""),
+            ]),
+            ..Default::default()
+        };
+        let result = check(&command, fixture());
+        assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+        target(&result, "/workspace/result.txt");
+        assert!(proof(&result).members[0].target.is_none());
+        assert!(proof(&result).members[2].target.is_none());
+        let mut linked = fixture();
+        linked.entries.insert(
+            "/workspace/result.txt".into(),
+            FilesystemEntry::Symlink {
+                target: "/outside/file".into(),
+            },
+        );
+        assert_eq!(check(&command, linked).decision, Decision::NeedApproval);
+    }
+}
+
+#[test]
+fn compression_is_recognized_by_content_and_preserves_the_destination() {
+    let fixture = || Files {
+        bytes: vec![
+            0xfd, b'7', b'z', b'X', b'Z', 0, 0, 4, 0xe6, 0xd6, 0xb4, 0x46, 0, 0, 0, 0, 0x1c, 0xdf,
+            0x44, 0x21, 0x1f, 0xb6, 0xf3, 0x7d, 1, 0, 0, 0, 0, 4, b'Y', b'Z',
+        ],
+        ..Default::default()
+    };
+    for form in [
+        "tar xf bundle.tar",
+        "tar -xf bundle.tar",
+        "tar -xJf bundle.tar",
+    ] {
+        let result = check(&format!("{form} -C cache"), fixture());
+        assert_eq!(result.decision, Decision::Allow, "{:?}", result.reasons);
+        assert!(!proof(&result).complete);
+        target(&result, "/workspace/cache");
+        let result = check(
+            &format!("TAR_OPTIONS=--directory=/outside {form}"),
+            fixture(),
+        );
+        assert_eq!(result.decision, Decision::NeedApproval);
+    }
+    let plain = Files {
+        bytes: archive(&[("BZh9file", b'2', "/outside")]),
+        ..Default::default()
+    };
+    assert_eq!(
+        check("tar -xf bundle.tar", plain).decision,
+        Decision::NeedApproval
+    );
 }
 
 #[test]

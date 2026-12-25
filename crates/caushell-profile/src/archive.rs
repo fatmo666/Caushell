@@ -3,20 +3,25 @@ pub struct ArchiveInvocation {
     pub archive: String,
     pub directories: Vec<String>,
     pub compressed: bool,
+    pub strip_components: usize,
     pub prefix_replacements: Vec<(String, String)>,
     /// Each filter uses the directory in effect at its position in argv.
     pub member_filters: Vec<(usize, String)>,
 }
 
 impl ArchiveInvocation {
-    pub fn output_name(&self, name: &str) -> String {
+    pub fn output_name(&self, name: &str) -> Option<String> {
         let mut name = name.to_owned();
         for (from, to) in &self.prefix_replacements {
             if name.starts_with(from) {
                 name.replace_range(..from.len(), to);
             }
         }
-        name
+        let mut rest = name.as_str();
+        for _ in 0..self.strip_components {
+            rest = rest.trim_start_matches('/').split_once('/')?.1;
+        }
+        (!rest.is_empty()).then(|| rest.to_owned())
     }
 }
 
@@ -94,6 +99,7 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
     let mut directories = Vec::new();
     let mut member_filters = Vec::new();
     let mut compressed = false;
+    let mut strip_components = 0;
     let mut prefix_replacements = Vec::new();
     let mut options = true;
     let mut extracts = 0;
@@ -134,6 +140,13 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
                     None,
                 ) => compressed = true,
                 ("force-local", None) => force_local = true,
+                ("strip-components", _) => {
+                    let value = match attached {
+                        Some(value) => value.into(),
+                        None => operand("")?,
+                    };
+                    strip_components = value.parse().map_err(|_| "invalid component count")?;
+                }
                 ("transform" | "xform", _) => {
                     let expr = match attached {
                         Some(value) => value.into(),
@@ -194,6 +207,7 @@ pub fn gnu_tar_extraction(argv: &[String]) -> Result<ArchiveInvocation, &'static
         archive,
         directories,
         compressed,
+        strip_components,
         prefix_replacements,
         member_filters,
     })

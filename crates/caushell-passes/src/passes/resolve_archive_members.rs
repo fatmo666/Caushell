@@ -5,7 +5,7 @@ use caushell_profile::{
     EffectTarget, ProfileRegistry, ResolveInvocationArtifactResult, gnu_tar_extractions,
 };
 use caushell_runner::{
-    FileContentRead, MAX_FILE_CONTENT_BYTES, RunnerContext, SessionTransformPass, SessionView,
+    FileContentRead, MAX_SOURCE_FILE_BYTES, RunnerContext, SessionTransformPass, SessionView,
 };
 use caushell_types::{
     ArchiveMembersEvidence, DerivedPathRule, Evidence, EvidenceKind, FileContentSource,
@@ -15,7 +15,7 @@ use caushell_types::{
 
 use super::discover_tool_config_inputs::possible_writes;
 use super::resolve_tool_configuration::known_content;
-use crate::path::archive::tar_members;
+use crate::path::archive::{TarContents, tar_contents};
 use crate::path::namespace::NamespaceResolver;
 use crate::support::{
     ExecutionResolveRecordRef, StaticFileContent, graph_backed_execution_resolve_records, unzip,
@@ -211,23 +211,33 @@ fn prove(
     {
         return Err("archive content or namespace may change within this action".into());
     }
-    let read = match known_content(session, ctx, registry, record, records, &[source]) {
-        StaticFileContent::Known(content) => FileContentRead::complete(
-            FileContentSource::Graph,
-            source,
-            MAX_FILE_CONTENT_BYTES,
-            None,
-            content.into_bytes(),
-        ),
+    let mut contents = None;
+    let mut inspect = |file: &mut caushell_runner::FileRanges<'_>| {
+        contents = Some(tar_contents(file));
+    };
+    let observation = match known_content(session, ctx, registry, record, records, &[source]) {
+        StaticFileContent::Known(content) => {
+            let read = FileContentRead::complete(
+                FileContentSource::Graph,
+                source,
+                MAX_SOURCE_FILE_BYTES,
+                None,
+                content.into_bytes(),
+            );
+            read.inspect_ranges(source, MAX_SOURCE_FILE_BYTES, &mut inspect);
+            read.observation
+        }
         StaticFileContent::Unknown => {
             return Err("archive content has unresolved prior writes".into());
         }
-        StaticFileContent::Unobserved => view.read_file(source, MAX_FILE_CONTENT_BYTES),
+        StaticFileContent::Unobserved => {
+            view.inspect_file_ranges(source, MAX_SOURCE_FILE_BYTES, &mut inspect)
+        }
     };
-    evidence.file = Some(read.observation.clone());
+    evidence.file = Some(observation.clone());
     if !invocation.member_filters.is_empty()
         && matches!(
-            read.observation.status,
+            observation.status,
             FileContentStatus::TooLarge
                 | FileContentStatus::Missing
                 | FileContentStatus::Unavailable
@@ -235,14 +245,17 @@ fn prove(
     {
         return extraction_destinations(&invocation, cwd).map(ArchiveOutput::Destinations);
     }
-    let bytes = read
-        .complete_bytes(source, MAX_FILE_CONTENT_BYTES)
-        .ok_or("archive content observation is incomplete")?;
-    if read
-        .observation
-        .identity
-        .as_ref()
-        .is_some_and(|id| id.size != bytes.len() as u64)
+    if !matches!(
+        observation.status,
+        FileContentStatus::Complete | FileContentStatus::Ranges
+    ) {
+        return Err("archive content observation is incomplete".into());
+    }
+    if observation.status == FileContentStatus::Complete
+        && observation
+            .identity
+            .as_ref()
+            .is_some_and(|id| id.size != observation.bytes_observed as u64)
     {
         return Err("archive content identity disagrees with its bytes".into());
     }
@@ -251,7 +264,15 @@ fn prove(
     if after != source_resolution || observed != source_observations {
         return Err("archive namespace changed during observation".into());
     }
-    evidence.members = tar_members(bytes)?;
+    evidence.members = match contents.ok_or("archive content observation is incomplete")?? {
+        TarContents::Compressed => {
+            return extraction_destinations(&invocation, cwd).map(ArchiveOutput::Destinations);
+        }
+        TarContents::HeaderLimit(_) if invocation.member_filters.is_empty() => {
+            return Err("file range observation budget exceeded".into());
+        }
+        TarContents::Members(members) | TarContents::HeaderLimit(members) => members,
+    };
     if !invocation.member_filters.is_empty() {
         for member in &evidence.members {
             let selected = invocation.member_filters.iter().any(|(_, filter)| {
@@ -293,7 +314,10 @@ fn prove(
                 member.order
             ));
         }
-        let target = spelling(&directory, &invocation.output_name(&member.name));
+        let Some(name) = invocation.output_name(&member.name) else {
+            continue;
+        };
+        let target = spelling(&directory, &name);
         let (resolution, observations) = namespace.resolve(&target, PathTargetAccess::Follow);
         let linked = observations
             .iter()
@@ -347,7 +371,9 @@ fn extraction_destinations(
         if member.starts_with('/') || member.split('/').any(|c| c == "..") {
             return Err("archive member selection is absolute or traversing".into());
         }
-        destinations.push(spelling(&directory, &invocation.output_name(member)));
+        if let Some(name) = invocation.output_name(member) {
+            destinations.push(spelling(&directory, &name));
+        }
     }
     if destinations.is_empty() {
         for operand in &invocation.directories {

@@ -47,6 +47,7 @@ pub enum FileContentSource {
 #[serde(rename_all = "snake_case")]
 pub enum FileContentStatus {
     Complete,
+    Ranges,
     Missing,
     Unreadable,
     NonRegular,

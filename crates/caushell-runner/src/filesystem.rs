@@ -116,6 +116,17 @@ pub trait FilesystemView: Send + Sync {
             "directory entries are not supplied by this filesystem view",
         )
     }
+    fn inspect_file_ranges(
+        &self,
+        path: &str,
+        limit: usize,
+        inspect: &mut dyn FnMut(&mut crate::FileRanges<'_>),
+    ) -> caushell_types::FileContentObservation {
+        let read = self.read_file(path, limit);
+        read.inspect_ranges(path, limit, inspect);
+        read.observation
+    }
+
     /// Read a namespace-resolved regular file; metadata-only views remain valid.
     fn read_file(&self, path: &str, byte_limit: usize) -> crate::FileContentRead {
         crate::FileContentRead::failed(

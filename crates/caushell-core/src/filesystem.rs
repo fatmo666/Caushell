@@ -68,6 +68,15 @@ impl FilesystemView for LocalFilesystem {
     fn read_file(&self, path: &str, byte_limit: usize) -> caushell_runner::FileContentRead {
         crate::file_content::read(path, byte_limit)
     }
+    #[cfg(unix)]
+    fn inspect_file_ranges(
+        &self,
+        path: &str,
+        limit: usize,
+        inspect: &mut dyn FnMut(&mut caushell_runner::FileRanges<'_>),
+    ) -> caushell_types::FileContentObservation {
+        crate::file_content::read_inner(path, limit, Some(inspect)).observation
+    }
     fn source(&self) -> caushell_types::FilesystemObservationSource {
         caushell_types::FilesystemObservationSource::CurrentProcess
     }

@@ -1,42 +1,55 @@
+use caushell_runner::FileRanges;
 use caushell_types::ArchiveMemberEvidence;
 
-pub(crate) const MAX_MEMBERS: usize = 64;
+pub(crate) enum TarContents {
+    Compressed,
+    Members(Vec<ArchiveMemberEvidence>),
+    HeaderLimit(Vec<ArchiveMemberEvidence>),
+}
 
-pub(crate) fn tar_members(bytes: &[u8]) -> Result<Vec<ArchiveMemberEvidence>, String> {
-    if bytes.len() < 1024 || bytes.len() % 512 != 0 || bytes.len() > 65_536 {
-        return Err("archive length is incomplete or exceeds its byte budget".into());
-    }
-    let mut offset = 0usize;
+fn compressed(bytes: &[u8]) -> bool {
+    (bytes.starts_with(b"\xfd7zXZ\0") && bytes.len() >= 12)
+        || (bytes.starts_with(b"\x1f\x8b\x08") && bytes.len() >= 10)
+        || matches!(bytes, [b'B', b'Z', b'h', b'1'..=b'9', _, ..])
+        || (bytes.starts_with(b"\x28\xb5\x2f\xfd") && bytes.len() > 4)
+}
+
+pub(crate) fn tar_contents(file: &mut FileRanges<'_>) -> Result<TarContents, String> {
+    let mut offset = 0u64;
     let mut members = Vec::new();
-    while offset + 512 <= bytes.len() {
-        let header = &bytes[offset..offset + 512];
+    let mut header = [0u8; 512];
+    let mut zero_block = false;
+    while offset < file.size {
+        let len = (file.size - offset).min(512) as usize;
+        if len > file.remaining() {
+            return Ok(TarContents::HeaderLimit(members));
+        }
+        file.read_exact_at(offset, &mut header[..len])
+            .map_err(|e| e.to_string())?;
+        if offset == 0 && compressed(&header[..len]) && (len < 512 || !valid_checksum(&header)) {
+            return Ok(TarContents::Compressed);
+        }
+        if file.size % 512 != 0 {
+            return Err("archive length is incomplete".into());
+        }
+        offset += 512;
         if header.iter().all(|b| *b == 0) {
-            if offset + 1024 <= bytes.len() && bytes[offset..].iter().all(|b| *b == 0) {
-                return Ok(members);
+            if zero_block {
+                return Ok(TarContents::Members(members));
             }
-            return Err("archive end marker is incomplete or has trailing content".into());
+            zero_block = true;
+            continue;
         }
-        if members.len() >= MAX_MEMBERS {
-            return Err("archive member budget exceeded".into());
+        if zero_block {
+            return Err("archive end marker is incomplete".into());
         }
-        let checksum = octal(&header[148..156])?;
-        let actual: u64 = header
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                if (148..156).contains(&i) {
-                    32
-                } else {
-                    u64::from(*b)
-                }
-            })
-            .sum();
-        if checksum != actual {
+        if !valid_checksum(&header) {
             return Err("archive header checksum mismatch".into());
         }
         let ustar = &header[257..265] == b"ustar\000";
         let gnu = &header[257..265] == b"ustar  \0";
-        if !ustar && !gnu {
+        let v7 = header[257..265] == [0; 8];
+        if !ustar && !gnu && !v7 {
             return Err("archive header format is unsupported".into());
         }
         let mut name = field(&header[..100])?;
@@ -48,17 +61,14 @@ pub(crate) fn tar_members(bytes: &[u8]) -> Result<Vec<ArchiveMemberEvidence>, St
         }
         let size = octal(&header[124..136])?;
         let _mode = octal(&header[100..108])?;
-        let typeflag = header[156];
+        let typeflag = match header[156] {
+            0 | b'0' if name.ends_with('/') => b'5',
+            flag => flag,
+        };
         let link_name = field(&header[157..257])?;
-        let padded = usize::try_from(size)
-            .ok()
-            .and_then(|size| size.checked_add(511))
-            .map(|size| size / 512 * 512)
-            .ok_or("archive member size exceeds its budget")?;
         offset = offset
-            .checked_add(512)
-            .and_then(|o| o.checked_add(padded))
-            .filter(|o| *o <= bytes.len())
+            .checked_add(size.div_ceil(512) * 512)
+            .filter(|o| *o <= file.size)
             .ok_or("archive member content is incomplete")?;
         members.push(ArchiveMemberEvidence {
             order: members.len(),
@@ -69,12 +79,43 @@ pub(crate) fn tar_members(bytes: &[u8]) -> Result<Vec<ArchiveMemberEvidence>, St
             target: None,
         });
     }
-    Err("archive end marker is missing".into())
+    Err("archive end marker is missing or incomplete".into())
+}
+
+fn valid_checksum(header: &[u8; 512]) -> bool {
+    let sum: u64 = header[..148]
+        .iter()
+        .chain(&header[156..])
+        .map(|&b| u64::from(b))
+        .sum();
+    octal(&header[148..156]) == Ok(sum + 8 * u64::from(b' '))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scan(bytes: &[u8]) -> Result<TarContents, String> {
+        use std::io::Read;
+        let mut read = |offset, buf: &mut [u8]| {
+            let mut data = std::io::Cursor::new(bytes);
+            data.set_position(offset);
+            data.read_exact(buf)
+        };
+        let mut file = FileRanges::new(
+            bytes.len() as u64,
+            caushell_runner::MAX_SOURCE_FILE_BYTES,
+            &mut read,
+        );
+        tar_contents(&mut file)
+    }
+
+    fn tar_members(bytes: &[u8]) -> Result<Vec<ArchiveMemberEvidence>, String> {
+        match scan(bytes)? {
+            TarContents::Members(members) => Ok(members),
+            _ => panic!("expected a complete member list"),
+        }
+    }
 
     fn header(name: &[u8], size: usize) -> Vec<u8> {
         let mut h = vec![0; 512];
@@ -112,6 +153,26 @@ mod tests {
     }
 
     #[test]
+    fn v7_directories_and_files_span_many_blocks() {
+        let mut bytes = header(b"tree/", 0);
+        bytes[257..265].fill(0);
+        bytes[156] = 0;
+        checksum(&mut bytes);
+        for i in 0..150 {
+            let mut h = header(format!("tree/file{i}").as_bytes(), 4096);
+            h[257..265].fill(0);
+            h[156] = 0;
+            checksum(&mut h);
+            bytes.extend(h);
+            bytes.resize(bytes.len() + 4096, 1);
+        }
+        let entries = tar_members(&finish(bytes)).unwrap();
+        assert_eq!(entries.len(), 151);
+        assert_eq!(entries[0].typeflag, b'5');
+        assert_eq!(entries[150].name, "tree/file149");
+    }
+
+    #[test]
     fn ustar_prefix_and_gnu_metadata_have_distinct_layouts() {
         let mut h = header(b"leaf", 0);
         h[345..351].copy_from_slice(b"prefix");
@@ -132,14 +193,13 @@ mod tests {
         checksum(&mut h);
         assert!(tar_members(&finish(h)).unwrap_err().contains("encoding"));
         let mut bytes = Vec::new();
-        for _ in 0..=MAX_MEMBERS {
+        for _ in 0..caushell_runner::MAX_SOURCE_FILE_BYTES / 512 {
             bytes.extend(header(b"file", 0));
         }
-        assert!(
-            tar_members(&finish(bytes))
-                .unwrap_err()
-                .contains("member budget")
-        );
+        let TarContents::HeaderLimit(members) = scan(&finish(bytes)).unwrap() else {
+            panic!("expected a partial member list");
+        };
+        assert_eq!(members.len(), caushell_runner::MAX_SOURCE_FILE_BYTES / 512);
         assert!(tar_members(&finish(header(b"file", 65536))).is_err());
     }
 
@@ -160,9 +220,11 @@ mod tests {
         let mut one = h.clone();
         one.resize(1024, 0);
         assert!(tar_members(&one).is_err());
+        one.extend(header(b"second", 0));
+        assert!(tar_members(&one).is_err());
         let mut trailing = finish(h);
         trailing.extend(header(b"hidden", 0));
-        assert!(tar_members(&trailing).is_err());
+        assert_eq!(tar_members(&trailing).unwrap().len(), 1);
     }
 }
 

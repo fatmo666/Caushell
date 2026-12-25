@@ -190,7 +190,9 @@ fn extraction_codec_rejects_incomplete_or_unsupported_semantics() {
         vec!["-xf", "host:archive"],
         vec!["-xxf", "archive"],
         vec!["-xf", "a", "-f", "b"],
-        vec!["-xf", "a", "--strip-components=1"],
+        vec!["-xf", "a", "--strip-components="],
+        vec!["-xf", "a", "--strip-components", "-1"],
+        vec!["-xf", "a", "--strip-components"],
         vec!["-xf", "a", "--transform=s,x,y,"],
         vec!["-Pxf", "a"],
         vec!["-xf", "a", "--directory="],
@@ -212,10 +214,13 @@ fn anchored_member_prefixes_preserve_unmatched_paths() {
         "--xform=s,^lib,dist,",
     ];
     let decoded = gnu_tar_extraction(&args.map(str::to_owned)).unwrap();
-    assert_eq!(decoded.output_name("src/file.txt"), "dist/file.txt");
     assert_eq!(
-        decoded.output_name("other/src/file.txt"),
-        "other/src/file.txt"
+        decoded.output_name("src/file.txt").as_deref(),
+        Some("dist/file.txt")
+    );
+    assert_eq!(
+        decoded.output_name("other/src/file.txt").as_deref(),
+        Some("other/src/file.txt")
     );
     for expr in [
         "s,a,b,",
@@ -229,5 +234,35 @@ fn anchored_member_prefixes_preserve_unmatched_paths() {
             gnu_tar_extraction(&args.map(str::to_owned)).is_err(),
             "{expr}"
         );
+    }
+}
+
+#[test]
+fn stripping_follows_prefix_transforms_and_skips_short_names() {
+    for args in [
+        vec![
+            "-xf",
+            "a",
+            "--strip-components=1",
+            "--transform=s,^lib,out,",
+        ],
+        vec![
+            "--strip-components",
+            "1",
+            "-xf",
+            "a",
+            "--transform=s,^lib,out,",
+        ],
+    ] {
+        let decoded =
+            gnu_tar_extraction(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).unwrap();
+        assert!(decoded.member_filters.is_empty());
+        assert_eq!(
+            decoded.output_name("src/lib/file").as_deref(),
+            Some("lib/file")
+        );
+        assert_eq!(decoded.output_name("./file").as_deref(), Some("file"));
+        assert_eq!(decoded.output_name("src"), None);
+        assert_eq!(decoded.output_name("src/"), None);
     }
 }
