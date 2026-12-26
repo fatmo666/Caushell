@@ -276,6 +276,125 @@ fn config_writes_follow_the_selected_file() {
 }
 
 #[test]
+fn init_uses_the_exported_git_directory() {
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(Files::default()));
+    for (i, (command, expected, target)) in [
+        ("GIT_DIR=/outside/repo", Decision::Allow, None),
+        ("git init", Decision::Allow, Some("/workspace/.git")),
+        ("export GIT_DIR", Decision::Allow, None),
+        ("git init", Decision::NeedApproval, Some("/outside/repo")),
+        (
+            "GIT_DIR=meta git init",
+            Decision::Allow,
+            Some("/workspace/meta"),
+        ),
+        ("git init", Decision::NeedApproval, Some("/outside/repo")),
+        ("unset GIT_DIR", Decision::Allow, None),
+        ("git init", Decision::Allow, Some("/workspace/.git")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut req = request(command);
+        req.sequence_no = CommandSequenceNo::new(i as u64 + 1);
+        req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        if i > 0 {
+            req.shell_state_before = ShellStateSnapshot::new("/workspace");
+        }
+        let response = core.check(req);
+        assert_eq!(
+            response.decision, expected,
+            "{command}: {:?}",
+            response.reasons
+        );
+        if let Some(path) = target {
+            assert!(
+                response.decision_trace.path_targets.iter().any(|p| {
+                    p.operation == PathTargetOperation::Write
+                        && p.lexical.concrete_path() == Some(path)
+                }),
+                "{command}: {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn init_resolves_metadata_relative_to_the_selected_directory() {
+    for (command, expected, target) in [
+        (
+            "git init project",
+            Decision::Allow,
+            "/workspace/project/.git",
+        ),
+        ("git init .", Decision::Allow, "/workspace/.git"),
+        (
+            "GIT_DIR=meta git -C sub init project",
+            Decision::Allow,
+            "/workspace/sub/project/meta",
+        ),
+        (
+            "GIT_DIR=/outside/meta git -C sub init project",
+            Decision::NeedApproval,
+            "/outside/meta",
+        ),
+        (
+            "GIT_DIR=../meta git init sub",
+            Decision::Allow,
+            "/workspace/meta",
+        ),
+        (
+            "GIT_DIR=../../meta git init sub",
+            Decision::NeedApproval,
+            "/meta",
+        ),
+        (
+            "GIT_DIR=/outside/meta git init sub",
+            Decision::NeedApproval,
+            "/outside/meta",
+        ),
+        (
+            "GIT_DIR=/workspace/meta git init /outside/project",
+            Decision::NeedApproval,
+            "/outside/project",
+        ),
+        (
+            "GIT_DIR=/outside/meta git init --bare",
+            Decision::NeedApproval,
+            "/outside/meta",
+        ),
+        (
+            "GIT_DIR=/outside/meta git init --bare sub",
+            Decision::Allow,
+            "/workspace/sub",
+        ),
+        (
+            "GIT_DIR=meta git init --separate-git-dir=/outside/db",
+            Decision::NeedApproval,
+            "/outside/db",
+        ),
+    ] {
+        let result = check(
+            command,
+            Files::default().config("/workspace/sub/file", ""),
+            expected,
+        );
+        assert!(
+            result.decision_trace.path_targets.iter().any(|p| {
+                p.operation == PathTargetOperation::Write
+                    && p.lexical.concrete_path() == Some(target)
+            }),
+            "{command}: {target}"
+        );
+    }
+    check(
+        "GIT_DIR=$(cat path) git init",
+        Files::default(),
+        Decision::NeedApproval,
+    );
+}
+
+#[test]
 fn git_performance_trace_uses_the_exported_path_for_each_invocation() {
     let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(clean()));
     for (i, (command, expected)) in [

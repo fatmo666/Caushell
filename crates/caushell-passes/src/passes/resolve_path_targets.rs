@@ -700,10 +700,11 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                                     | EffectKind::DeletePath
                                     | EffectKind::TransformData
                                     | EffectKind::ImportPackage => true,
-                                    // Metadata references (such as touch -r) do
-                                    // not rewrite the writer's namespace.
-                                    EffectKind::TargetPath => sibling.filesystem_namespace_impact()
-                                        == FilesystemNamespaceImpact::Neutral,
+                                    EffectKind::TargetPath
+                                    | EffectKind::SetExecutionWorkingDirectory => {
+                                        sibling.filesystem_namespace_impact()
+                                            == FilesystemNamespaceImpact::Neutral
+                                    }
                                     // Keep the policy finding for discarding worktree contents.
                                     // The native profile's separate write effects carry its paths.
                                     EffectKind::RepositoryOperation
