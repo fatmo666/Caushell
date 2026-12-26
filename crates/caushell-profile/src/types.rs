@@ -411,24 +411,7 @@ pub struct StdoutRecordContract {
     pub empty_slots: Vec<SlotName>,
 }
 
-/// Complete stdout shape, after command substitution removes trailing LF.
-/// Failure may produce no stdout. This is not a concrete value, path root,
-/// filesystem fact, or guarantee that unquoted shell splitting is safe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StdoutScalarShape {
-    AbsolutePath,
-    /// Decimal digits, whitespace and signs; no identifiers or shell syntax.
-    ArithmeticText,
-    /// A single unsigned decimal value, or no output on failure.
-    UnsignedDecimal,
-    /// One hexadecimal word, or no output.
-    HexToken,
-    /// Plain hexadecimal digits and LF. The captured value may be empty.
-    PlainHexText,
-    /// Standard Base64 alphabet, padding and line breaks. The value may be empty.
-    RawBase64Text,
-}
+pub use caushell_types::StdoutScalarShape;
 
 /// Restriction on the entire materialized argv before a scalar stdout
 /// contract applies. An argv shape certifies output characters, not success.

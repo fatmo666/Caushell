@@ -1612,9 +1612,58 @@ pub(crate) fn source_scope_execution_cwds(
     for (index, (command, (result, bindings))) in
         parsed.commands.iter().zip(observations).enumerate()
     {
-        let states = flow.prepare_command(command);
+        let connector = connector_after_command(parsed, index, command);
+        let (shell, execution) = flow.source_command(command, result, bindings, request, connector);
+        shell_cwds.push(shell);
+        cwds.push(execution);
+    }
+    (shell_cwds, cwds)
+}
+
+pub(crate) fn assignment_input_cwds(
+    parsed: &ParsedCommandArtifact,
+    request: &caushell_types::CheckRequest,
+    initial: &EffectiveCwd,
+    observations: &[(ResolveInvocationArtifactResult, caushell_profile::SessionBindings)],
+    start: usize,
+) -> Option<(EffectiveCwd, Vec<EffectiveCwd>)> {
+    let mut flow = CwdFlow::new(CwdState::from(initial));
+    let mut cwds = Vec::new();
+    let events = cwd_source_events(parsed);
+    for (pos, (index, command)) in events.iter().enumerate() {
+        if command.span.start_byte == start {
+            let states = flow.prepare_command(command);
+            return Some((cwd_state_for_scoped_states(&states).to_effective(), cwds));
+        }
+        let next = events.get(pos + 1)?.1.span.start_byte;
+        let connector = connector_before(parsed, command, next);
+        if let Some(index) = index {
+            let (result, bindings) = observations.get(*index)?;
+            cwds.push(flow.source_command(command, result, bindings, request, connector).1);
+        } else {
+            let mut outcome = ScopedCwdOutcome::default();
+            for state in flow.prepare_command(command) {
+                let unchanged = unchanged_command_outcome(&state.cwd);
+                merge_scoped_outcome_into(&mut outcome, scoped_outcome_from_cwd(&state, unchanged));
+            }
+            flow.record_outcome(outcome, connector);
+        }
+    }
+    None
+}
+
+impl CwdFlow {
+    fn source_command(
+        &mut self,
+        command: &CommandFact,
+        result: &ResolveInvocationArtifactResult,
+        bindings: &caushell_profile::SessionBindings,
+        request: &caushell_types::CheckRequest,
+        connector: CommandConnector,
+    ) -> (EffectiveCwd, EffectiveCwd) {
+        let states = self.prepare_command(command);
         let base = cwd_state_for_scoped_states(&states);
-        shell_cwds.push(base.to_effective());
+        let shell = base.to_effective();
         let home = bindings.tilde_home_with_default(request.home.as_deref());
         let bound = match result {
             ResolveInvocationArtifactResult::Resolved(r) => Some(&r.bound),
@@ -1623,12 +1672,10 @@ pub(crate) fn source_scope_execution_cwds(
             }
             _ => None,
         };
-        cwds.push(
-            bound
-                .and_then(|b| execution_cwd_override(b, &base, home, None, None))
-                .unwrap_or(base)
-                .to_effective(),
-        );
+        let execution = bound
+            .and_then(|b| execution_cwd_override(b, &base, home, None, None))
+            .unwrap_or(base)
+            .to_effective();
         let mut outcome = ScopedCwdOutcome::default();
         for state in states {
             let changes_through_body = command_can_update_current_shell(command)
@@ -1658,9 +1705,9 @@ pub(crate) fn source_scope_execution_cwds(
             };
             merge_scoped_outcome_into(&mut outcome, scoped_outcome_from_cwd(&state, cwd_outcome));
         }
-        flow.record_outcome(outcome, connector_after_command(parsed, index, command));
+        self.record_outcome(outcome, connector);
+        (shell, execution)
     }
-    (shell_cwds, cwds)
 }
 
 pub(crate) fn source_invocation_execution_cwd(
@@ -1862,16 +1909,20 @@ fn connector_after_command(
     command_index: usize,
     command: &CommandFact,
 ) -> CommandConnector {
+    let next = parsed.commands.get(command_index.saturating_add(1));
+    connector_before(parsed, command, next.map_or(command.span.end_byte, |c| c.span.start_byte))
+}
+
+fn connector_before(
+    parsed: &ParsedCommandArtifact,
+    command: &CommandFact,
+    next_start: usize,
+) -> CommandConnector {
     if command.terminator == Some(StatementTerminator::Background) {
         return CommandConnector::Background;
     }
-
-    let Some(next) = parsed.commands.get(command_index.saturating_add(1)) else {
-        return CommandConnector::Sequence;
-    };
-
     let start = command.span.end_byte.min(parsed.raw_command.len());
-    let end = next.span.start_byte.min(parsed.raw_command.len());
+    let end = next_start.min(parsed.raw_command.len());
     let gap = if start <= end {
         parsed.raw_command.get(start..end).unwrap_or("")
     } else {
@@ -2257,6 +2308,38 @@ mod tests {
         let cwd = ctx.execution_cwd_for_node(&record.source_node_id).unwrap();
         assert!(!cwd.has_unknown(), "{source}: {cwd:?}");
         cwd.known_cwds().into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn assignment_directory_follows_the_connecting_operator() {
+        use caushell_profile::{
+            InvocationRuntimeContext, SessionBindings, resolve_invocation_artifact_with_bindings,
+        };
+
+        let registry = ProfileRegistry::built_in().unwrap();
+        for (connector, expected) in [("&&", "/tmp/project/build"), ("||", "/tmp/project")] {
+            let source = format!("cd build {connector} rev=$(cat refs)");
+            let request = sample_request(&source, "/tmp/project");
+            let parsed = caushell_parse::parse_command(&source, ShellKind::Bash).unwrap();
+            let bindings = SessionBindings::new();
+            let result = resolve_invocation_artifact_with_bindings(
+                &registry,
+                &parsed.commands[0],
+                InvocationRuntimeContext::default().with_shell_kind(ShellKind::Bash),
+                &bindings,
+            );
+            let entry = EffectiveCwd::known("/tmp/project");
+            let (cwd, previous) = super::assignment_input_cwds(
+                &parsed,
+                &request,
+                &entry,
+                &[(result, bindings)],
+                parsed.assignment_commands[0].span.start_byte,
+            )
+            .unwrap();
+            assert_eq!(cwd, EffectiveCwd::known(expected));
+            assert_eq!(previous, [entry]);
+        }
     }
 
     #[test]

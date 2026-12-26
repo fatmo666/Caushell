@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use caushell_types::{
     CommandSequenceNo, RuntimeInputCapture, RuntimeInputSource, RuntimeProducedValueKind,
     SessionAliasBinding, SessionFunctionBinding, SessionSummary, SessionVariableValue,
-    ShellStateKnowledge, ShellStateSnapshot, ShellValueSnapshot,
+    ShellRuntimeCapabilities, ShellStateKnowledge, ShellStateSnapshot, ShellValueSnapshot,
 };
 
 use crate::{
@@ -621,6 +621,21 @@ impl SessionBindings {
     pub fn unset_alias(&mut self, name: &str) {
         self.aliases.remove(name);
         self.profile_shadowing_aliases.remove(name);
+    }
+
+    pub fn inherit_variable_shapes(&mut self, capabilities: ShellRuntimeCapabilities) {
+        let Some(entry) = &self.entry_variables else {
+            return;
+        };
+        for binding in entry.variable_bindings() {
+            if let Some(shape) = binding.scalar_shape
+                && capabilities.persists_variable(binding.exported)
+                && !self.session_variables.overrides(&binding.name)
+            {
+                let facts = self.variable_facts.entry(binding.name.clone()).or_default();
+                facts.scalar_shape = Some(shape);
+            }
+        }
     }
 
     pub fn from_session_summary(summary: &SessionSummary) -> Self {

@@ -5,6 +5,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CommandSequenceNo, RuntimeInputCapture, RuntimeInputSource};
 
+/// Complete stdout shape, after command substitution removes trailing LF.
+/// Failure may produce no stdout. This is not a concrete value, path root,
+/// filesystem fact, or guarantee that unquoted shell splitting is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StdoutScalarShape {
+    AbsolutePath,
+    /// Decimal digits, whitespace and signs; no identifiers or shell syntax.
+    ArithmeticText,
+    /// A single unsigned decimal value, or no output on failure.
+    UnsignedDecimal,
+    /// One hexadecimal word, or no output.
+    HexToken,
+    /// Plain hexadecimal digits and LF. The captured value may be empty.
+    PlainHexText,
+    /// Standard Base64 alphabet, padding and line breaks. The value may be empty.
+    RawBase64Text,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeProducedValueKind {
@@ -79,6 +98,8 @@ impl SessionVariableValue {
 pub struct SessionVariableBinding {
     pub name: String,
     pub value: SessionVariableValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar_shape: Option<StdoutScalarShape>,
     pub exported: bool,
     pub observed_at: CommandSequenceNo,
 }
@@ -93,6 +114,7 @@ impl SessionVariableBinding {
         Self {
             name: name.into(),
             value,
+            scalar_shape: None,
             exported,
             observed_at,
         }

@@ -1,5 +1,4 @@
-//! Positive stdout shape proofs for selected Profiles, without shell execution
-//! or filesystem observation.
+//! Static stdout shape proofs for selected Profiles.
 use std::collections::BTreeMap;
 
 use caushell_parse::{
@@ -13,17 +12,53 @@ use caushell_profile::{
 };
 use caushell_types::{ARITHMETIC_STDOUT_CHARS, RuntimeArgumentDomain, SessionAliasBinding, ShellKind};
 
-/// A direct literal echo pipeline captures only the recognized encoder's stdout.
-pub(super) fn encoded_stdout_shape(
+fn scalar_producer(
+    registry: &ProfileRegistry,
+    producer: &CommandFact,
+    shell_kind: ShellKind,
+    bindings: &SessionBindings,
+) -> Option<caushell_profile::ResolvedInvocationArtifact> {
+    let name = producer.command_name.as_deref()?;
+    let executable = if producer.command_name_runtime_data {
+        name.to_string()
+    } else {
+        caushell_profile::materialize_command_name(name, bindings)?
+    };
+    if bindings.function_binding(&executable).is_some()
+        || bindings.profile_has_alias_shadow(&executable)
+    {
+        return None;
+    }
+    match resolve_invocation_artifact_with_bindings(
+        registry,
+        producer,
+        InvocationRuntimeContext::default().with_shell_kind(shell_kind),
+        bindings,
+    ) {
+        ResolveInvocationArtifactResult::Resolved(resolved) => Some(resolved),
+        _ => None,
+    }
+}
+
+pub(super) fn captured_stdout_shape(
     registry: &ProfileRegistry,
     shell_kind: ShellKind,
     body: &str,
     bindings: &SessionBindings,
+    read_input: &dyn Fn(&str) -> Option<String>,
 ) -> Option<StdoutScalarShape> {
     if shell_kind != ShellKind::Bash || body.len() > 8192 {
         return None;
     }
     let parsed = parse_command(body, shell_kind).ok()?;
+    if parsed.commands.first()?.command_name.as_deref() == Some("cat") {
+        return file_record_shape(registry, &parsed, bindings, read_input);
+    }
+    if let Some(producer) = plain_single_producer(&parsed) {
+        return scalar_producer(registry, producer, shell_kind, bindings)?
+            .proven_stdout_scalar()
+            .filter(|shape| *shape == StdoutScalarShape::HexToken);
+    }
     let [source, encoder] = parsed.commands.as_slice() else {
         return None;
     };
@@ -100,6 +135,47 @@ pub(super) fn encoded_stdout_shape(
             && !r.bound.operation_semantics_unresolved && r.bound.residuals.is_empty()
     )
     .then_some(shape)
+}
+
+fn file_record_shape(
+    registry: &ProfileRegistry,
+    parsed: &ParsedCommandArtifact,
+    bindings: &SessionBindings,
+    read_input: &dyn Fn(&str) -> Option<String>,
+) -> Option<StdoutScalarShape> {
+    if !plain_stream_chain(parsed) {
+        return None;
+    }
+    let (source, filters) = parsed.commands.split_first()?;
+    let resolve = |stage| scalar_producer(registry, stage, parsed.shell_kind, bindings);
+    let path = resolve(source)?.single_text_source()?;
+    let mut selected = None;
+    let mut projections = Vec::new();
+    // Field prints preserve record order and count, so only project the selected record.
+    for stage in filters {
+        let filter = resolve(stage)?;
+        if filter.normalized_command_name == "awk" {
+            projections.push(filter);
+        } else {
+            let index = filter.selected_record_index()?;
+            if selected.is_none() {
+                selected = Some(index);
+            } else if index != 0 {
+                return None;
+            }
+        }
+    }
+    let text = read_input(&path)?;
+    let mut records = text.split_terminator('\n');
+    let mut token = records.nth(selected.unwrap_or(0))?.to_owned();
+    if selected.is_none() && records.next().is_some() {
+        return None;
+    }
+    for projection in projections {
+        token = projection.project_awk_record(&token)?;
+    }
+    (!token.is_empty() && token.bytes().all(|ch| ch.is_ascii_hexdigit()))
+        .then_some(StdoutScalarShape::HexToken)
 }
 
 fn plain_hex_width(options: &[String]) -> bool {
@@ -226,6 +302,14 @@ pub(crate) fn substitution_shapes(
         .filter_map(|token| {
             if token.runtime_data || token.implicit_input_source.is_some() {
                 return None;
+            }
+            if !matches!(token.node_kind.as_str(), "raw_string" | "ansi_c_string")
+                && let Some(caushell_profile::ShellParameterReference::Variable(name)) =
+                    caushell_profile::exact_shell_parameter_reference(&token.text)
+                && let Some(shape @ StdoutScalarShape::HexToken) =
+                    bindings.variable_facts(&name).scalar_shape
+            {
+                return Some((token.span.clone(), SubstitutionOutputProof::ScalarShape(shape)));
             }
             if shell_kind == ShellKind::Bash && command.command_name.as_deref() == Some("sed")
                 && let Some(proof) = quoted_sed_day_template(registry, token, bindings, aliases)
@@ -370,30 +454,10 @@ pub(crate) fn substitution_shapes(
             let parsed = parse_command(&substitution.body_text, shell_kind).ok()?;
             let producer = plain_single_producer(&parsed)?;
             let name = producer.command_name.as_deref()?;
-            let executable = if producer.command_name_runtime_data {
-                name.to_string()
-            } else {
-                caushell_profile::materialize_command_name(name, bindings)?
-            };
-            // A function/alias can replace the registered executable. Do not
-            // borrow the executable's contract for a shadowing definition, even
-            // if that definition would itself be statically analyzable.
-            if aliases.contains_key(name)
-                || bindings.function_binding(&executable).is_some()
-                || bindings.profile_has_alias_shadow(&executable)
-            {
+            if aliases.contains_key(name) {
                 return None;
             }
-            let ResolveInvocationArtifactResult::Resolved(resolved) =
-                resolve_invocation_artifact_with_bindings(
-                    registry,
-                    producer,
-                    InvocationRuntimeContext::default().with_shell_kind(shell_kind),
-                    bindings,
-                )
-            else {
-                return None;
-            };
+            let resolved = scalar_producer(registry, producer, shell_kind, bindings)?;
             let shape = resolved.proven_stdout_scalar()?;
             if shell_kind == ShellKind::Bash
                 && command.command_name.as_deref() == Some("top")

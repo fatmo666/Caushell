@@ -85,7 +85,8 @@ pub(super) fn numeric_iteration(
             span: item.span.clone(),
             command_substitutions: item.command_substitutions.clone(),
         };
-        super::variable_facts::assignment(&value, bindings, registry, shell_kind).scalar_shape
+        super::variable_facts::assignment(&value, bindings, registry, shell_kind, &|_| None)
+            .scalar_shape
             == Some(caushell_profile::StdoutScalarShape::ArithmeticText)
     })
 }

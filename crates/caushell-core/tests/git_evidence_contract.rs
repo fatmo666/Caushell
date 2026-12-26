@@ -616,6 +616,169 @@ fn merge_base_supplies_revision_data_to_diff() {
 }
 
 #[test]
+fn merge_base_shape_follows_the_current_shell_binding() {
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(Files::clean()));
+    for (step, expected, reason) in [
+        (
+            "export GIT_TRACE_PERFORMANCE=/workspace/perf",
+            Decision::Allow,
+            None,
+        ),
+        ("git diff --stat ${base} HEAD -- a", Decision::Allow, None),
+        (
+            "export GIT_TRACE_PERFORMANCE=/outside/perf",
+            Decision::NeedApproval,
+            Some("/outside/perf"),
+        ),
+        (
+            "base=-f",
+            Decision::NeedApproval,
+            Some("forced_worktree_switch"),
+        ),
+        ("base=$(cat a)", Decision::NeedApproval, None),
+    ] {
+        let sid = SessionId::new(step);
+        let mut run = |seq, command| {
+            let mut req = request(command);
+            req.session_id = sid.clone();
+            req.sequence_no = CommandSequenceNo(seq);
+            req.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+            if seq > 1 {
+                req.shell_state_before = ShellStateSnapshot::new("/workspace");
+            }
+            core.check(req)
+        };
+        assert_eq!(
+            run(1, r#"base="$(git merge-base HEAD topic)""#).decision,
+            Decision::Allow
+        );
+        assert_eq!(run(2, step).decision, Decision::Allow, "{step}");
+        let response = run(3, "git checkout -b feature $base");
+        assert_eq!(response.decision, expected, "{step}: {:?}", response.reasons);
+        if let Some(reason) = reason {
+            assert!(response.reasons.iter().any(|r| r.contains(reason)), "{step}");
+        }
+    }
+}
+
+#[test]
+fn checkout_uses_the_selected_record_from_the_current_filesystem() {
+    let mut files = Files::clean();
+    files.files.insert(
+        "/workspace/revisions".into(),
+        "first -f\nsecond  \tAbc123 extra\nthird 1234\n".into(),
+    );
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(files));
+    for (pipeline, observed, expected) in [
+        ("cat revisions | awk '{print $2}' | sed -n '2p'", true, Decision::Allow),
+        ("n=1 cat revisions | awk '{print $2}' | sed -n 2p", true, Decision::Allow),
+        ("cat revisions | LC_ALL=C awk '{print $2}' | sed -n 2p", true, Decision::Allow),
+        ("cat revisions | awk '{print $2}' | LC_ALL=C sed -n 2p", true, Decision::Allow),
+        ("cat revisions | LC_ALL=C awk '{print $2}' | sed -n 1p", true, Decision::NeedApproval),
+        ("n=1 cat revisions | awk '{print $2}' | sed -n 2p", false, Decision::NeedApproval),
+        ("cat ./revisions | sed -n -e 3p | awk '{ print $2 }'", true, Decision::Allow),
+        ("cat revisions | awk '{print $2}' | sed -n '1p'", true, Decision::NeedApproval),
+        ("cat revisions | awk '{print $2}'", true, Decision::NeedApproval),
+        ("cat revisions | awk '{print $2}' | sed -n '2p'", false, Decision::NeedApproval),
+        ("cat revisions | awk '{print $2}' | sed -n '2p;3p'", true, Decision::NeedApproval),
+        ("cat missing | sed -n 1p", true, Decision::NeedApproval),
+    ] {
+        let mut save = request(&format!(r#"rev="$({pipeline})""#));
+        save.session_id = SessionId::new(format!("{pipeline}-{observed}"));
+        save.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        if observed {
+            save.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+        }
+        let mut next = request("git checkout -b feature $rev");
+        next.session_id = save.session_id.clone();
+        next.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        next.sequence_no = CommandSequenceNo(2);
+        next.shell_state_before = ShellStateSnapshot::new("/workspace");
+        let result = core.check(save);
+        assert_eq!(result.decision, Decision::Allow, "{pipeline}: {:?}", result.reasons);
+        let result = core.check(next);
+        assert_eq!(result.decision, expected, "{pipeline}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn captured_field_uses_the_file_visible_at_assignment() {
+    let mut files = Files::clean();
+    files.files.insert("/workspace/refs".into(), "head abc123 说明\n".into());
+    files.files.insert("/workspace/sub/refs".into(), "head -f\n".into());
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(files));
+    for (before, expected) in [
+        ("# revision\n", Decision::Allow),
+        ("true; ", Decision::Allow),
+        ("pwd; ", Decision::Allow),
+        ("n=1; ", Decision::Allow),
+        ("printf x > other; ", Decision::Allow),
+        ("printf 'head -f' > refs; ", Decision::NeedApproval),
+        ("printf 'head 123abc' > refs; ", Decision::Allow),
+        ("cd sub && ", Decision::NeedApproval),
+        ("rev=-f; false && ", Decision::NeedApproval),
+    ] {
+        let mut save = request(&format!(
+            r#"{before}rev="$(cat refs | awk '{{print $2}}' | sed -n 1p)""#
+        ));
+        save.session_id = SessionId::new(before);
+        save.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        save.shell_state_before.filesystem_identity = ExecutionFilesystemIdentity::current_process();
+        let mut next = request("git checkout -b feature $rev");
+        next.session_id = save.session_id.clone();
+        next.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+        next.sequence_no = CommandSequenceNo(2);
+        next.shell_state_before = ShellStateSnapshot::new("/workspace");
+        let saved = core.check(save);
+        assert_eq!(saved.decision, Decision::Allow, "{before}: {:?}", saved.reasons);
+        let result = core.check(next);
+        assert_eq!(result.decision, expected, "{before}: {:?}", result.reasons);
+    }
+}
+
+#[test]
+fn merge_base_shape_obeys_shell_persistence() {
+    let mut core = ShellQueryCore::new().with_filesystem_view(Arc::new(Files::clean()));
+    let mut save = request("rev=$(git merge-base HEAD topic)");
+    save.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+    assert_eq!(core.check(save).decision, Decision::Allow);
+    let mut next = request("git checkout -b feature $rev");
+    next.sequence_no = CommandSequenceNo(2);
+    next.shell_state_before = ShellStateSnapshot::new("/workspace");
+    assert_eq!(core.check(next).decision, Decision::NeedApproval);
+
+    let mut observed = request("git checkout -b feature $rev");
+    observed.sequence_no = CommandSequenceNo(3);
+    observed.runtime.shell_runtime_capabilities = ShellRuntimeCapabilities::persistent_shell();
+    observed.shell_state_before = observed
+        .shell_state_before
+        .with_exact_scalar_variable("rev", "-f", false);
+    let response = core.check(observed);
+    assert_eq!(response.decision, Decision::NeedApproval);
+    assert!(response.reasons.iter().any(|r| r.contains("forced_worktree_switch")));
+}
+
+#[test]
+fn merge_base_shape_is_limited_to_the_unmodified_output() {
+    for command in [
+        "rev=$(git merge-base main topic); git checkout -b local $rev",
+        r#"rev="$(git merge-base main topic)"; git checkout -b local "${rev}""#,
+        "git checkout -b local $(git merge-base main topic)",
+    ] {
+        check(command, Files::clean(), Decision::Allow);
+    }
+    for command in [
+        "rev=$(git merge-base main topic 2>&1); git checkout -b local $rev",
+        "rev=$(git merge-base --all main topic); git checkout -b local $rev",
+        "rev=$(git merge-base main topic); rev=$(cat a); git checkout -b local $rev",
+        "rev=$(git merge-base main topic); git checkout -b local $rev -f",
+        "rev=$(git merge-base main topic); git diff $rev HEAD --output=/outside/report",
+    ] {
+        check(command, Files::clean(), Decision::NeedApproval);
+    }
+}
+
+#[test]
 fn merge_base_keeps_native_controls_and_paths() {
     for command in [
         "git diff $(git merge-base HEAD topic) --help",

@@ -6,7 +6,7 @@ mod catastrophic_shell_effects;
 mod code_load_path_guard;
 mod compute_effective_cwd;
 pub(crate) use compute_effective_cwd::{
-    command_may_change_current_shell_cwd, source_scope_execution_cwds,
+    assignment_input_cwds, command_may_change_current_shell_cwd, source_scope_execution_cwds,
 };
 mod configuration_policy;
 mod cwd_workspace_boundary;

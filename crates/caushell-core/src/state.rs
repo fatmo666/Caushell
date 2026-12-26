@@ -835,7 +835,9 @@ fn summary_variable_matches(
     candidate: &SessionVariableBinding,
 ) -> bool {
     existing.is_some_and(|existing| {
-        existing.value == candidate.value && existing.exported == candidate.exported
+        existing.value == candidate.value
+            && existing.scalar_shape == candidate.scalar_shape
+            && existing.exported == candidate.exported
     })
 }
 

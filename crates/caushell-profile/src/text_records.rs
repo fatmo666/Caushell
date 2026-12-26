@@ -120,22 +120,70 @@ impl ResolvedInvocationArtifact {
         stdin_only.then_some(label)
     }
 
+    pub fn single_text_source(&self) -> Option<String> {
+        if self.normalized_command_name != "cat"
+            || self.bound.form_id.as_str() != "concatenate"
+            || !self.bound.applied_modifiers.is_empty()
+        {
+            return None;
+        }
+        self.proven_stream_contract()?;
+        self.single_record_argument("source_paths")
+    }
+
+    pub fn selected_record_index(&self) -> Option<usize> {
+        if self.normalized_command_name != "sed"
+            || self.bound.applied_modifiers.iter().any(|modifier| {
+                !matches!(modifier.as_str(), "quiet" | "inline_script")
+            })
+        {
+            return None;
+        }
+        self.proven_stream_contract()?;
+        let script = match self.bound.form_id.as_str() {
+            "positional_script_transform_stdin_quiet" => self.single_record_argument("script")?,
+            "explicit_script_transform_stdin_quiet" => self.single_record_argument("scripts")?,
+            _ => return None,
+        };
+        let address = script.trim_matches([' ', '\t']).strip_suffix('p')?.trim_end_matches([' ', '\t']);
+        if !address.bytes().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        address.parse::<usize>().ok()?.checked_sub(1)
+    }
+
+    fn single_record_argument(&self, slot: &str) -> Option<String> {
+        let [value] = self.slot_values(slot)? else {
+            return None;
+        };
+        match project_value(&ValueProjection::Identity, value)? {
+            SemanticValueResolution::Known(text) => Some(text),
+            SemanticValueResolution::Unknown(_) => None,
+        }
+    }
+
     /// Project one already-proved newline-delimited record through a pure
     /// AWK field print. An empty input stream is handled by the caller.
     pub fn project_awk_record(&self, record: &str) -> Option<String> {
         if self.normalized_command_name != "awk"
             || self.bound.form_id.as_str() != "positional_program_transform"
-            || !matches!(self.bound.applied_modifiers.as_slice(), [flag]
-                if flag.as_str() == "field_separator")
             || ["stdin_markers", "input_paths", "input_assignments"].iter().any(|slot| {
                 self.slot_values(slot).is_some_and(|values| !values.is_empty())
             })
-            || !record.is_ascii()
             || record.contains(['\0', '\n', '\r'])
         {
             return None;
         }
         self.proven_stream_contract()?;
+        let field = crate::awk_payload::printed_field(&self.single_record_argument("program")?)?;
+        match self.bound.applied_modifiers.as_slice() {
+            [] => {
+                let value = record.split([' ', '\t']).filter(|s| !s.is_empty()).nth(field);
+                return Some(value.unwrap_or_default().to_owned());
+            }
+            [flag] if flag.as_str() == "field_separator" => {}
+            _ => return None,
+        }
         let separator = self.single_option_value("field_separator", &["-F", "--field-separator"])?;
         let [separator] = separator.as_bytes() else {
             return None;
@@ -145,15 +193,6 @@ impl ResolvedInvocationArtifact {
         if !separator.is_ascii_punctuation() || *separator == b'\\' {
             return None;
         }
-        let [program] = self.slot_values("program")? else {
-            return None;
-        };
-        let Some(SemanticValueResolution::Known(program)) =
-            project_value(&ValueProjection::Identity, program)
-        else {
-            return None;
-        };
-        let field = crate::awk_payload::printed_field(&program)?;
         Some(record.split(char::from(*separator)).nth(field).unwrap_or_default().to_owned())
     }
 

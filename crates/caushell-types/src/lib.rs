@@ -160,7 +160,7 @@ pub use session::{CommandSequenceNo, SessionId};
 pub use session_summary::{
     RuntimeProducedValueKind, SessionAliasBinding, SessionCurrentWorkingDirectory,
     SessionCurrentWorkingDirectorySource, SessionFunctionBinding, SessionPositionalParameters,
-    SessionSummary, SessionVariableBinding, SessionVariableValue,
+    SessionSummary, SessionVariableBinding, SessionVariableValue, StdoutScalarShape,
 };
 pub use shell_state::{
     BashStartupDefaults,

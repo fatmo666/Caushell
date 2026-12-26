@@ -187,13 +187,14 @@ pub(crate) fn runtime_variable_overlay_with_history(
     observed_at: CommandSequenceNo,
     limits: caushell_types::AnalysisBudgetPolicy,
     session: caushell_query::QuerySession<'_>,
+    candidates: &TopLevelRuntimeCandidates,
 ) -> RuntimeVariableOverlay {
     runtime_context(registry, request, &bindings, Some(limits), Some(session)).replay(
         bindings,
         parsed,
         usize::MAX,
         observed_at,
-        None,
+        Some(candidates),
     )
 }
 
@@ -201,9 +202,14 @@ pub(crate) fn runtime_variable_overlay_with_history(
 #[derive(Default)]
 pub(crate) struct TopLevelRuntimeCandidates {
     first_end: std::cell::OnceCell<Option<usize>>,
+    filesystem: Option<std::sync::Arc<dyn caushell_runner::FilesystemView>>,
 }
 
 impl TopLevelRuntimeCandidates {
+    pub(crate) fn new(filesystem: std::sync::Arc<dyn caushell_runner::FilesystemView>) -> Self {
+        Self { filesystem: Some(filesystem), ..Self::default() }
+    }
+
     fn any_before(
         &self,
         commands: &[CommandFact],
@@ -304,6 +310,71 @@ pub(super) struct RuntimeVariableContext<'a> {
 }
 
 impl RuntimeVariableContext<'_> {
+    pub(super) fn assignment_input(
+        &self,
+        parsed: &ParsedCommandArtifact,
+        start: usize,
+        path: &str,
+        view: &std::sync::Arc<dyn caushell_runner::FilesystemView>,
+    ) -> Option<String> {
+        use super::StaticFileContent;
+        use caushell_runner::{EffectiveCwd, MAX_FILE_CONTENT_BYTES};
+        use caushell_types::{PathTargetAccess, SemanticResolution};
+
+        let entry = super::current_file_content_at_entry(self.request, view.as_ref())?;
+        let (cwd, cwds) = crate::passes::assignment_input_cwds(
+            parsed, self.request, &self.entry_cwd, &self.observations, start,
+        )?;
+        let mut path = std::path::PathBuf::from(path);
+        if path.is_relative() {
+            let EffectiveCwd::Known(base) = cwd else { return None };
+            path = std::path::Path::new(&base).join(path);
+        }
+        let path = path.to_str()?;
+        let mut namespace = crate::path::namespace::NamespaceResolver::new(view.clone());
+        let SemanticResolution::Resolved { value } =
+            namespace.resolve(path, PathTargetAccess::Follow).0
+        else {
+            return None;
+        };
+        let target = value.concrete_path()?;
+        let source_content = |paths: &[&str]| {
+            if cwds.is_empty() {
+                return entry.clone();
+            }
+            let graph = caushell_graph::SessionGraph::new();
+            let summary = SessionSummary::new();
+            let session = self
+                .session
+                .unwrap_or_else(|| caushell_query::QuerySession::new(&graph, &summary));
+            super::static_file_content_before_scoped_command(
+                session,
+                self.registry,
+                self.request,
+                parsed,
+                cwds.len(),
+                paths,
+                &self.observations,
+                &cwds,
+                Some(entry.clone()),
+                None,
+                Some(view),
+            )
+        };
+        let content = super::static_file_content_for_resolved_path(
+            &mut namespace, path, target, &source_content,
+        );
+        match content {
+            StaticFileContent::Known(text) => Some(text),
+            StaticFileContent::Unknown => None,
+            StaticFileContent::Unobserved => {
+                let file = view.read_file(target, MAX_FILE_CONTENT_BYTES);
+                let bytes = file.complete_bytes(target, MAX_FILE_CONTENT_BYTES)?;
+                std::str::from_utf8(bytes).ok().map(str::to_owned)
+            }
+        }
+    }
+
     fn apply_source(
         &mut self,
         command: &CommandFact,
@@ -599,9 +670,14 @@ impl RuntimeVariableContext<'_> {
         let context = OverlayContext {
             registry: self.registry,
             request: self.request,
+            filesystem: candidates.and_then(|index| index.filesystem.as_ref()),
             loop_locals,
         };
-        if !candidate {
+        let captures = context.filesystem.is_some()
+            && parsed.assignment_commands.iter().flat_map(|c| &c.assignments)
+                .chain(parsed.declaration_commands.iter().flat_map(|c| &c.assignments))
+                .any(|a| a.span.end_byte <= end && !a.value.command_substitutions.is_empty());
+        if !candidate && !captures {
             // Static state effects still need the same ordered result for
             // persistence and for propagation through a called function.
             return apply_variable_overlay(

@@ -33,6 +33,7 @@ pub(super) fn assignment(
     bindings: &SessionBindings,
     registry: Option<&ProfileRegistry>,
     shell: ShellKind,
+    read_input: &dyn Fn(&str) -> Option<String>,
 ) -> ShellVariableFacts {
     let mut result = ShellVariableFacts::default();
     if value.text.len() > 8192 {
@@ -66,11 +67,12 @@ pub(super) fn assignment(
         && !matches!(value.node_kind.as_str(), "raw_string" | "ansi_c_string")
         && let [capture] = value.command_substitutions.as_slice()
         && value.text == capture.text
-        && let Some(shape) = super::substitution_shape::encoded_stdout_shape(
+        && let Some(shape) = super::substitution_shape::captured_stdout_shape(
             registry,
             shell,
             &capture.body_text,
             bindings,
+            read_input,
         )
     {
         result.scalar_shape = Some(shape);
@@ -434,7 +436,7 @@ mod tests {
         let value = &parsed.assignment_commands[0].assignments[0].value;
         let bindings = SessionBindings::new();
         assert_eq!(
-            assignment(value, &bindings, Some(&registry), ShellKind::Bash).scalar_shape,
+            assignment(value, &bindings, Some(&registry), ShellKind::Bash, &|_| None).scalar_shape,
             Some(StdoutScalarShape::ArithmeticText)
         );
         assert!(bindings.get("value").is_none());

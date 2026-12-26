@@ -24,6 +24,7 @@ pub(crate) fn request_variable_bindings(
 ) -> SessionBindings {
     let mut bindings =
         SessionBindings::from_summary_and_shell_state(summary, &request.shell_state_before);
+    bindings.inherit_variable_shapes(request.runtime.shell_runtime_capabilities);
     bindings.set_request_home_facts(request.home.as_deref());
     bindings.set_shell_kind(request.shell_kind);
     bindings
@@ -58,6 +59,7 @@ pub(crate) fn static_variable_overlay(
 pub(super) struct OverlayContext<'a> {
     pub registry: &'a caushell_profile::ProfileRegistry,
     pub request: &'a CheckRequest,
+    pub filesystem: Option<&'a std::sync::Arc<dyn caushell_runner::FilesystemView>>,
     pub loop_locals: &'a std::collections::BTreeMap<usize, Vec<&'a str>>,
 }
 
@@ -166,6 +168,10 @@ pub(super) fn apply_variable_overlay(
             continue;
         }
         event_end = event.end_byte();
+        let start = event.start_byte();
+        let read_input = |path: &str| {
+            runtime.as_deref()?.assignment_input(parsed, start, path, context.as_ref()?.filesystem?)
+        };
         match event {
             VariableOverlayEvent::ForEnter(iteration) => {
                 if !state_visible(&iteration.shell_scope_span, span_start_byte) {
@@ -327,6 +333,7 @@ pub(super) fn apply_variable_overlay(
                                     &bindings,
                                     registry,
                                     parsed.shell_kind,
+                                    &read_input,
                                 ),
                             )
                         })
@@ -471,6 +478,7 @@ pub(super) fn apply_variable_overlay(
                                 &bindings,
                                 registry,
                                 parsed.shell_kind,
+                                &read_input,
                             ),
                         )
                     })
@@ -688,6 +696,7 @@ pub(super) fn apply_variable_overlay(
                             &bindings,
                             registry,
                             parsed.shell_kind,
+                            &read_input,
                         )
                     };
                     let dominates_use = !assignment_command.conditional_execution

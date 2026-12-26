@@ -129,11 +129,12 @@ impl ResolveInvocationPass {
         binding_request.shell_state_before.observability.aliases =
             caushell_types::ShellStateKnowledge::Complete;
 
+        let candidates = TopLevelRuntimeCandidates::new(ctx.filesystem_view());
         let mut inputs = TopLevelInputs {
             unit_indices: ctx.command_unit_indices().unwrap_or_else(|| {
                 command_unit_indices(&parsed, &collect_top_level_units(&parsed))
             }),
-            candidates: TopLevelRuntimeCandidates::default(),
+            candidates: &candidates,
             source_bindings: Vec::with_capacity(parsed.commands.len()),
             visible_bindings: BTreeMap::new(),
         };
@@ -412,6 +413,7 @@ impl ResolveInvocationPass {
             ctx.request().sequence_no,
             ctx.policy().analysis_budget.clone(),
             caushell_query::QuerySession::new(staged_view.graph(), staged_view.summary()),
+            &candidates,
         );
         if let Some(reason) = final_overlay.bindings.shell_state_uncertainty() {
             if !final_overlay.bindings.shell_state_join_only() {
@@ -550,8 +552,8 @@ impl ResolveInvocationPass {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .map(|name| match final_overlay.bindings.get(&name) {
-                Some(value) => PendingMutation::UpsertVariableBinding {
-                    binding: caushell_types::SessionVariableBinding::new(
+                Some(value) => {
+                    let mut binding = caushell_types::SessionVariableBinding::new(
                         &name,
                         value.value.to_session_variable_value(),
                         matches!(
@@ -559,8 +561,14 @@ impl ResolveInvocationPass {
                             caushell_profile::EnvironmentValueRef::Present(_)
                         ),
                         ctx.request().sequence_no,
-                    ),
-                },
+                    );
+                    binding.scalar_shape = final_overlay
+                        .bindings
+                        .variable_facts(&name)
+                        .scalar_shape
+                        .filter(|s| *s == caushell_profile::StdoutScalarShape::HexToken);
+                    PendingMutation::UpsertVariableBinding { binding }
+                }
                 None => PendingMutation::UnsetVariable {
                     name,
                     observed_at: ctx.request().sequence_no,
@@ -1379,14 +1387,14 @@ struct TopLevelAliasDerivedCommand {
 }
 
 // Indexed by parsed command, including function calls without an ordinary resolve record.
-struct TopLevelInputs {
+struct TopLevelInputs<'a> {
     unit_indices: Arc<[usize]>,
-    candidates: TopLevelRuntimeCandidates,
+    candidates: &'a TopLevelRuntimeCandidates,
     source_bindings: Vec<SessionBindings>,
     visible_bindings: BTreeMap<usize, SessionBindings>,
 }
 
-impl TopLevelInputs {
+impl TopLevelInputs<'_> {
     fn visible(
         &mut self,
         registry: &ProfileRegistry,
