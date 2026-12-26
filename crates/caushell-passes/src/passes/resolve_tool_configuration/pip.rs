@@ -75,7 +75,7 @@ pub(super) fn run(registry: &ProfileRegistry, session: SessionView<'_>, ctx: &mu
             },
         };
         let mut result = record.result().clone();
-        if let Err(error) = resolve(&mut exp, *record, &mut result) {
+        if let Err(error) = resolve(&mut exp, *record, &mut result, ctx.request().home.as_deref()) {
             exp.error(error);
         }
         if let Some(bound) = bound_mut(&mut result) {
@@ -113,6 +113,7 @@ fn resolve(
     exp: &mut Expansion<'_>,
     record: ExecutionResolveRecordRef<'_>,
     result: &mut ResolveInvocationArtifactResult,
+    request_home: Option<&str>,
 ) -> Result<(), String> {
     let ResolveInvocationArtifactResult::Resolved(original) = record.result() else {
         return Ok(());
@@ -168,6 +169,8 @@ fn resolve(
         .first()
         .ok_or("Pip operation is unknown")?;
     let ordinary_show = operation == "show";
+    let install = operation == "install";
+    let optional_defaults = ordinary_show || install;
     if ordinary_show
         && environment.names().any(|name| {
             pip_loader_control(&name)
@@ -199,7 +202,7 @@ fn resolve(
     }
     let isolated = cli.contains_key("--isolated");
     if !isolated && !environment.is_complete() {
-        configuration_gap(exp, ordinary_show, "Pip environment options are incomplete");
+        configuration_gap(exp, optional_defaults, "Pip environment options are incomplete");
     }
     for name in environment.names() {
         if !isolated
@@ -215,7 +218,7 @@ fn resolve(
         Err(error) => {
             configuration_gap(
                 exp,
-                ordinary_show
+                optional_defaults
                     && matches!(environment.value("PIP_CONFIG_FILE"), EnvironmentValueRef::Unknown),
                 error,
             );
@@ -255,7 +258,7 @@ fn resolve(
                 Ok(paths) => global = paths,
                 Err(error) => configuration_gap(
                     exp,
-                    ordinary_show
+                    optional_defaults
                         && matches!(environment.value("XDG_CONFIG_DIRS"), EnvironmentValueRef::Unknown),
                     error,
                 ),
@@ -276,20 +279,20 @@ fn resolve(
                                 EnvironmentValueRef::Unknown
                             )
                         };
-                        configuration_gap(exp, ordinary_show && missing_user_snapshot, error);
+                        configuration_gap(exp, optional_defaults && missing_user_snapshot, error);
                     }
                 }
             }
         } else {
             configuration_gap(
                 exp,
-                ordinary_show,
+                optional_defaults,
                 "Pip platform configuration locations are unresolved",
             );
         }
         configuration_gap(
             exp,
-            ordinary_show,
+            optional_defaults,
             "Pip environment configuration location is unresolved",
         );
         for path in global.iter().chain(user.iter().filter(|_| load_user)) {
@@ -307,6 +310,11 @@ fn resolve(
         exp.error(error);
     }
     let mut options = config.effective(operation);
+    let install_target = if install {
+        options.remove("target")
+    } else {
+        None
+    };
     if !isolated {
         for (key, name) in [
             ("log", "PIP_LOG"),
@@ -345,6 +353,9 @@ fn resolve(
                 exp.error(format!("{name} native effects are not yet modeled"));
             }
         }
+    }
+    if cli.contains_key("--cache-dir") {
+        options.remove("no-cache-dir");
     }
     for (flag, value) in &cli {
         if let Some(key) = flag.strip_prefix("--") {
@@ -422,25 +433,29 @@ fn resolve(
     }
     let disable_version = bool_option(&options, "disable-pip-version-check")?.unwrap_or(false);
     let version_effect = operation == "list" && !disable_version;
-    if version_effect || !query && operation != "config" {
+    if (version_effect || !query && operation != "config")
+        && !options.contains_key("no-cache-dir")
+    {
         let cache = match options.get("cache-dir") {
-            Some(path) => Ok(path.clone()),
-            None => env("XDG_CACHE_HOME").and_then(|value| {
-                value
-                    .filter(|v| !v.is_empty())
-                    .map(|v| join(&v, "pip"))
-                    .or_else(|| home.as_ref().map(|v| join(v, ".cache/pip")))
-                    .ok_or_else(|| "Pip cache location is unresolved".into())
-            }),
+            Some(path) => Some(path.clone()),
+            None => match env("XDG_CACHE_HOME") {
+                Ok(Some(dir)) if !dir.is_empty() => Some(join(&dir, "pip")),
+                Err(error) => {
+                    let unobserved = matches!(environment.value("XDG_CACHE_HOME"), EnvironmentValueRef::Unknown);
+                    configuration_gap(exp, unobserved && !environment.is_complete(), error);
+                    None
+                }
+                _ => home
+                    .as_deref()
+                    .filter(|dir| request_home.is_some_and(|original| original != *dir))
+                    .map(|dir| join(dir, ".cache/pip")),
+            },
         };
-        match cache.and_then(|path| {
+        if let Some(path) = cache {
             if path.trim() != path {
                 return Err("whitespace-normalized XDG cache home is unsupported".into());
             }
-            relative(exp, &path)
-        }) {
-            Ok(path) => additions.push(path_effect(EffectKind::WritePath, path)),
-            Err(error) => exp.error(error),
+            additions.push(path_effect(EffectKind::WritePath, relative(exp, &path)?));
         }
     }
     for key in [
@@ -475,7 +490,19 @@ fn resolve(
         }
     }
     if let Some(bound) = bound_mut(result) {
-        if exp.evidence.errors.is_empty() && (query || rewrite) {
+        if install && (isolated || install_target.is_some()) {
+            for effect in &mut bound.effects {
+                if let EffectTarget::ConfiguredPath(target) = &mut effect.target
+                    && target.environment.as_ref().is_some_and(|env| env.name == "PIP_TARGET")
+                {
+                    if isolated {
+                        target.environment = None;
+                    }
+                    target.default_value = install_target.clone();
+                }
+            }
+        }
+        if exp.evidence.errors.is_empty() && (query || rewrite || install) {
             // Native option precedence selects a single effective log/cache
             // value. Replace only the owned option slots we resolved above;
             // shell redirections and other output effects remain independent.
@@ -485,7 +512,7 @@ fn resolve(
                     use caushell_profile::ArgumentBindingSource as S;
                     matches!(binding_source,S::FollowingFlag{flag_name,..}|S::MatchedModifierFlag{flag_name,..}
                         if flag_name.as_str() == "--log"
-                            || flag_name.as_str() == "--cache-dir" && exp.evidence.unresolved_inputs.is_empty())
+                            || flag_name.as_str() == "--cache-dir" && (install || exp.evidence.unresolved_inputs.is_empty()))
                 })
             }).map(|p|p.name.clone()).collect::<BTreeSet<_>>();
             bound.effects.retain(|e| {
@@ -510,8 +537,8 @@ fn resolve(
     Ok(())
 }
 
-fn configuration_gap(exp: &mut Expansion<'_>, ordinary_show: bool, detail: impl Into<String>) {
-    if ordinary_show {
+fn configuration_gap(exp: &mut Expansion<'_>, optional: bool, detail: impl Into<String>) {
+    if optional {
         exp.evidence.unresolved_inputs.push(detail.into());
     } else {
         exp.error(detail);
@@ -632,9 +659,14 @@ fn owned_options(bound: &BoundInvocation) -> BTreeMap<String, Option<String>> {
     {
         insert(source, None);
     }
-    rows.into_iter()
-        .map(|((_, flag), value)| (flag, value))
-        .collect()
+    let mut options = BTreeMap::new();
+    for ((_, flag), value) in rows {
+        if flag == "--cache-dir" {
+            options.remove("--no-cache-dir");
+        }
+        options.insert(flag, value);
+    }
+    options
 }
 fn observe(exp: &mut Expansion<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
     exp.requests += 1;

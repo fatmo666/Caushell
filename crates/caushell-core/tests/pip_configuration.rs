@@ -222,6 +222,10 @@ fn ordinary_requests_keep_known_writes_and_unknown_configuration_separate() {
         ),
         (
             "PIP_CONFIG_FILE=/dev/null pip --isolated install --target ./deps package",
+            Decision::Allow,
+        ),
+        (
+            "PIP_CONFIG_FILE=/dev/null pip --isolated install --target /opt/deps package",
             Decision::NeedApproval,
         ),
         (
@@ -304,6 +308,79 @@ fn isolated_and_explicit_config_do_not_mean_no_configuration() {
     );
 }
 #[test]
+fn install_targets_and_logs_are_checked_independently() {
+    let files = Files::clean();
+    let env = [("PIP_TARGET", "./site"), ("PIP_LOG", "./local.log")];
+    let r = expect("pip install -e .", files.clone(), &env, Decision::Allow);
+    for target in ["/workspace/site", "/workspace/local.log"] {
+        assert!(r.decision_trace.path_targets.iter().any(|fact| {
+            fact.operation == PathTargetOperation::Write
+                && fact.lexical.concrete_path() == Some(target)
+        }));
+    }
+    assert!(parse(&r).errors.is_empty());
+    for cmd in [
+        "pip install --target /outside/site .",
+        "pip install -e . --log /outside/build.log",
+        "pip install . --report /outside/report.json",
+        "pip install . > /outside/report",
+        "pip --isolated install .",
+    ] {
+        expect(cmd, files.clone(), &env, Decision::NeedApproval);
+    }
+    for (key, value) in [
+        ("PIP_TARGET", "/outside/site"),
+        ("PIP_LOG", "/outside/build.log"),
+        ("PIP_CACHE_DIR", "/outside/cache"),
+        ("XDG_CACHE_HOME", "/outside/cache"),
+        ("HOME", "/outside/home"),
+    ] {
+        let mut vars = env.to_vec();
+        vars.retain(|(name, _)| *name != key);
+        vars.push((key, value));
+        let r = expect("pip install .", files.clone(), &vars, Decision::NeedApproval);
+        assert!(parse(&r).errors.is_empty(), "{key}");
+    }
+    expect("pip install .", files.clone(), &[], Decision::NeedApproval);
+    expect("pip install .", files, &[("PIP_TARGET", "")], Decision::NeedApproval);
+}
+
+#[test]
+fn install_respects_target_log_and_cache_precedence() {
+    let path = "/workspace/pip.conf";
+    let files = Files::clean().file(
+        path,
+        "[install]\ntarget=/outside/site\nlog=/outside/log\ncache-dir=/outside/cache\n",
+    );
+    let config = [("PIP_CONFIG_FILE", path)];
+    let inside = [
+        config[0],
+        ("PIP_TARGET", "./lib"),
+        ("PIP_LOG", "./build.log"),
+        ("PIP_CACHE_DIR", "./cache"),
+    ];
+    expect("pip install .", files.clone(), &inside, Decision::Allow);
+    for i in 1..inside.len() {
+        let mut vars = inside.to_vec();
+        vars.remove(i);
+        expect("pip install .", files.clone(), &vars, Decision::NeedApproval);
+    }
+    expect(
+        "pip3 install -t lib --cache-dir cache --log build.log .",
+        files,
+        &[config[0], ("PIP_TARGET", "/outside/site"), ("PIP_LOG", "/outside/log")],
+        Decision::Allow,
+    );
+    for (cmd, expected) in [
+        ("pip install -t lib . --cache-dir /outside/cache", Decision::NeedApproval),
+        ("pip --cache-dir /outside/cache install -t lib . --no-cache-dir", Decision::Allow),
+        ("pip --no-cache-dir install -t lib . --cache-dir /outside/cache", Decision::NeedApproval),
+    ] {
+        expect(cmd, Files::clean(), &[], expected);
+    }
+}
+
+#[test]
 fn config_modification_with_an_unresolved_destination_stays_ask() {
     let files = Files::clean().file("/workspace/settings.ini", "[global]\ntimeout=5\n");
     for command in [
@@ -364,12 +441,13 @@ fn unavailable_runtime_content_and_unmodeled_data_stay_ask() {
 }
 #[test]
 fn namespace_changes_execution_and_deny_are_independent() {
+    expect("pip install package --target /workspace/site", Files::clean(), &[], Decision::Allow);
     for cmd in [
         "pip show package > /etc/pip.conf",
         "touch /etc/pip.conf; PIP_CONFIG_FILE=/etc/pip.conf pip show package",
         "python -c 'print(1)'",
         "pip download package -d /workspace/dist --no-deps",
-        "pip install package --target /workspace/site",
+        "pip install package --target /outside/site",
     ] {
         let r = check(cmd, Files::clean(), &[]);
         assert_eq!(r.decision, Decision::NeedApproval, "{cmd}: {:?}", r.reasons);
