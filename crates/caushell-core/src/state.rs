@@ -343,6 +343,20 @@ pub(crate) fn reconcile_shell_state_before(
         && should_reconcile_cwd(summary, shell_state_before, observed_at, previous_command)
     {
         delta = delta.with_cwd_after(shell_state_before.cwd().to_string());
+        if let Some(pwd) = summary.variable_binding("PWD")
+            && pwd.observed_at == observed_at
+            && pwd.pwd_on_success.as_deref() == Some(shell_state_before.cwd())
+            && capabilities.persists_variable(pwd.exported)
+            && shell_state_before.observability.variables == ShellStateKnowledge::Unknown
+            && shell_state_before.variable("PWD").is_none()
+        {
+            delta = delta.with_upsert_variable(SessionVariableBinding::new(
+                "PWD",
+                SessionVariableValue::exact_scalar(shell_state_before.cwd()),
+                pwd.exported,
+                observed_at,
+            ));
+        }
     }
 
     if capabilities.persists_variables || capabilities.persists_exported_environment {

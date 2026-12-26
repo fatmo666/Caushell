@@ -100,6 +100,8 @@ pub struct SessionVariableBinding {
     pub value: SessionVariableValue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scalar_shape: Option<StdoutScalarShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwd_on_success: Option<Box<str>>,
     pub exported: bool,
     pub observed_at: CommandSequenceNo,
 }
@@ -115,6 +117,7 @@ impl SessionVariableBinding {
             name: name.into(),
             value,
             scalar_shape: None,
+            pwd_on_success: None,
             exported,
             observed_at,
         }

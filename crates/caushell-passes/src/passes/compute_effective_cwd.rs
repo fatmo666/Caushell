@@ -1955,6 +1955,31 @@ fn connector_before(
     }
 }
 
+pub(super) fn pwd_on_success(ctx: &RunnerContext) -> Option<Box<str>> {
+    let parsed = ctx.parsed_command()?;
+    let ([command], [record]) = (
+        parsed.commands.as_slice(),
+        ctx.execution_unit_resolve_records(),
+    ) else {
+        return None;
+    };
+    if parsed.shell_kind != caushell_types::ShellKind::Bash
+        || crate::support::collect_top_level_units(parsed).len() != 1
+    {
+        return None;
+    }
+    // A relative cd starts from Bash's logical PWD, which can differ from cwd.
+    let base = match record.bindings.get("PWD")?.value {
+        caushell_types::SessionVariableValue::ExactScalar(path) => CwdState::known(path.clone()),
+        _ => CwdState::unknown(),
+    };
+    let update = current_shell_cwd_update(record, command, &base, ctx.request().home.as_deref())?;
+    match update.success.to_effective() {
+        EffectiveCwd::Known(path) => Some(path.into_boxed_str()),
+        _ => None,
+    }
+}
+
 fn current_shell_cwd_update(
     record: &ExecutionUnitResolveRecord,
     command: &CommandFact,

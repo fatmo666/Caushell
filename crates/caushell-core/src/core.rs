@@ -4197,6 +4197,70 @@ policy:
     }
 
     #[test]
+    fn pwd_after_cd_uses_confirmed_directory_in_the_next_assignment() {
+        let mut core = ShellQueryCore::new();
+        let mut first = sample_runtime_request("logical-pwd", "cd sub");
+        first.shell_state_before = first
+            .shell_state_before
+            .with_exact_scalar_variable("PWD", "/tmp/project", true);
+        assert_eq!(core.check_runtime(first).decision, Decision::Allow);
+        let id = SessionId::new("logical-pwd");
+        let mut second = sample_runtime_request("logical-pwd", r#"export DEST="$PWD/out""#);
+        second.shell_state_before.cwd = "/tmp/project/sub".into();
+        assert_eq!(core.check_runtime(second).decision, Decision::Allow);
+        let snapshot = core.session_snapshot(&id, 2).unwrap();
+        assert_eq!(
+            snapshot.summary.variable_binding("DEST").unwrap().value,
+            SessionVariableValue::exact_scalar("/tmp/project/sub/out")
+        );
+        assert!(snapshot.summary.variable_binding("PWD").unwrap().exported);
+    }
+
+    #[test]
+    fn pwd_after_cd_requires_confirmation_of_the_logical_target() {
+        let mut core = ShellQueryCore::new();
+        for (id, start, actual) in [
+            ("unchanged", "/tmp/project", "/tmp/project"),
+            ("other-target", "/tmp/project", "/tmp/project/actual"),
+            ("logical-link", "/tmp/link", "/tmp/project/sub"),
+        ] {
+            let mut first = sample_runtime_request(id, "cd sub");
+            first.shell_state_before = first
+                .shell_state_before
+                .with_exact_scalar_variable("PWD", start, true);
+            assert_eq!(core.check_runtime(first).decision, Decision::Allow);
+            let mut next = sample_runtime_request(id, "pwd");
+            next.shell_state_before.cwd = actual.into();
+            core.prepare_runtime_check(next).unwrap();
+            let snapshot = core.session_snapshot(&SessionId::new(id), 1).unwrap();
+            assert!(matches!(
+                snapshot.summary.variable_binding("PWD").unwrap().value,
+                SessionVariableValue::OpaqueDynamic { .. }
+            ), "{id}");
+        }
+    }
+
+    #[test]
+    fn pwd_after_cd_prefers_the_shell_observation() {
+        let mut core = ShellQueryCore::new();
+        let mut first = sample_runtime_request("observed-pwd", "cd /tmp/project/sub");
+        first.shell_state_before = first
+            .shell_state_before
+            .with_exact_scalar_variable("PWD", "/tmp/project", true);
+        assert_eq!(core.check_runtime(first).decision, Decision::Allow);
+        let mut next = sample_runtime_request("observed-pwd", "pwd");
+        next.shell_state_before = caushell_types::ShellStateSnapshot::new("/tmp/project/sub")
+            .with_exact_scalar_variable("PWD", "/tmp/link", true)
+            .with_variable_knowledge(ShellStateKnowledge::ExportedOnly);
+        core.prepare_runtime_check(next).unwrap();
+        let snapshot = core.session_snapshot(&SessionId::new("observed-pwd"), 1).unwrap();
+        assert_eq!(
+            snapshot.summary.variable_binding("PWD").unwrap().value,
+            SessionVariableValue::exact_scalar("/tmp/link")
+        );
+    }
+
+    #[test]
     fn runtime_check_does_not_preserve_uncertain_static_cwd_without_snapshot_reconciliation() {
         let mut core = ShellQueryCore::new();
 

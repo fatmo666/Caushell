@@ -2,7 +2,7 @@ use caushell_parse::ParsedCommandArtifact;
 use caushell_profile::EnvironmentValueRef;
 use caushell_query::QuerySession;
 use caushell_runner::{PendingMutation, RunnerContext, SessionTransformPass, SessionView};
-use caushell_types::{CheckRequest, CommandSequenceNo, SessionVariableBinding};
+use caushell_types::{CheckRequest, CommandSequenceNo, SessionVariableBinding, SessionVariableValue};
 
 use crate::support::{PositionalParameterMutation, request_variable_bindings};
 
@@ -18,7 +18,13 @@ impl SessionTransformPass for ExtractVariableBindingsPass {
         // state. Reuse it instead of replaying static mutations a second time.
         // Standalone pass use still has the shared static fallback below.
         if !ctx.runtime_variable_final_mutations().is_empty() {
-            for mutation in ctx.runtime_variable_final_mutations().to_vec() {
+            for mut mutation in ctx.runtime_variable_final_mutations().to_vec() {
+                if let PendingMutation::UpsertVariableBinding { binding } = &mut mutation
+                    && binding.name == "PWD"
+                    && matches!(binding.value, SessionVariableValue::OpaqueDynamic { .. })
+                {
+                    binding.pwd_on_success = super::compute_effective_cwd::pwd_on_success(ctx);
+                }
                 ctx.stage_mutation(mutation);
             }
             return;
