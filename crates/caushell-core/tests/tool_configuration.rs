@@ -1497,6 +1497,68 @@ fn rubocop_stdin_keeps_filename_metadata_separate_from_writes() {
 }
 
 #[test]
+fn wget_uses_the_configured_directory_for_default_downloads() {
+    for (command, expected, target) in [
+        ("WGETRC=local.rc wget https://example.test/archive", Decision::Allow, "/workspace/my files/archive"),
+        ("wget --config=remote.rc https://example.test/archive", Decision::NeedApproval, "/external/archive"),
+        ("HOME=/home/test wget https://example.test/archive", Decision::NeedApproval, "/home/test/downloads/archive"),
+        ("WGETRC=remote.rc wget --check-certificate https://example.test/archive", Decision::NeedApproval, "/external/archive"),
+        ("WGETRC=remote.rc wget -P ./cache https://example.test/archive", Decision::Allow, "/workspace/cache/archive"),
+        ("WGETRC=local.rc wget --directory-prefix=/external https://example.test/archive", Decision::NeedApproval, "/external/archive"),
+        ("WGETRC=remote.rc wget -O saved https://example.test/archive", Decision::Allow, "/workspace/saved"),
+        ("WGETRC=remote.rc wget --no-config https://example.test/archive", Decision::Allow, "/workspace/archive"),
+        ("WGETRC=absent.rc wget https://example.test/archive", Decision::Allow, "/workspace/archive"),
+        ("url=https://example.test/archive; WGETRC=remote.rc wget \"$url\"", Decision::NeedApproval, "/external/archive"),
+    ] {
+        let files = Files::default()
+            .file("/workspace/local.rc", "dir_prefix = /external\ndir-prefix = my files\n")
+            .file("/workspace/remote.rc", "dir_prefix = /external\n")
+            .file("/home/test/.wgetrc", "dir_prefix = ~/downloads\n")
+            .file("/workspace/my files/present", "")
+            .file("/workspace/cache/present", "")
+            .file("/external/present", "");
+        let result = check(command, files);
+        assert_eq!(result.decision, expected, "{command}: {:?}", result.reasons);
+        let writes: Vec<_> = result.decision_trace.path_targets.iter()
+            .filter(|p| p.operation == PathTargetOperation::Write)
+            .filter_map(|p| p.spelling.as_deref())
+            .collect();
+        assert_eq!(writes, [target], "{command}");
+    }
+}
+
+#[test]
+fn wget_applies_the_directory_from_an_earlier_write() {
+    let result = check(
+        "printf 'dir_prefix = /external\\n' > settings && WGETRC=settings wget https://example.test/file",
+        Files::default().file("/external/present", ""),
+    );
+    assert_eq!(result.decision, Decision::NeedApproval);
+    assert!(result.decision_trace.path_targets.iter().any(|p| {
+        p.operation == PathTargetOperation::Write && p.spelling.as_deref() == Some("/external/file")
+    }));
+}
+
+#[test]
+fn wget_directory_and_certificate_overrides_are_independent() {
+    for (flags, disabled, decision) in [
+        ("-P .", true, Decision::NeedApproval),
+        ("--check-certificate", false, Decision::NeedApproval),
+        ("--check-certificate -P .", false, Decision::Allow),
+        ("--check-certificate --spider", false, Decision::Allow),
+        ("--check-certificate -O -", false, Decision::Allow),
+    ] {
+        let files = Files::default()
+            .file("/workspace/options", "check_certificate=off\ndir_prefix=/external\n")
+            .file("/external/present", "");
+        let command = format!("WGETRC=options wget {flags} https://example.test/data");
+        let result = check(&command, files);
+        assert_eq!(tls_control(&result), disabled, "{command}");
+        assert_eq!(result.decision, decision, "{command}: {:?}", result.reasons);
+    }
+}
+
+#[test]
 fn wget_checks_the_effective_certificate_setting() {
     let files = || {
         Files::default()

@@ -7,7 +7,7 @@ use super::{
     BoundInvocation, Effect, EffectKind, ExecutionResolveRecordRef, Expansion, NamespaceResolver,
     ToolConfigOptionEvidence, content_sha256,
 };
-use crate::path::collect_redirection_path_fact;
+use crate::path::{collect_redirection_path_fact, expand_home_path_spelling};
 use crate::support::{config_tasks::decoded_task_arguments, redirection_parent_command_index};
 
 pub(super) fn startup_file(
@@ -18,10 +18,7 @@ pub(super) fn startup_file(
     if bound.form_id.as_str() == "information"
         || bound.operation_semantics_unresolved
         || original.materialized_projection.shell_expansion_unresolved
-        || bound
-            .applied_modifiers
-            .iter()
-            .any(|id| id.as_str() == "peer_verification")
+        || (bound.form_id.as_str() != "fetch_to_default_file" && certificate_on_cli(bound))
     {
         return None;
     }
@@ -61,19 +58,31 @@ pub(super) fn startup_file(
     (!home.is_empty()).then(|| format!("{}/.wgetrc", home.trim_end_matches('/')))
 }
 
-pub(super) fn verification_disabled(
+fn certificate_on_cli(bound: &BoundInvocation) -> bool {
+    bound.applied_modifiers.iter().any(|id| id.as_str() == "peer_verification")
+}
+
+pub(super) struct StartupOptions {
+    pub directory: Option<String>,
+    pub verification_disabled: bool,
+}
+
+pub(super) fn startup_options(
     expansion: &mut Expansion<'_>,
     path: &str,
     record: ExecutionResolveRecordRef<'_>,
+    bound: &BoundInvocation,
     home: Option<&str>,
-) -> Option<bool> {
+) -> Option<StartupOptions> {
     // Wget accepts a file named "-" rather than treating it as standard input.
     let path = if path == "-" { "./-" } else { path };
     let (path, bytes) = expansion.observe_file(path, true).ok()?;
     if truncated_before_start(expansion, record, home, &path) {
         return None;
     }
-    let mut last = None;
+    let mut certificate = None;
+    let mut directory = None;
+    let use_certificate = !certificate_on_cli(bound);
     for (i, line) in std::str::from_utf8(&bytes).ok()?.lines().enumerate() {
         let line = line.trim_ascii();
         if line.is_empty() || line.starts_with('#') {
@@ -81,25 +90,45 @@ pub(super) fn verification_disabled(
         }
         let (key, value) = line.split_once('=')?;
         let key = key.trim_ascii_end().replace(['-', '_'], "");
-        if key.eq_ignore_ascii_case("checkcertificate") {
-            let value = value.trim_ascii();
-            let disabled = match value.to_ascii_lowercase().as_str() {
-                "on" | "yes" | "1" => false,
-                "off" | "no" | "0" | "quiet" => true,
-                _ => return None,
-            };
-            last = Some((i + 1, value, disabled));
+        if use_certificate && key.eq_ignore_ascii_case("checkcertificate") {
+            certificate = Some((i + 1, value.trim_ascii()));
+        } else if bound.form_id.as_str() == "fetch_to_default_file"
+            && key.eq_ignore_ascii_case("dirprefix")
+        {
+            directory = Some((i + 1, value.trim_ascii()));
         }
     }
-    let (line, value, disabled) = last?;
-    expansion.evidence.options.push(ToolConfigOptionEvidence {
-        path,
-        line,
-        order: expansion.evidence.options.len(),
-        option: "check_certificate".into(),
-        argument_sha256: Some(content_sha256(value.as_bytes())),
+    let mut note = |option: &str, line, value: &str| {
+        expansion.evidence.options.push(ToolConfigOptionEvidence {
+            path: path.clone(),
+            line,
+            order: expansion.evidence.options.len(),
+            option: option.into(),
+            argument_sha256: Some(content_sha256(value.as_bytes())),
+        });
+    };
+    let verification_disabled = certificate.and_then(|(line, value)| {
+        let disabled = match value.to_ascii_lowercase().as_str() {
+            "on" | "yes" | "1" => false,
+            "off" | "no" | "0" | "quiet" => true,
+            _ => return None,
+        };
+        note("check_certificate", line, value);
+        Some(disabled)
     });
-    Some(disabled)
+    let directory = directory.and_then(|(line, value)| {
+        let dir = if value.starts_with("~/") {
+            expand_home_path_spelling(value, record.environment().scalar("HOME").ok()?)?
+        } else {
+            value.to_owned()
+        };
+        note("dir_prefix", line, value);
+        Some(dir)
+    });
+    (directory.is_some() || verification_disabled.is_some()).then_some(StartupOptions {
+        directory,
+        verification_disabled: verification_disabled.unwrap_or(false),
+    })
 }
 
 fn truncated_before_start(

@@ -5,7 +5,7 @@ mod wget;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use caushell_parse::{CommandToken, CommandTokenKind, SourceSpan};
+use caushell_parse::{CommandFact, CommandToken, CommandTokenKind, SourceSpan};
 use caushell_profile::{
     BoundInvocation, CommandProfile, ConfigurationSyntax, ConfiguredPathMissing,
     ConfiguredPathTarget, Effect, EffectKind, EffectTarget,
@@ -181,15 +181,39 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     errors: Vec::new(),
                 },
             };
+            let invocation = &original.materialized_projection.invocation;
+            let rebind = |mut effective: CommandFact| {
+                effective.command_name = Some(original.normalized_command_name.clone());
+                effective.command_name_runtime_data = true;
+                let runtime = InvocationRuntimeContext {
+                    shell_kind: invocation.shell_kind,
+                    stdin_payload_available: invocation.stdin_payload_available,
+                    interactive_session: invocation.interactive_session,
+                    ..InvocationRuntimeContext::default()
+                };
+                resolve_invocation_artifact_with_bindings(
+                    &self.registry,
+                    &effective,
+                    runtime,
+                    record.bindings(),
+                )
+            };
             if let Some(path) = wget_file {
-                let disabled = wget::verification_disabled(
-                    &mut expansion, &path, *record, ctx.request().home.as_deref(),
+                let options = wget::startup_options(
+                    &mut expansion, &path, *record, &original.bound, ctx.request().home.as_deref(),
                 );
                 remaining_requests = remaining_requests.saturating_sub(expansion.requests);
                 remaining_bytes = remaining_bytes.saturating_sub(expansion.bytes);
-                if let Some(disabled) = disabled {
-                    let mut result = record.result().clone();
-                    if disabled && let Some(bound) = bound_mut(&mut result) {
+                if let Some(options) = options {
+                    let mut result = if let Some(dir) = options.directory {
+                        let mut effective = command.clone();
+                        let option = format!("--directory-prefix={dir}");
+                        effective.tokens.insert(0, runtime_token(&option, &command.span));
+                        rebind(effective)
+                    } else {
+                        record.result().clone()
+                    };
+                    if options.verification_disabled && let Some(bound) = bound_mut(&mut result) {
                         wget::record_disabled_verification(bound);
                     }
                     updates.push((record.source_node_id().clone(), result, expansion.evidence));
@@ -242,7 +266,6 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     }
                 }
             }
-            let invocation = &original.materialized_projection.invocation;
             let argv = invocation
                 .args
                 .iter()
@@ -265,21 +288,8 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 }
             {
                 let mut effective = command.clone();
-                effective.command_name = Some(original.normalized_command_name.clone());
-                effective.command_name_runtime_data = true;
                 effective.tokens = std::mem::take(&mut expansion.tokens);
-                let runtime = InvocationRuntimeContext {
-                    shell_kind: invocation.shell_kind,
-                    stdin_payload_available: invocation.stdin_payload_available,
-                    interactive_session: invocation.interactive_session,
-                    ..InvocationRuntimeContext::default()
-                };
-                let mut result = resolve_invocation_artifact_with_bindings(
-                    &self.registry,
-                    &effective,
-                    runtime,
-                    record.bindings(),
-                );
+                let mut result = rebind(effective);
                 if let Some(bound) = bound_mut(&mut result) {
                     let independent = original.bound.operation_semantics_unresolved
                         && (!original
