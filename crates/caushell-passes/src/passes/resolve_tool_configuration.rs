@@ -205,10 +205,11 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                 remaining_requests = remaining_requests.saturating_sub(expansion.requests);
                 remaining_bytes = remaining_bytes.saturating_sub(expansion.bytes);
                 if let Some(options) = options {
-                    let mut result = if let Some(dir) = options.directory {
+                    let mut result = if !options.arguments.is_empty() {
                         let mut effective = command.clone();
-                        let option = format!("--directory-prefix={dir}");
-                        effective.tokens.insert(0, runtime_token(&option, &command.span));
+                        effective.tokens.splice(0..0, options.arguments.iter().map(|option| {
+                            runtime_token(option, &command.span)
+                        }));
                         rebind(effective)
                     } else {
                         record.result().clone()
@@ -336,12 +337,12 @@ impl SessionTransformPass for ResolveToolConfigurationPass {
                     mark_configuration_pending(bound, "configuration input is incomplete");
                 }
             }
-            expansion.evidence.complete = expansion.evidence.errors.is_empty();
             remaining_requests = remaining_requests.saturating_sub(expansion.requests);
             remaining_bytes = remaining_bytes.saturating_sub(expansion.bytes);
             updates.push((record.source_node_id().clone(), result, expansion.evidence));
         }
-        for (node, result, evidence) in updates {
+        for (node, result, mut evidence) in updates {
+            evidence.complete = evidence.errors.is_empty();
             if let Some(target) = ctx.execution_result_mut(&node) {
                 *target = result;
             }

@@ -18,7 +18,6 @@ pub(super) fn startup_file(
     if bound.form_id.as_str() == "information"
         || bound.operation_semantics_unresolved
         || original.materialized_projection.shell_expansion_unresolved
-        || (bound.form_id.as_str() != "fetch_to_default_file" && certificate_on_cli(bound))
     {
         return None;
     }
@@ -63,7 +62,7 @@ fn certificate_on_cli(bound: &BoundInvocation) -> bool {
 }
 
 pub(super) struct StartupOptions {
-    pub directory: Option<String>,
+    pub arguments: Vec<String>,
     pub verification_disabled: bool,
 }
 
@@ -82,7 +81,12 @@ pub(super) fn startup_options(
     }
     let mut certificate = None;
     let mut directory = None;
+    let mut post_file = None;
     let use_certificate = !certificate_on_cli(bound);
+    let use_post_file = !bound.owned_option_flags.iter().any(|flag| {
+        matches!(flag, ArgumentBindingSource::FollowingFlag { flag_name, .. }
+            if flag_name.as_str() == "--post-file")
+    });
     for (i, line) in std::str::from_utf8(&bytes).ok()?.lines().enumerate() {
         let line = line.trim_ascii();
         if line.is_empty() || line.starts_with('#') {
@@ -96,6 +100,8 @@ pub(super) fn startup_options(
             && key.eq_ignore_ascii_case("dirprefix")
         {
             directory = Some((i + 1, value.trim_ascii()));
+        } else if use_post_file && key.eq_ignore_ascii_case("postfile") {
+            post_file = Some((i + 1, value.trim_ascii()));
         }
     }
     let mut note = |option: &str, line, value: &str| {
@@ -116,17 +122,25 @@ pub(super) fn startup_options(
         note("check_certificate", line, value);
         Some(disabled)
     });
-    let directory = directory.and_then(|(line, value)| {
-        let dir = if value.starts_with("~/") {
-            expand_home_path_spelling(value, record.environment().scalar("HOME").ok()?)?
+    let mut arguments = Vec::new();
+    for (setting, key, flag) in [
+        (directory, "dir_prefix", "--directory-prefix"),
+        (post_file, "post_file", "--post-file"),
+    ] {
+        let Some((line, value)) = setting else { continue };
+        let operand = if value.starts_with("~/") {
+            let Some(path) = expand_home_path_spelling(
+                value, record.environment().scalar("HOME").ok().flatten(),
+            ) else { continue };
+            path
         } else {
             value.to_owned()
         };
-        note("dir_prefix", line, value);
-        Some(dir)
-    });
-    (directory.is_some() || verification_disabled.is_some()).then_some(StartupOptions {
-        directory,
+        note(key, line, value);
+        arguments.push(format!("{flag}={operand}"));
+    }
+    (!arguments.is_empty() || verification_disabled.is_some()).then_some(StartupOptions {
+        arguments,
         verification_disabled: verification_disabled.unwrap_or(false),
     })
 }
