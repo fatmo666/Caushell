@@ -794,6 +794,8 @@ fn config_defined_task_frontier_entries(
         (_, "run_script" | "package_shorthand") => decoded_task_arguments(bound, "script_name")
             .and_then(|v| (v.len() == 1).then(|| v[0].clone())),
         (_, "test_script") => Some("test".to_string()),
+        (ManifestTaskDialect::Npm, "pack_project") => Some("pack".to_string()),
+        (ManifestTaskDialect::Npm, "publish_project") => Some("publish".to_string()),
         (ManifestTaskDialect::Pnpm, "start_script") => Some("start".to_string()),
         _ => None,
     };
@@ -1009,7 +1011,19 @@ fn config_defined_task_frontier_entries(
             Some(&ctx.filesystem_view()),
         )
     };
-    let content = if matches!(dialect, ManifestTaskDialect::Pnpm | ManifestTaskDialect::Yarn) {
+    let package_events: &[&str] = match (dialect, bound.form_id.as_str()) {
+        (ManifestTaskDialect::Npm, "pack_project") => &["prepack", "prepare", "postpack"],
+        (ManifestTaskDialect::Npm, "publish_project") => &[
+            "prepublishOnly", "prepack", "prepare", "postpack", "publish", "postpublish",
+        ],
+        _ => &[],
+    };
+    if !package_events.is_empty() && ignore_lifecycle {
+        return Vec::new();
+    }
+    let content = if !package_events.is_empty()
+        || matches!(dialect, ManifestTaskDialect::Pnpm | ManifestTaskDialect::Yarn)
+    {
         configuration::project_config_content(ctx, &config_path, &|paths| {
             visible_content(paths, Some(crate::support::StaticFileContent::Unobserved))
         })
@@ -1048,6 +1062,16 @@ fn config_defined_task_frontier_entries(
     let Some(scripts) = value.get("scripts").and_then(JsonValue::as_object) else {
         return Vec::new();
     };
+    if !package_events.is_empty() {
+        return package_events
+            .iter()
+            .rev()
+            .filter_map(|&name| {
+                let body = scripts.get(name)?.as_str()?.to_owned();
+                (!body.is_empty()).then(|| make_entry(name.to_owned(), Some(body)))
+            })
+            .collect();
+    }
     let Some(body) = scripts
         .get(&task_name)
         .and_then(JsonValue::as_str)

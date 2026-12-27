@@ -83,7 +83,10 @@ impl ManifestTaskDialect {
             };
             let dialect = match target.convention.as_str() {
                 "npm.package_json"
-                    if matches!(bound.form_id.as_str(), "run_script" | "test_script") =>
+                    if matches!(
+                        bound.form_id.as_str(),
+                        "run_script" | "test_script" | "pack_project" | "publish_project"
+                    ) =>
                 {
                     Self::Npm
                 }

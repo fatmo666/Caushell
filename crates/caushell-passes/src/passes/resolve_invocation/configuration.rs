@@ -60,6 +60,7 @@ pub(super) fn resolve_native_configuration(
             | NativeConfigurationSyntax::Rake
             | NativeConfigurationSyntax::Maven
             | NativeConfigurationSyntax::Phpunit
+            | NativeConfigurationSyntax::Npm
             | NativeConfigurationSyntax::NodeTestSnapshots
             | NativeConfigurationSyntax::Pnpm
             | NativeConfigurationSyntax::Yarn
@@ -263,6 +264,8 @@ fn resolve_project_configuration(
         || (syntax == NativeConfigurationSyntax::Rake && form != "project_tasks")
         || (syntax == NativeConfigurationSyntax::NodeTestSnapshots
             && !node_package::updates_snapshots(&resolved.bound))
+        || (syntax == NativeConfigurationSyntax::Npm
+            && !matches!(form, "pack_project" | "publish_project"))
         || (syntax == NativeConfigurationSyntax::Pnpm && form != "package_shorthand")
         || (syntax == NativeConfigurationSyntax::Yarn
             && node_package::yarn_binary(registry, &resolved.bound).is_none())
@@ -374,6 +377,9 @@ fn resolve_project_configuration(
         NativeConfigurationSyntax::Phpunit => phpunit::resolve(profile, cwd, &mut files, resolved),
         NativeConfigurationSyntax::NodeTestSnapshots => {
             node_package::resolve_snapshots(cwd, &mut files, &mut resolved.bound);
+        }
+        NativeConfigurationSyntax::Npm => {
+            node_package::resolve_npm(cwd, &environment, &mut files, &mut resolved.bound);
         }
         NativeConfigurationSyntax::Pnpm => {
             node_package::resolve_pnpm(registry, cwd, &mut files, &mut resolved.bound);

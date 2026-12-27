@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use caushell_profile::{
-    BoundInvocation, BoundParameter, CommandLookupDomain, DispatchCommandSource, DispatchTarget,
-    Effect, EffectKind, EffectTarget, PathAccessKind, PathPurpose, ProfileRegistry, SemanticType,
+    ArgumentBindingSource, BoundInvocation, BoundParameter, BoundValue, CommandLookupDomain,
+    DispatchCommandSource, DispatchTarget, Effect, EffectKind, EffectTarget, ExecutionEnvironment,
+    PathAccessKind, PathPurpose, ProfileRegistry, SemanticType,
     SemanticValueResolution, SlotName, ToolConventionPathTarget, ValueProjection, project_value,
 };
 use serde_json::Value;
@@ -56,6 +57,111 @@ fn snapshot_paths(
     let name = path.file_name()?.to_str()?;
     let snapshot = path.parent()?.join("__snapshots__").join(format!("{name}.snap"));
     Some((source.to_owned(), snapshot.to_str()?.to_owned()))
+}
+
+fn npm_env(environment: &ExecutionEnvironment<'_>, key: &str) -> Result<Option<String>, ()> {
+    let mut setting = None;
+    for name in environment.names().filter(|n| n.eq_ignore_ascii_case(key)) {
+        if let Some(value) = environment
+            .scalar(&name)
+            .map_err(|_| ())?
+            .filter(|s| !s.is_empty())
+        {
+            if setting.as_deref().is_some_and(|previous| previous != value) {
+                return Err(());
+            }
+            setting = Some(value.to_owned());
+        }
+    }
+    Ok(setting)
+}
+
+fn npm_dry_run(bound: &BoundInvocation, environment: &ExecutionEnvironment<'_>) -> bool {
+    let last = bound
+        .owned_option_flags
+        .iter()
+        .rev()
+        .find_map(|source| match source {
+            ArgumentBindingSource::FollowingFlag {
+                flag_name,
+                flag_span,
+            } if matches!(flag_name.as_str(), "--dry-run" | "--no-dry-run") => {
+                Some((flag_name.as_str(), flag_span))
+            }
+            _ => None,
+        });
+    let Some((flag, span)) = last else {
+        return matches!(npm_env(environment, "npm_config_dry_run"), Ok(Some(v)) if v.trim() == "true");
+    };
+    let value = bound.bound_parameters.iter()
+        .filter(|param| param.name.as_str() == "dry_run_value")
+        .flat_map(|param| &param.values)
+        .find(|v| matches!(v,
+            BoundValue::Argument { binding_source: ArgumentBindingSource::FollowingFlag { flag_span, .. }
+                | ArgumentBindingSource::MatchedModifierFlag { flag_span, .. }, .. } if flag_span == span));
+    match value {
+        None => flag == "--dry-run",
+        Some(value) => matches!(project_value(&ValueProjection::Identity, value),
+            Some(SemanticValueResolution::Known(v)) if
+                (flag == "--dry-run" && v == "true") || (flag == "--no-dry-run" && v == "false")),
+    }
+}
+
+pub(super) fn resolve_npm(
+    cwd: Option<&str>,
+    environment: &ExecutionEnvironment<'_>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &mut BoundInvocation,
+) {
+    if npm_dry_run(bound, environment) {
+        bound.effects.retain(|effect| {
+            !matches!(
+                effect.state_operation,
+                Some(caushell_types::StateOperation {
+                    domain: caushell_types::StateOperationDomain::RemoteResource,
+                    operation: caushell_types::StateOperationKind::Mutate,
+                    ..
+                })
+            )
+        });
+    } else if bound.form_id.as_str() == "pack_project" {
+        let path = npm_archive_path(cwd, environment, files, bound);
+        append_write_path(
+            bound,
+            path,
+            Some(caushell_types::PathNamespaceEffect::RegularFileWrite),
+        );
+    }
+}
+
+fn npm_archive_path(
+    cwd: Option<&str>,
+    environment: &ExecutionEnvironment<'_>,
+    files: &mut ConfigurationFiles<'_>,
+    bound: &BoundInvocation,
+) -> Option<String> {
+    let manifest = Path::new(cwd?).join("package.json");
+    let file = files.find(manifest.to_str()?).ok()??;
+    let name = file.with_text(files.view, |text| {
+        let package: Value = serde_json::from_str(text).ok()?;
+        let name = package.get("name")?.as_str()?;
+        let version = package.get("version")?.as_str()?;
+        Some(
+            format!("{name}-{version}.tgz")
+                .trim_start_matches('@')
+                .replace('/', "-"),
+        )
+    })??;
+    let destination = match decoded_task_arguments(bound, "pack_destination")?.pop() {
+        Some(path) => path,
+        None => npm_env(environment, "npm_config_pack_destination")
+            .ok()?
+            .unwrap_or_else(|| ".".into()),
+    };
+    Path::new(&destination)
+        .join(name)
+        .to_str()
+        .map(str::to_owned)
 }
 
 pub(super) fn resolve_npx(registry: &ProfileRegistry, bound: &mut BoundInvocation) {
