@@ -82,6 +82,8 @@ def static_analysis(trace):
                 unit["input_decode"]["from"] = units[fact["producer_node_id"]]["id"]
 
     analysis = {"units": list(units.values())}
+    for node_id, reasons in trace.get("semantic_reasons", {}).items():
+        units.get(node_id, analysis).setdefault("semantic_reasons", []).extend(reasons)
     for edge in trace["execution_unit_flows"]:
         analysis.setdefault("adjacency", []).append({
             side: units[edge[side]["node_id"]]["id"] for side in ("from", "to")

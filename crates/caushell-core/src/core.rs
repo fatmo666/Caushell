@@ -1029,8 +1029,9 @@ fn build_decision_trace(
 ) -> DecisionTrace {
     let sequence_no = ctx.request().sequence_no;
 
-    DecisionTrace {
+    let mut trace = DecisionTrace {
         analysis_usage: None,
+        semantic_reasons: BTreeMap::new(),
         path_targets: caushell_query::PathTargetQuery::new(sequence_no)
             .execute(QuerySession::from_session(staged_session))
             .into_iter()
@@ -1054,7 +1055,13 @@ fn build_decision_trace(
                 reason: proposal.reason.clone(),
             })
             .collect(),
-    }
+    };
+    trace.semantic_reasons = crate::semantic_reasons::semantic_reasons(
+        ctx.execution_unit_resolve_records(),
+        &trace.execution_semantics,
+        &trace.path_targets,
+    );
+    trace
 }
 
 fn collect_execution_units(

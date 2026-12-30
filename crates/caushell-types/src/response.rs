@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,6 +41,9 @@ pub struct DecisionTrace {
     pub nested_payloads: Vec<NestedPayload>,
     #[serde(default)]
     pub execution_semantics: Vec<ExecutionSemanticsFact>,
+    /// Explanations keyed by the source execution unit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub semantic_reasons: BTreeMap<String, Vec<String>>,
     pub decision_proposals: Vec<CheckDecisionProposal>,
 }
 
@@ -91,6 +96,7 @@ mod tests {
             reasons: vec!["command unknown-tool has no registered profile".to_string()],
             decision_trace: DecisionTrace {
                 analysis_usage: None,
+                semantic_reasons: Default::default(),
                 path_targets: Vec::new(),
                 executed_passes: vec!["resolve_policy".to_string()],
                 findings: vec![],
@@ -155,6 +161,7 @@ mod tests {
             reasons: vec!["startup config path escaped workspace root".to_string()],
             decision_trace: DecisionTrace {
                 analysis_usage: None,
+                semantic_reasons: Default::default(),
                 path_targets: Vec::new(),
                 executed_passes: vec![
                     "parse_command".to_string(),

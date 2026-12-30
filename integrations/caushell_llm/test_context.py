@@ -48,6 +48,21 @@ class ContextTests(unittest.TestCase):
                                           "decision_trace": self.trace})
         self.assertEqual(actual, {**self.call, "static_analysis": expected})
 
+    def test_semantic_reasons_follow_their_source_without_policy_or_node_ids(self):
+        self.trace.update(
+            semantic_reasons={"right": ["The write target depends on standard input."]},
+            findings=["finding"],
+            decision_proposals=[{"decision": "need_approval", "reason": "policy"}],
+        )
+        result = review_input(self.call, {
+            "decision": "need_approval", "reasons": ["policy"], "decision_trace": self.trace,
+        })
+        left, right = result["static_analysis"]["units"]
+        self.assertNotIn("semantic_reasons", left)
+        self.assertEqual(right["semantic_reasons"], self.trace["semantic_reasons"]["right"])
+        self.assertNotIn("policy", str(result))
+        self.assertNotIn("right", str(result))
+
     def test_unresolved_arguments_are_attached_to_their_operation(self):
         fact = self.trace["execution_semantics"][0]
         fact.update(operation_semantics_unresolved=True, unresolved_arguments=[
