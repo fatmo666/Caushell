@@ -125,21 +125,22 @@ pub(crate) fn scan(
             let structure = argument_structure(&projection.args[index]);
             // Unknown path data is not an unknown control surface. Only use
             // per-field bounds: unquoted splitting has no such prefix proof.
-            let may_control = structure.fields == ArgumentFieldCount::Unknown
-                || crate::argument_ownership::may_be_unmodeled_control(
-                    &structure,
-                    vocabulary,
-                    expression_closed,
-                )
+            if structure.fields == ArgumentFieldCount::Unknown {
+                result.mark_unresolved(index, None);
+            } else if crate::argument_ownership::may_be_unmodeled_control(
+                &structure,
+                vocabulary,
+                expression_closed,
+            )
                 || declarations.keys().any(|flag| structure.may_equal(flag))
                 || regions.iter().any(|region| {
                     region
                         .start_flags
                         .iter()
                         .any(|flag| structure.may_equal(flag))
-                });
-            if may_control {
-                result.mark_unresolved(index);
+                })
+            {
+                result.mark_unresolved(index, Some(true));
             }
             result.positionals.as_mut().unwrap().push(index);
             index += 1;
@@ -155,10 +156,10 @@ pub(crate) fn scan(
                 if let Some(field) = projection.args[end].native_region_field {
                     // The child may see different argv layouts. The outer
                     // owner is stable only if none can end this region.
-                    if end == index + 1
-                        || region.terminators.iter().any(|t| field.may_equal(&t.value))
-                    {
-                        result.mark_unresolved(end);
+                    if end == index + 1 {
+                        result.mark_unresolved(end, None);
+                    } else if region.terminators.iter().any(|t| field.may_equal(&t.value)) {
+                        result.mark_unresolved(end, Some(true));
                     }
                     end += 1;
                     continue;
@@ -176,7 +177,7 @@ pub(crate) fn scan(
                     if end == index + 1
                         || (structure.fields != ArgumentFieldCount::ExactlyOne && !bounded_pathnames)
                     {
-                        result.mark_unresolved(end);
+                        result.mark_unresolved(end, None);
                     } else if region.terminators.iter().any(|terminator| {
                         structure.may_equal(&terminator.value)
                             && terminator.preceding.as_ref().is_none_or(|preceding| {
@@ -199,7 +200,7 @@ pub(crate) fn scan(
                                 })
                         });
                         if !rejects_early_end {
-                            result.mark_unresolved(end);
+                            result.mark_unresolved(end, Some(true));
                         }
                     }
                     end += 1;
@@ -219,10 +220,10 @@ pub(crate) fn scan(
                             terminates |= previous.as_ref() == preceding;
                         } else {
                             let previous = argument_structure(&projection.args[end - 1]);
-                            if previous.fields != ArgumentFieldCount::ExactlyOne
-                                || previous.may_equal(preceding)
-                            {
-                                result.mark_unresolved(end - 1);
+                            if previous.fields != ArgumentFieldCount::ExactlyOne {
+                                result.mark_unresolved(end - 1, None);
+                            } else if previous.may_equal(preceding) {
+                                result.mark_unresolved(end - 1, Some(true));
                             }
                         }
                     }
@@ -321,7 +322,7 @@ pub(crate) fn scan(
             result.retains_positional_default = coverage.retains_default;
         } else {
             for index in uncertain_operands {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, None);
             }
         }
     }

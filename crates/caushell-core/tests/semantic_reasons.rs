@@ -18,6 +18,16 @@ fn check(command: &str) -> CheckResponse {
     })
 }
 
+fn arguments<'a>(response: &'a CheckResponse, tool: &str) -> &'a [UnresolvedArgument] {
+    &response
+        .decision_trace
+        .execution_semantics
+        .iter()
+        .find(|op| op.normalized_command_name == tool)
+        .unwrap()
+        .unresolved_arguments
+}
+
 fn unit_reasons(response: &CheckResponse, tool: &str) -> String {
     let trace = &response.decision_trace;
     let op = trace
@@ -33,6 +43,14 @@ fn expansion_width_and_argument_role_are_independent() {
     for name in ["base", "another_name"] {
         let plain = check(&format!("find ${name} -type f"));
         let quoted = check(&format!("find \"${name}\" -type f"));
+        let unquoted = &arguments(&plain, "find")[0];
+        let single = &arguments(&quoted, "find")[0];
+        assert_eq!(unquoted.field_count, Some(ArgumentFieldCount::Unknown));
+        assert_eq!(single.field_count, Some(ArgumentFieldCount::ExactlyOne));
+        assert_eq!(unquoted.value_known, Some(false));
+        assert_eq!(single.value_known, Some(false));
+        assert_eq!(unquoted.may_be_control_argument, None);
+        assert_eq!(single.may_be_control_argument, Some(true));
         let a = unit_reasons(&plain, "find");
         let b = unit_reasons(&quoted, "find");
         assert!(a.contains("unknown number of fields"), "{a}");
@@ -52,6 +70,11 @@ fn expansion_width_and_argument_role_are_independent() {
 #[test]
 fn explanations_keep_local_positions_in_a_pipeline() {
     let result = check(r#"find $root -type f | file -ib "$item""#);
+    let file = &arguments(&result, "file")[0];
+    assert_eq!(file.position, 2);
+    assert_eq!(file.field_count, Some(ArgumentFieldCount::ExactlyOne));
+    assert_eq!(file.value_known, Some(false));
+    assert_eq!(file.may_be_control_argument, Some(true));
     let first = unit_reasons(&result, "find");
     let second = unit_reasons(&result, "file");
     assert!(first.contains("Argument 1") && !first.contains("Argument 2"));
@@ -109,4 +132,37 @@ fn explanations_are_optional_and_independent_of_the_decision() {
             response
         );
     }
+}
+
+#[test]
+fn binding_evidence_is_separate_from_field_width_and_path_checks() {
+    let response = check("find . -name $pattern -print");
+    let word = &arguments(&response, "find")[0];
+    assert_eq!(word.position, 3);
+    assert_eq!(word.value_known, Some(false));
+    assert!(
+        serde_json::to_value(word)
+            .unwrap()
+            .get("may_be_control_argument")
+            .is_none()
+    );
+
+    let option = check("cp --unknown-option file out");
+    let word = &arguments(&option, "cp")[0];
+    assert_eq!(word.value_known, Some(true));
+    assert_eq!(word.may_be_control_argument, Some(true));
+
+    let data = check(r#"file -- "$item""#);
+    assert_eq!(data.decision, Decision::Allow);
+    assert!(arguments(&data, "file").is_empty());
+    let redirect = check(r#"file -- "$item" > /outside/out"#);
+    assert_eq!(redirect.decision, Decision::NeedApproval);
+    assert!(arguments(&redirect, "file").is_empty());
+}
+
+#[test]
+fn old_arguments_have_no_inferred_facts() {
+    let original = serde_json::json!({"position":1,"argument":"$x","may_affect_operation":true});
+    let word: UnresolvedArgument = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(serde_json::to_value(word).unwrap(), original);
 }

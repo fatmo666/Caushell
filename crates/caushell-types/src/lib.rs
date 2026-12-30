@@ -79,7 +79,8 @@ pub use evidence::{
     ToolConfigOptionEvidence, ToolConfigParseEvidence, UnboundedFileWriteEvidence,
 };
 pub use execution::{
-    DatabaseOperationKind, ExecutionPayloadMode, ExecutionSemantics, InProcessCodeLoadKind,
+    ArgumentFieldCount, DatabaseOperationKind, ExecutionPayloadMode, ExecutionSemantics,
+    InProcessCodeLoadKind,
     InteractiveEscapeCapability, InteractiveEscapeSurfaceKind, NetworkListenScope, NetworkListener,
     ProcessControlAction, ProcessControlTargetKind, ShellJobOperationKind, StateOperation,
     StateOperationDomain, StateOperationKind, TerminalSessionOperationKind, UnresolvedArgument,

@@ -8,11 +8,12 @@ use caushell_runner::ExecutionUnitResolveRecord;
 use caushell_types::{
     ExecutionSemanticsFact, ImplicitInputSource, NativeArgvEffectEnvelope, PathResolution,
     PathTargetFact, PathTargetOperation, RuntimeInputSource, SemanticGapKind, SemanticResolution,
+    UnresolvedArgument,
 };
 
 pub(crate) fn semantic_reasons(
     records: &[ExecutionUnitResolveRecord],
-    operations: &[ExecutionSemanticsFact],
+    operations: &mut [ExecutionSemanticsFact],
     targets: &[PathTargetFact],
 ) -> BTreeMap<String, Vec<String>> {
     let mut reasons = BTreeMap::<String, Vec<String>>::new();
@@ -41,7 +42,9 @@ pub(crate) fn semantic_reasons(
             add(node, argument_effects(effects));
         }
         if op.operation_semantics_unresolved {
-            explain_arguments(resolved, op, |reason| add(node, reason));
+            explain_arguments(resolved, &mut op.unresolved_arguments, |reason| {
+                add(node, reason)
+            });
         }
     }
     for target in targets {
@@ -73,23 +76,23 @@ fn argument_effects(effects: NativeArgvEffectEnvelope) -> String {
 
 fn explain_arguments(
     resolved: &ResolvedInvocationArtifact,
-    op: &ExecutionSemanticsFact,
+    words: &mut [UnresolvedArgument],
     mut add: impl FnMut(String),
 ) {
     // Match by source span because expansion can shift argument positions.
     let mut positions = BTreeMap::new();
-    for word in &op.unresolved_arguments {
+    for word in words {
         if let Some(arg) = resolved.projection.args.get(word.position - 1) {
-            positions.insert((arg.span.start_byte, arg.span.end_byte), word.position);
+            positions.insert((arg.span.start_byte, arg.span.end_byte), word);
         }
     }
     let materialized = &resolved.materialized_projection;
     let args = &materialized.invocation.args;
     for (i, (arg, value)) in args.iter().zip(&materialized.arg_resolutions).enumerate() {
         let span = (arg.span.start_byte, arg.span.end_byte);
-        if !resolved.bound.unresolved_argument_spans.contains(&span) {
+        let Some(&control) = resolved.bound.unresolved_argument_spans.get(&span) else {
             continue;
-        }
+        };
         if let Some(source) = arg.implicit_input_source {
             add(format!(
                 "The role of arguments supplied by {} is unresolved.",
@@ -97,16 +100,21 @@ fn explain_arguments(
             ));
             continue;
         }
-        let Some(position) = positions.remove(&span) else {
+        let Some(word) = positions.remove(&span) else {
             continue;
         };
+        let position = word.position;
         if args.get(i + 1).is_some_and(|next| next.span == arg.span) {
             add(format!(
                 "Argument {position} expands into multiple fields with unresolved roles."
             ));
             continue;
         }
-        let fields = match argument_structure(arg).fields {
+        let structure = argument_structure(arg);
+        word.field_count = Some(structure.fields);
+        word.value_known = Some(structure.exact);
+        word.may_be_control_argument = control;
+        let fields = match structure.fields {
             ArgumentFieldCount::ExactlyOne => "forms one field",
             ArgumentFieldCount::ZeroOrMore => "can expand to zero or more fields",
             ArgumentFieldCount::Unknown => "has an unknown number of fields after expansion",

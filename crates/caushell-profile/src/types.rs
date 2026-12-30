@@ -2252,7 +2252,8 @@ pub struct BoundInvocation {
     pub stdout_scalar_complete: bool,
     pub bound_parameters: Vec<BoundParameter>,
     pub argument_regions: Vec<crate::BoundArgumentRegion>,
-    pub unresolved_argument_spans: std::collections::BTreeSet<(usize, usize)>,
+    /// Source span to possible control role. Width uncertainty alone leaves the role unknown.
+    pub unresolved_argument_spans: BTreeMap<(usize, usize), Option<bool>>,
     pub payload_projections: Vec<PayloadProjection>,
     pub bound_implicit_inputs: Vec<BoundImplicitInput>,
     pub applied_modifiers: Vec<ModifierId>,

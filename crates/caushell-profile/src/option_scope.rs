@@ -12,7 +12,7 @@ pub struct ScopedOptions {
     pub exact_argv: bool,
     /// Keep partial known child semantics, but never approve uncertain ownership.
     pub ownership_unresolved: bool,
-    pub(crate) unresolved_indices: Vec<usize>,
+    pub(crate) unresolved_indices: Vec<(usize, Option<bool>)>,
     pub argument_regions: Vec<crate::BoundArgumentRegion>,
     pub scope: ArgumentScope,
     /// Actual option occurrences, excluding option operands and child argv.
@@ -69,9 +69,9 @@ pub fn declared_options(
 }
 
 impl ScopedOptions {
-    pub(crate) fn mark_unresolved(&mut self, index: usize) {
+    pub(crate) fn mark_unresolved(&mut self, index: usize, may_be_control_argument: Option<bool>) {
         self.ownership_unresolved = true;
-        self.unresolved_indices.push(index);
+        self.unresolved_indices.push((index, may_be_control_argument));
     }
 
     pub(crate) fn ownership_is_leading(&self) -> bool {
@@ -625,7 +625,7 @@ pub(crate) fn scan_leading_options(
                         permuted,
                     ))
             {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, Some(true));
             }
             // A non-option batch can end the leading option phase without
             // knowing its length. Its disappearance matters only if later
@@ -641,14 +641,14 @@ pub(crate) fn scan_leading_options(
                                 && later.may_start_with("+")
                     })
             {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, Some(may_be_an_option));
             }
         }
         if positional_prefix.is_some() {
             // This grammar's boundary is counted in actual argv fields, not
             // source words. Dynamic option words/field width cannot certify it.
             if !structure.exact {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, None);
             }
         }
         let token = projection.args[index].text.as_str();
@@ -874,7 +874,7 @@ pub(crate) fn scan_leading_options(
                     // ownership, but must not erase later declared hazards.
                     // The original error still prevents complete analysis
                     // and all namespace/operand ownership certificates.
-                    result.mark_unresolved(index);
+                    result.mark_unresolved(index, Some(true));
                     index += 1;
                     result.scope.end_index = index;
                     continue;
@@ -922,7 +922,7 @@ pub(crate) fn scan_leading_options(
                 .error
                 .get_or_insert_with(|| format!("unsupported inline operand in {token:?}"));
             if permuted {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, Some(true));
                 index += 1;
                 result.scope.end_index = index;
                 continue;
@@ -936,7 +936,7 @@ pub(crate) fn scan_leading_options(
             let (end, unresolved) =
                 option_value_list(&projection.args, index + 1, scope.end_index, prefixes);
             for index in unresolved {
-                result.mark_unresolved(index);
+                result.mark_unresolved(index, Some(true));
             }
             end - index - 1
         } else {
@@ -951,7 +951,7 @@ pub(crate) fn scan_leading_options(
                     let (end, delimiter, unresolved) =
                         zip_pattern_list(&projection.args, index + 1, scope.end_index);
                     for index in unresolved {
-                        result.mark_unresolved(index);
+                        result.mark_unresolved(index, Some(true));
                     }
                     list_delimiter = delimiter;
                     (end - index - 1).max(1)
@@ -995,7 +995,7 @@ pub(crate) fn scan_leading_options(
         // controls, even for grammars without a positional-prefix boundary.
         for operand in index + 1..index + 1 + extra {
             if crate::argument_structure(&projection.args[operand]).fields != crate::ArgumentFieldCount::ExactlyOne {
-                result.mark_unresolved(operand);
+                result.mark_unresolved(operand, None);
             }
         }
         if mode == Some(FlagOperandMode::OptionalNextArg) && extra == 1 {
@@ -1004,7 +1004,7 @@ pub(crate) fn scan_leading_options(
                 && (operand.may_start_with("-")
                     || prefixes == OptionPrefixPolicy::DashAndPlus && operand.may_start_with("+"))
             {
-                result.mark_unresolved(index + 1);
+                result.mark_unresolved(index + 1, Some(true));
             }
         }
         // After a gap, a preceding option may consume the apparent owner of

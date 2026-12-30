@@ -5,14 +5,7 @@ use crate::{
     parse_shell_parameter_reference_after_dollar,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArgumentFieldCount {
-    ExactlyOne,
-    /// Bounded variable-width generation/splitting; zero covers nullglob/IFS.
-    ZeroOrMore,
-    /// Field splitting, arrays, or syntax outside this query's proof domain.
-    Unknown,
-}
+pub use caushell_types::ArgumentFieldCount;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArgumentStructure {

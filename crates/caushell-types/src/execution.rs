@@ -131,12 +131,28 @@ pub enum ProcessControlTargetKind {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArgumentFieldCount {
+    ExactlyOne,
+    /// Bounded variable-width generation/splitting; zero covers nullglob/IFS.
+    ZeroOrMore,
+    /// Field splitting, arrays, or syntax outside this query's proof domain.
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UnresolvedArgument {
     /// One-based position in the original argument list, before expansion.
     pub position: usize,
     pub argument: String,
     pub may_affect_operation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_count: Option<ArgumentFieldCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_known: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_be_control_argument: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

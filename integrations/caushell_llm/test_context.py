@@ -66,7 +66,11 @@ class ContextTests(unittest.TestCase):
     def test_unresolved_arguments_are_attached_to_their_operation(self):
         fact = self.trace["execution_semantics"][0]
         fact.update(operation_semantics_unresolved=True, unresolved_arguments=[
-            {"argument": '"$path"', "position": 1, "may_affect_operation": True}
+            {"argument": '"$path"', "position": 1, "may_affect_operation": True,
+             "field_count": "exactly_one", "value_known": False,
+             "may_be_control_argument": True},
+            {"argument": "$other", "position": 2, "may_affect_operation": True,
+             "field_count": "unknown", "value_known": False},
         ])
         left, right = static_analysis(self.trace)["units"]
         self.assertNotIn("operations", left)

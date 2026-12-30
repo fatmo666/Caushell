@@ -1058,7 +1058,7 @@ fn build_decision_trace(
     };
     trace.semantic_reasons = crate::semantic_reasons::semantic_reasons(
         ctx.execution_unit_resolve_records(),
-        &trace.execution_semantics,
+        &mut trace.execution_semantics,
         &trace.path_targets,
     );
     trace

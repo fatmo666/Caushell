@@ -888,9 +888,12 @@ pub fn bind_invocation(
     if let Some(options) = &selection.option_scope {
         bound.argument_regions.clone_from(&options.argument_regions);
         if options.ownership_unresolved {
-            for &index in &options.unresolved_indices {
+            for &(index, control) in &options.unresolved_indices {
                 let span = &projection.args[index].span;
-                bound.unresolved_argument_spans.insert((span.start_byte, span.end_byte));
+                bound.unresolved_argument_spans
+                    .entry((span.start_byte, span.end_byte))
+                    .and_modify(|prior| *prior = (*prior).max(control))
+                    .or_insert(control);
             }
         }
     }

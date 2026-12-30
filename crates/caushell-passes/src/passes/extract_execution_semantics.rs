@@ -108,13 +108,16 @@ fn project_execution_semantics_mutation(
         for (index, token) in command.tokens.iter().enumerate() {
             let span = &token.span;
             if !token.runtime_data && token.implicit_input_source.is_none()
-                && bound.unresolved_argument_spans.contains(&(span.start_byte, span.end_byte))
+                && bound.unresolved_argument_spans.contains_key(&(span.start_byte, span.end_byte))
                 && let Some(argument) = source.get(span.start_byte..span.end_byte)
             {
                 semantics.unresolved_arguments.push(caushell_types::UnresolvedArgument {
                     position: index + 1,
                     argument: argument.to_owned(),
                     may_affect_operation: true,
+                    field_count: None,
+                    value_known: None,
+                    may_be_control_argument: None,
                 });
             }
         }
