@@ -100,6 +100,25 @@ fn project_execution_semantics_mutation(
     }) {
         project_state_operations(&mut semantics, bound, record.environment());
     }
+    if bound.operation_semantics_unresolved
+        && !bound.unresolved_argument_spans.is_empty()
+        && let Some(command) = record.command()
+    {
+        let source = &record.parsed_scope().raw_command;
+        for (index, token) in command.tokens.iter().enumerate() {
+            let span = &token.span;
+            if !token.runtime_data && token.implicit_input_source.is_none()
+                && bound.unresolved_argument_spans.contains(&(span.start_byte, span.end_byte))
+                && let Some(argument) = source.get(span.start_byte..span.end_byte)
+            {
+                semantics.unresolved_arguments.push(caushell_types::UnresolvedArgument {
+                    position: index + 1,
+                    argument: argument.to_owned(),
+                    may_affect_operation: true,
+                });
+            }
+        }
+    }
     semantics.network_listeners = crate::support::network_listeners(record);
     Some(PendingMutation::AddExecutionSemantics {
         source_node_id: record.source_node_id().clone(),

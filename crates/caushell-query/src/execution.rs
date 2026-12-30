@@ -948,6 +948,7 @@ impl<'a> ExecutionSemanticsRef<'a> {
         ExecutionSemanticsFact {
             shell_job_operations: self.shell_job_operations().to_vec(),
             operation_semantics_unresolved: self.operation_semantics_unresolved(),
+            unresolved_arguments: self.semantics.unresolved_arguments.clone(),
             terminal_session_operations: self.semantics.terminal_session_operations.clone(),
             database_operations: self.semantics.database_operations.clone(),
             state_operations: self.state_operations().to_vec(),
@@ -1669,6 +1670,7 @@ mod tests {
             semantics.to_execution_semantics_fact(),
             ExecutionSemanticsFact {
                 operation_semantics_unresolved: false,
+                unresolved_arguments: Vec::new(),
                 network_listeners: Vec::new(),
                 database_operations: Vec::new(),
                 state_operations: Vec::new(),

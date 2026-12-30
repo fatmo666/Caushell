@@ -134,6 +134,7 @@ pub(crate) struct MutationScopeFactCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MutationTargetCandidate {
+    pub input_source: Option<caushell_types::ImplicitInputSource>,
     pub spelling: Option<String>,
     pub effect_index: usize,
     pub operation: EffectKind,
@@ -601,6 +602,7 @@ pub(crate) fn collect_invocation_mutation_targets(
         if let Some(paths) = path_list_resolutions(bound, effect_index, cwd) {
             targets.extend(paths.into_iter().map(|(resolution, cwd_dependent)| {
                 MutationTargetCandidate {
+                    input_source: None,
                     spelling: None,
                     effect_index,
                     operation: effect.kind,
@@ -617,6 +619,7 @@ pub(crate) fn collect_invocation_mutation_targets(
             EffectTarget::ConfiguredPath(target) => {
                 if let Some(path) = resolve_configured_path(bound, target, cwd, home, record) {
                     targets.push(MutationTargetCandidate {
+                        input_source: None,
                         spelling: path.spelling,
                         effect_index,
                         metadata_mutation: metadata_mutation.clone(),
@@ -659,6 +662,12 @@ pub(crate) fn collect_invocation_mutation_targets(
                             other => vec![other],
                         };
                         targets.extend(paths.into_iter().map(|resolution| MutationTargetCandidate {
+                            input_source: match value {
+                                SemanticValueRef::Original(BoundValue::ImplicitInput { source, .. })
+                                | SemanticValueRef::Projected { source: BoundValue::ImplicitInput { source, .. }, .. } =>
+                                    Some(source.to_caushell_types_implicit_input_source()),
+                                _ => None,
+                            },
                             spelling: literal_paths.then(|| resolution.concrete_path().map(str::to_owned)).flatten(),
                             effect_index,
                             metadata_mutation: metadata_mutation.clone(),
@@ -682,6 +691,7 @@ pub(crate) fn collect_invocation_mutation_targets(
                         format!("{cwd}/{}", target.path)
                     });
                 targets.push(MutationTargetCandidate {
+                    input_source: None,
                     spelling,
                     effect_index,
                     metadata_mutation: metadata_mutation.clone(),
@@ -711,6 +721,7 @@ pub(crate) fn collect_invocation_mutation_targets(
                     );
                 }
                 targets.extend(derived.into_iter().map(|path| MutationTargetCandidate {
+                    input_source: None,
                     spelling: None,
                     effect_index,
                     metadata_mutation: metadata_mutation.clone(),
@@ -738,6 +749,7 @@ pub(crate) fn collect_invocation_mutation_targets(
                     }
                 };
                 targets.push(MutationTargetCandidate {
+                    input_source: None,
                     spelling: None,
                     effect_index,
                     metadata_mutation: metadata_mutation.clone(),
@@ -761,6 +773,7 @@ pub(crate) fn collect_invocation_mutation_targets(
 
         if targets.len() == start {
             targets.push(MutationTargetCandidate {
+                input_source: None,
                 spelling: None,
                 effect_index,
                 metadata_mutation: metadata_mutation.clone(),

@@ -885,11 +885,15 @@ pub fn bind_invocation(
     bound.stdout_records = selection.form.stdout_records.clone();
     bound.stdout_scalar = selection.form.stdout_scalar;
     bound.stdout_scalar_inputs = selection.form.stdout_scalar_inputs.clone();
-    bound.argument_regions = selection
-        .option_scope
-        .as_ref()
-        .map(|options| options.argument_regions.clone())
-        .unwrap_or_default();
+    if let Some(options) = &selection.option_scope {
+        bound.argument_regions.clone_from(&options.argument_regions);
+        if options.ownership_unresolved {
+            for &index in &options.unresolved_indices {
+                let span = &projection.args[index].span;
+                bound.unresolved_argument_spans.insert((span.start_byte, span.end_byte));
+            }
+        }
+    }
 
     for (index, bound_parameter) in parameter_results.into_iter().enumerate() {
         if let Some(mut parameter) = bound_parameter {

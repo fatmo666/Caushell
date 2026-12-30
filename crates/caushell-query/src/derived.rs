@@ -294,7 +294,7 @@ impl<'a> DerivedInvocationRef<'a> {
             DerivedInvocationOrigin::ShellCommandStringPayload { command_index } => {
                 (10, *command_index, 0, 0, "")
             }
-            DerivedInvocationOrigin::StaticXargs { child_index } => (11, *child_index, 0, 0, ""),
+            DerivedInvocationOrigin::StaticXargs { child_index, .. } => (11, *child_index, 0, 0, ""),
             DerivedInvocationOrigin::RecursivePayload {
                 parent_node_id,
                 command_index,

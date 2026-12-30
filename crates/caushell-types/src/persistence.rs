@@ -80,6 +80,8 @@ pub enum DerivedInvocationOrigin {
         command_index: usize,
     },
     StaticXargs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_node_id: Option<String>,
         child_index: usize,
     },
     RecursivePayload {

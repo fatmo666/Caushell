@@ -48,6 +48,29 @@ class ContextTests(unittest.TestCase):
                                           "decision_trace": self.trace})
         self.assertEqual(actual, {**self.call, "static_analysis": expected})
 
+    def test_unresolved_arguments_are_attached_to_their_operation(self):
+        fact = self.trace["execution_semantics"][0]
+        fact.update(operation_semantics_unresolved=True, unresolved_arguments=[
+            {"argument": '"$path"', "position": 1, "may_affect_operation": True}
+        ])
+        left, right = static_analysis(self.trace)["units"]
+        self.assertNotIn("operations", left)
+        self.assertEqual(right["operations"][0]["unresolved_arguments"], fact["unresolved_arguments"])
+
+    def test_stream_facts_use_local_ids_and_omit_record_contents(self):
+        self.trace["evidence"] = [
+            {"kind": {"kind": "stdout_records", "node_id": "left", "encoding": "lines",
+                      "complete": True, "records": ["private"]}},
+            {"kind": {"kind": "native_input_decode", "node_id": "right",
+                      "producer_node_id": "left", "complete": False, "gap": "diagnostic"}},
+        ]
+        self.trace["path_targets"][0].update(slot_name="output", input_source="stdin_data")
+        left, right = static_analysis(self.trace)["units"]
+        self.assertEqual(left["stdout_records"], {"complete": True, "encoding": "lines"})
+        self.assertEqual(right["input_decode"], {"from": left["id"], "complete": False})
+        self.assertEqual(right["paths"][0]["slot_name"], "output")
+        self.assertEqual(right["paths"][0]["input_source"], "stdin_data")
+
     def test_unresolved_target_is_not_a_resolved_lexical_path(self):
         target = self.trace["path_targets"][0]
         target["lexical"] = target["resolution"]["value"]

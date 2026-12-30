@@ -132,6 +132,14 @@ pub enum ProcessControlTargetKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct UnresolvedArgument {
+    /// One-based position in the original argument list, before expansion.
+    pub position: usize,
+    pub argument: String,
+    pub may_affect_operation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExecutionSemantics {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub state_operations: Vec<StateOperation>,
@@ -143,6 +151,8 @@ pub struct ExecutionSemantics {
     pub shell_job_operations: Vec<ShellJobOperationKind>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub operation_semantics_unresolved: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_arguments: Vec<UnresolvedArgument>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal_session_operations: Vec<TerminalSessionOperationKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -186,6 +196,7 @@ impl ExecutionSemantics {
             shell_job_operations: Vec::new(),
             terminal_session_operations: Vec::new(),
             operation_semantics_unresolved: false,
+            unresolved_arguments: Vec::new(),
             database_operations: Vec::new(),
             state_operations: Vec::new(),
             direct_http_route_candidate: false,

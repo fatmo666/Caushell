@@ -65,6 +65,7 @@ mod tests {
             source_node_id: "source".into(),
             effect_key: "context".into(),
             slot_name: "cwd".into(),
+            input_source: None,
             operation: PathTargetOperation::WorkingDirectory,
             access: PathTargetAccess::Follow,
             lexical: PathResolution::Concrete {

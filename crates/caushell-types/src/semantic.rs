@@ -140,6 +140,8 @@ pub struct PathTargetFact {
     pub source_node_id: String,
     pub effect_key: String,
     pub slot_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<crate::ImplicitInputSource>,
     pub operation: PathTargetOperation,
     pub access: PathTargetAccess,
     pub lexical: PathResolution,

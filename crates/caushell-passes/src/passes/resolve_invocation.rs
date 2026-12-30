@@ -10906,6 +10906,7 @@ fn project_execution_unit_derived_invocation_mutation(
         }
         ExecutionUnitOriginKind::StaticXargs => (
             DerivedInvocationOrigin::StaticXargs {
+                parent_node_id: Some(record.parent_execution_node_id.0.clone()),
                 child_index: record.origin_index,
             },
             caushell_graph::EdgeKind::ExpandsTo,

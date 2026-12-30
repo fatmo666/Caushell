@@ -68,6 +68,88 @@ fn has_ownership_gap(result: &CheckResponse) -> bool {
 }
 
 #[test]
+fn ambiguous_words_keep_their_source_spelling_and_position() {
+    let result = check(
+        r#"find ./目录 "$base" "${next}" -type f | wc -l"#,
+        None,
+        None,
+    );
+    let facts = &result.decision_trace.execution_semantics;
+    let find = facts
+        .iter()
+        .find(|f| f.normalized_command_name == "find")
+        .unwrap();
+    assert!(find.operation_semantics_unresolved);
+    let words: Vec<_> = find
+        .unresolved_arguments
+        .iter()
+        .map(|word| {
+            (
+                word.position,
+                word.argument.as_str(),
+                word.may_affect_operation,
+            )
+        })
+        .collect();
+    assert_eq!(words, [(2, r#""$base""#, true), (3, r#""${next}""#, true)]);
+    let wc = facts
+        .iter()
+        .find(|f| f.normalized_command_name == "wc")
+        .unwrap();
+    assert!(wc.unresolved_arguments.is_empty());
+
+    let file = check(r#"file -ib "$path""#, None, None);
+    let fields = &file.decision_trace.execution_semantics[0].unresolved_arguments;
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].position, 2);
+    assert_eq!(fields[0].argument, r#""$path""#);
+
+    for command in [r#"find . -name "$pattern""#, r#"file -- "$path""#] {
+        let result = check(command, None, None);
+        assert!(
+            result
+                .decision_trace
+                .execution_semantics
+                .iter()
+                .all(|fact| fact.unresolved_arguments.is_empty())
+        );
+    }
+}
+
+#[test]
+fn implicit_destinations_keep_their_source_without_inventing_an_argument() {
+    let result = check("find . -type d | xargs -n 1 cp source", None, None);
+    let trace = &result.decision_trace;
+    let dst = trace
+        .path_targets
+        .iter()
+        .find(|t| t.slot_name == "destination_path")
+        .unwrap();
+    assert_eq!(dst.input_source, Some(ImplicitInputSource::StdinData));
+    let child = trace
+        .derived_invocations
+        .iter()
+        .find(|u| u.node_id == dst.source_node_id)
+        .unwrap();
+    let parent = trace
+        .execution_semantics
+        .iter()
+        .find(|f| f.normalized_command_name == "xargs")
+        .unwrap();
+    assert!(
+        matches!(&child.origin, DerivedInvocationOrigin::StaticXargs {
+        parent_node_id: Some(id), ..
+    } if id == &parent.source.node_id)
+    );
+    let copy = trace
+        .execution_semantics
+        .iter()
+        .find(|f| f.source.node_id == child.node_id)
+        .unwrap();
+    assert!(copy.unresolved_arguments.is_empty());
+}
+
+#[test]
 fn quoted_pwd_suffix_uses_the_observed_value_independently_of_cwd() {
     let expanded = check(
         r#"find "$PWD"/workspace -maxdepth 0 -print0"#,

@@ -242,6 +242,7 @@ mod exemption_tests {
                 source_node_id: "command:1".into(),
                 effect_key: "effect:0".into(),
                 slot_name: "output".into(),
+                input_source: None,
                 operation: PathTargetOperation::Write,
                 access: PathTargetAccess::Either,
                 lexical: PathResolution::Concrete {

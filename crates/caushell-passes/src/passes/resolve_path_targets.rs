@@ -511,6 +511,7 @@ fn new_input(
             source_node_id: source.0.clone(),
             effect_key: key,
             slot_name: slot,
+            input_source: None,
             operation,
             access,
             resolution: unresolved(
@@ -680,6 +681,7 @@ fn collect_inputs(ctx: &RunnerContext) -> Vec<Input> {
                                 text: "backup beside the effective move destination".into(),
                             };
                         }
+                        input.fact.input_source = target.input_source;
                         input.fact.metadata_mutation = target.metadata_mutation.clone();
                         input.excluded_path_component = effect.excluded_path_component;
                         input.opens_before_writes = effect.opens_at_startup

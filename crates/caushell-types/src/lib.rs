@@ -82,7 +82,7 @@ pub use execution::{
     DatabaseOperationKind, ExecutionPayloadMode, ExecutionSemantics, InProcessCodeLoadKind,
     InteractiveEscapeCapability, InteractiveEscapeSurfaceKind, NetworkListenScope, NetworkListener,
     ProcessControlAction, ProcessControlTargetKind, ShellJobOperationKind, StateOperation,
-    StateOperationDomain, StateOperationKind, TerminalSessionOperationKind,
+    StateOperationDomain, StateOperationKind, TerminalSessionOperationKind, UnresolvedArgument,
 };
 pub use finding::{Finding, FindingEnforcementClass};
 pub use path::{

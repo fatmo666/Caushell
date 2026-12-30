@@ -100,6 +100,7 @@ pub(crate) fn scan(
     let mut result = ScopedOptions {
         exact_argv: true,
         ownership_unresolved: false,
+        unresolved_indices: Vec::new(),
         scope,
         flags: Vec::new(),
         terminator: None,
@@ -117,7 +118,7 @@ pub(crate) fn scan(
         }
     };
     let mut index = scope.start_index;
-    let mut operand_width_unresolved = false;
+    let mut uncertain_operands = Vec::new();
     let mut expression_closed = false;
     while index < scope.end_index {
         let Some(value) = argv_value(&projection.args[index]) else {
@@ -137,7 +138,9 @@ pub(crate) fn scan(
                         .iter()
                         .any(|flag| structure.may_equal(flag))
                 });
-            result.ownership_unresolved |= may_control;
+            if may_control {
+                result.mark_unresolved(index);
+            }
             result.positionals.as_mut().unwrap().push(index);
             index += 1;
             continue;
@@ -152,8 +155,11 @@ pub(crate) fn scan(
                 if let Some(field) = projection.args[end].native_region_field {
                     // The child may see different argv layouts. The outer
                     // owner is stable only if none can end this region.
-                    result.ownership_unresolved |= end == index + 1
-                        || region.terminators.iter().any(|t| field.may_equal(&t.value));
+                    if end == index + 1
+                        || region.terminators.iter().any(|t| field.may_equal(&t.value))
+                    {
+                        result.mark_unresolved(end);
+                    }
                     end += 1;
                     continue;
                 }
@@ -170,7 +176,7 @@ pub(crate) fn scan(
                     if end == index + 1
                         || (structure.fields != ArgumentFieldCount::ExactlyOne && !bounded_pathnames)
                     {
-                        result.ownership_unresolved = true;
+                        result.mark_unresolved(end);
                     } else if region.terminators.iter().any(|terminator| {
                         structure.may_equal(&terminator.value)
                             && terminator.preceding.as_ref().is_none_or(|preceding| {
@@ -192,7 +198,9 @@ pub(crate) fn scan(
                                     invalid_positional_primary(&next, &declarations, regions)
                                 })
                         });
-                        result.ownership_unresolved |= !rejects_early_end;
+                        if !rejects_early_end {
+                            result.mark_unresolved(end);
+                        }
                     }
                     end += 1;
                     continue;
@@ -211,9 +219,11 @@ pub(crate) fn scan(
                             terminates |= previous.as_ref() == preceding;
                         } else {
                             let previous = argument_structure(&projection.args[end - 1]);
-                            result.ownership_unresolved |= previous.fields
-                                != ArgumentFieldCount::ExactlyOne
-                                || previous.may_equal(preceding);
+                            if previous.fields != ArgumentFieldCount::ExactlyOne
+                                || previous.may_equal(preceding)
+                            {
+                                result.mark_unresolved(end - 1);
+                            }
                         }
                     }
                 }
@@ -258,13 +268,11 @@ pub(crate) fn scan(
                 break;
             }
             index += operands + 1;
-            if projection.args[index - operands..index]
-                .iter()
-                .any(|operand| argument_structure(operand).fields != ArgumentFieldCount::ExactlyOne)
-            {
-                // Quotes alone do not prove width: "$@" may have many fields.
-                // An owned single field may have ANY value, including flags.
-                operand_width_unresolved = true;
+            // An owned single field may have any value, including flags.
+            for operand in index - operands..index {
+                if argument_structure(&projection.args[operand]).fields != ArgumentFieldCount::ExactlyOne {
+                    uncertain_operands.push(operand);
+                }
             }
             continue;
         }
@@ -294,12 +302,12 @@ pub(crate) fn scan(
         result.positionals.as_mut().unwrap().push(index);
         index += 1;
     }
-    if operand_width_unresolved {
+    if !uncertain_operands.is_empty() {
         // Only attempt the extra proof for bounded operand-width uncertainty.
         // Existing unknown controls/children and scanner errors keep their
         // fallback; no second scanner on the common exact-argv path.
-        if result.error.is_none() && !result.ownership_unresolved {
-            match crate::argument_ownership::covered_positionals(
+        if result.error.is_none() && !result.ownership_unresolved
+            && let Some(coverage) = crate::argument_ownership::covered_positionals(
                 projection,
                 &result,
                 &declarations,
@@ -307,15 +315,14 @@ pub(crate) fn scan(
                 modifiers,
                 forms,
                 vocabulary,
-            ) {
-                Some(coverage) => {
-                    result.additional_positionals = coverage.additional;
-                    result.retains_positional_default = coverage.retains_default;
-                }
-                None => result.ownership_unresolved = true,
-            }
+            )
+        {
+            result.additional_positionals = coverage.additional;
+            result.retains_positional_default = coverage.retains_default;
         } else {
-            result.ownership_unresolved = true;
+            for index in uncertain_operands {
+                result.mark_unresolved(index);
+            }
         }
     }
     result

@@ -604,6 +604,8 @@ pub struct ExecutionSemanticsFact {
     #[serde(default, skip_serializing_if = "crate::execution::is_false")]
     pub operation_semantics_unresolved: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_arguments: Vec<crate::UnresolvedArgument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal_session_operations: Vec<crate::TerminalSessionOperationKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub database_operations: Vec<crate::DatabaseOperationKind>,
@@ -2188,6 +2190,7 @@ mod tests {
                 },
                 semantics: Some(ExecutionSemanticsFact {
                     operation_semantics_unresolved: false,
+                    unresolved_arguments: Vec::new(),
                     network_listeners: Vec::new(),
                     database_operations: Vec::new(),
                     state_operations: Vec::new(),
@@ -2358,6 +2361,7 @@ mod tests {
                     },
                     semantics: Some(ExecutionSemanticsFact {
                         operation_semantics_unresolved: false,
+                        unresolved_arguments: Vec::new(),
                         network_listeners: Vec::new(),
                         database_operations: Vec::new(),
                         state_operations: Vec::new(),
@@ -2776,6 +2780,7 @@ mod tests {
         let response = QueryResponse::ExecutionSemantics(ExecutionSemanticsQueryResponse {
             semantics: vec![ExecutionSemanticsFact {
                 operation_semantics_unresolved: false,
+                unresolved_arguments: Vec::new(),
                 network_listeners: Vec::new(),
                 database_operations: Vec::new(),
                 state_operations: Vec::new(),

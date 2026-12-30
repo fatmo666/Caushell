@@ -247,6 +247,7 @@ mod tests {
                 }],
                 execution_semantics: vec![ExecutionSemanticsFact {
                     operation_semantics_unresolved: false,
+                    unresolved_arguments: Vec::new(),
                     network_listeners: Vec::new(),
                     database_operations: Vec::new(),
                     state_operations: Vec::new(),
